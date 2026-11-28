@@ -1,6 +1,6 @@
 # 更新日志
 
-本文件记录 DeBrowser 面向用户的产品变化，采用 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的基本结构。功能清单与交付状态见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+本文件记录 DeBrowser 面向用户的产品变化，采用 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的基本结构。产品功能见 [README.md](README.md)，系统实现见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 项目尚未发布正式版本，因此目前只有 Unreleased 部分；正式版本发布后，再按真实版本号与发布日期分段记录。
 
