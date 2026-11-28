@@ -76,7 +76,7 @@ func TestOpenDatabaseUnderSpecialCharDirectories(t *testing.T) {
 				t.Fatalf("Migrate: %v", err)
 			}
 			if _, err := db.SQL().ExecContext(ctx,
-				`INSERT INTO app_settings (key, value) VALUES ('k', 'special')`); err != nil {
+				`INSERT INTO external_browsers (id, name, executable_path) VALUES ('b1', 'Browser', 'special')`); err != nil {
 				t.Fatalf("insert: %v", err)
 			}
 			if err := db.Close(); err != nil {
@@ -109,7 +109,7 @@ func TestOpenDatabaseUnderSpecialCharDirectories(t *testing.T) {
 			defer func() { _ = db2.Close() }()
 			var v string
 			if err := db2.SQL().QueryRowContext(ctx,
-				`SELECT value FROM app_settings WHERE key='k'`).Scan(&v); err != nil {
+				`SELECT executable_path FROM external_browsers WHERE id='b1'`).Scan(&v); err != nil {
 				t.Fatalf("read after reopen: %v", err)
 			}
 			if v != "special" {

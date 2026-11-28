@@ -602,26 +602,6 @@ func TestRefreshSourcePreservesBindingsForSurvivingNodes(t *testing.T) {
 	}
 }
 
-// TestLegacyDataUntouched pins the redesign's data promise:
-// migration 0015 only ADDS tables — the legacy proxy tables and
-// the instances' legacy proxy_id column survive a migration
-// run with their data intact.
-func TestLegacyDataUntouched(t *testing.T) {
-	f := testProxyFixture(t)
-	// The new tables exist and are usable alongside the legacy
-	// schema (the fixture migrated the full chain 0001..0015).
-	if _, err := f.db.SQL().Exec(`INSERT INTO proxy_sources (id, name, kind) VALUES ('s1', 'x', 'file')`); err != nil {
-		t.Fatalf("proxy_sources not usable: %v", err)
-	}
-	var legacyTables int
-	if err := f.db.SQL().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('proxies','subscriptions','mihomo_configs')`).Scan(&legacyTables); err != nil {
-		t.Fatal(err)
-	}
-	if legacyTables != 3 {
-		t.Fatalf("legacy tables present = %d, want all 3 preserved", legacyTables)
-	}
-}
-
 // Node definitions carry passwords, UUIDs and private keys. They must
 // not sit in SQLite as plain text, while the generated core config
 // (which the core must read) still receives the real values.

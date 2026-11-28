@@ -123,7 +123,7 @@ func newInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger, 
 // file). There is deliberately no proxy field: the proxy-node
 // association stays part of the data model, but proxy management
 // is not open yet, so instances are always created unbound
-// (proxy_id NULL) and can run without one.
+// (no proxy binding) and can run without one.
 type CreateInstanceInput struct {
 	Name string `json:"name"`
 	// BrowserID associates the instance with one registered
@@ -326,7 +326,7 @@ func (s *InstanceService) createInstance(input CreateInstanceInput, op *logging.
 		return model.Instance{}, err
 	}
 	created, err := s.store.CreateInstance(c, model.Instance{
-		ID: id, Name: name, UserDataDir: dirRel, // ProxyID stays nil: no proxy nodes exist to bind yet
+		ID: id, Name: name, UserDataDir: dirRel,
 		KernelID:   kernelID,
 		KernelName: kernelName,
 	})
@@ -405,10 +405,8 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 
 	updated := current
 	updated.Name = name
-	// updated.ProxyID and updated.StartURL are intentionally left
-	// untouched: the stored proxy binding is data compatibility
-	// (proxy management is not open yet), and the start URL is not
-	// one of the four editable fields.
+	// updated.StartURL is intentionally left untouched: it is not
+	// one of the editable fields.
 	switch {
 	case strings.TrimSpace(input.BrowserID) != "":
 		kernelID, kernelName, kerr := s.kernelAssociation(c, input.BrowserID)

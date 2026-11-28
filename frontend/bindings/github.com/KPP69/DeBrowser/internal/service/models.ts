@@ -112,7 +112,7 @@ export interface CoreStatusView {
  * file). There is deliberately no proxy field: the proxy-node
  * association stays part of the data model, but proxy management
  * is not open yet, so instances are always created unbound
- * (proxy_id NULL) and can run without one.
+ * (no proxy binding) and can run without one.
  */
 export interface CreateInstanceInput {
     "name": string;
