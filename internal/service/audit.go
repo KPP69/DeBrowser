@@ -4,7 +4,6 @@ import (
 	"errors"
 
 	"github.com/KPP69/DeBrowser/internal/logging"
-	"github.com/KPP69/DeBrowser/internal/secrets"
 	"github.com/KPP69/DeBrowser/internal/store"
 )
 
@@ -57,10 +56,8 @@ func errorCategoryFor(err error) string {
 	switch {
 	case err == nil:
 		return ""
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, secrets.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound):
 		return "not_found"
-	case errors.Is(err, secrets.ErrCorrupt), errors.Is(err, secrets.ErrCorruptVault):
-		return "credential_unavailable"
 	default:
 		return "failed"
 	}

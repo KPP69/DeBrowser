@@ -38,7 +38,7 @@ func (s *SyncService) reconcileMasterTargets(sess *syncSession) {
 // mapping for ALL of the master's pre-existing page targets.
 // Returns (nil, reason) on failure.
 func (s *SyncService) startFollower(sess *syncSession, followerID string, masterTargets []pageTargetInfo, activeMasterTarget string) (*followerWorker, string) {
-	info, ok := s.instances.SyncRuntimeInfo(followerID)
+	info, ok := s.instances.syncRuntimeInfo(followerID)
 	if !ok || !info.Running || !info.Verified {
 		return nil, "实例未运行或运行状态无法确认"
 	}

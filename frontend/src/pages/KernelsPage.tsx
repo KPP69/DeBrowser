@@ -4,13 +4,10 @@ import {
   BrowserService,
   type BrowserView,
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
-import { notifyError, notifySuccess, notifyWarning } from "../stores/useNotificationStore";
-import { newOperationId, recordOperationFeedback } from "../lib/operations";
+import { notifyError, notifyWarning } from "../stores/useNotificationStore";
+import { runOperation } from "../lib/operations";
+import { errText } from "../lib/errors";
 import { usePageRefresh } from "../hooks/usePageRefresh";
-
-function errText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 // 用户在系统文件选择器中取消选择时，后端以「未选择文件」
 // 返回。这不是错误：静默结束，不显示任何提示。
@@ -69,37 +66,23 @@ export default function KernelsPage() {
     });
   };
 
-  // run executes one user operation: it generates the operation
-  // ID the backend records under, passes it to the operation, and
-  // afterwards records the exact feedback shown to the user under
-  // the same ID. Results go to the global notification system.
-  const run = async (
-    key: string,
-    action: string,
-    fn: (opId: string) => Promise<string | void>,
-  ) => {
-    setBusy(key);
-    const opId = newOperationId();
-    try {
-      const feedback = await fn(opId);
-      if (feedback) {
-        notifySuccess(feedback, { operationId: opId, important: true });
-        recordOperationFeedback(opId, true, feedback, "浏览器内核", action);
-        // 操作结果已确定；随后的列表刷新失败单独提示
-        // （仅通知台），不覆盖、不改写操作结果。
-        const refreshError = await reload();
-        if (refreshError) notifyWarning("列表刷新失败，请重新加载。");
-      }
-    } catch (e) {
-      const message = errText(e);
-      if (message !== PICKER_CANCELLED) {
-        notifyError(message, { operationId: opId, important: true });
-        recordOperationFeedback(opId, false, message, "浏览器内核", action);
-      }
-    } finally {
-      setBusy(null);
-    }
-  };
+  const run = (key: string, action: string, fn: (opId: string) => Promise<string | void>) =>
+    runOperation(
+      {
+        module: "浏览器内核",
+        action,
+        ignoreError: PICKER_CANCELLED,
+        onStart: () => setBusy(key),
+        onSuccess: async () => {
+          // 操作结果已确定；随后的列表刷新失败单独提示
+          // （仅通知台），不覆盖、不改写操作结果。
+          const err = await reload();
+          if (err) notifyWarning("列表刷新失败，请重新加载。");
+        },
+        onFinally: () => setBusy(null),
+      },
+      fn,
+    );
 
   const addManual = () =>
     run("add-manual", "browser.add_manual", async (opId) => {

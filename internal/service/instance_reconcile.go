@@ -3,12 +3,14 @@ package service
 import (
 	"context"
 	"errors"
-	"github.com/KPP69/DeBrowser/internal/logging"
-	"github.com/KPP69/DeBrowser/internal/model"
-	"github.com/KPP69/DeBrowser/internal/runner"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/KPP69/DeBrowser/internal/logging"
+	"github.com/KPP69/DeBrowser/internal/model"
+	"github.com/KPP69/DeBrowser/internal/runner"
+	"github.com/KPP69/DeBrowser/internal/store"
 )
 
 // reconcileEvent is one startup-reconciliation outcome, buffered
@@ -30,7 +32,11 @@ func (s *InstanceService) noteReconcile(instanceID, action, status, detail strin
 // outcomes into the unified record. main calls it right after
 // wiring the Auditor (the reconciliation itself runs in the
 // constructor, before an Auditor can exist).
-func (s *InstanceService) ReportReconciliation() {
+func ReportReconciliation(s *InstanceService) {
+	s.reportReconciliation()
+}
+
+func (s *InstanceService) reportReconciliation() {
 	if s.Auditor == nil {
 		return
 	}
@@ -90,18 +96,18 @@ const (
 // owns the PID) clears the record; a signal that merely cannot
 // be READ leaves the instance at "unknown" — never adopted,
 // never acted on.
-func (s *InstanceService) verifyRecordedProcess(rt model.InstanceRuntime) (verifyOutcome, runner.Process) {
+func (s *InstanceService) verifyRecordedProcess(rt model.InstanceRuntime) (verifyOutcome, runner.Process, int) {
 	if rt.Platform != "" && rt.Platform != runtime.GOOS {
-		return verifyUnknown, nil // recorded on another OS: unverifiable here
+		return verifyUnknown, nil, 0 // recorded on another OS: unverifiable here
 	}
 	info, err := s.launcher.Inspect(rt.PID)
 	if err != nil {
 		if errors.Is(err, runner.ErrProcessGone) {
-			return verifyGone, nil
+			return verifyGone, nil, 0
 		}
 		// Access denied (or any other inspection failure): the
 		// process may well be alive — nothing may be concluded.
-		return verifyUnknown, nil
+		return verifyUnknown, nil, 0
 	}
 	// unprovable collects the signals that could not be checked;
 	// any one of them caps the outcome at "unknown".
@@ -113,22 +119,22 @@ func (s *InstanceService) verifyRecordedProcess(rt model.InstanceRuntime) (verif
 		// confirmed — at best it stays unknown while it lives.
 		unprovable = true
 	} else if info.CreatedAt != rt.ProcessCreatedAt {
-		return verifyNotOurs, nil // PID recycled by another process
+		return verifyNotOurs, nil, 0 // PID recycled by another process
 	}
 	// The executable path is a mandatory identity signal, not an
 	// optional one: a record that lacks it, or a process whose
 	// path cannot be read, can never be adopted — an empty path
 	// is never treated as a wildcard or skipped over.
 	if rt.ExecutablePath == "" || info.ExecutablePath == "" {
-		return verifyUnknown, nil
+		return verifyUnknown, nil, 0
 	}
 	if !strings.EqualFold(filepath.Clean(info.ExecutablePath), filepath.Clean(rt.ExecutablePath)) {
-		return verifyNotOurs, nil // a different browser binary owns this PID
+		return verifyNotOurs, nil, 0 // a different browser binary owns this PID
 	}
 	if !info.HasCommandLine {
 		// The instance-folder ownership — the fact that decides
 		// whether closing this process is safe — is unproven.
-		return verifyUnknown, nil
+		return verifyUnknown, nil, 0
 	}
 	absDir := filepath.Join(s.layout.Data, filepath.FromSlash(rt.UserDataDir))
 	// The launch used the RESOLVED folder path; accept the
@@ -146,16 +152,16 @@ func (s *InstanceService) verifyRecordedProcess(rt model.InstanceRuntime) (verif
 		}
 	}
 	if !uses {
-		return verifyNotOurs, nil
+		return verifyNotOurs, nil, 0
 	}
 	if unprovable {
-		return verifyUnknown, nil
+		return verifyUnknown, nil, 0
 	}
 	proc, err := s.launcher.Open(rt.PID, rt.ProcessCreatedAt)
 	if err != nil {
-		return verifyUnknown, nil
+		return verifyUnknown, nil, 0
 	}
-	return verifyConfirmed, proc
+	return verifyConfirmed, proc, runner.RemoteDebuggingPortArg(info.CommandLine)
 }
 
 // commandLineUsesDir reports whether the command line's
@@ -179,22 +185,25 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		// The instance is gone (its record should have cascaded);
 		// drop the orphan record.
 		_ = s.store.DeleteInstanceRuntime(c, rt.InstanceID)
+		s.clearUnverifiedMark(rt.InstanceID)
 		return
 	}
-	outcome, proc := s.verifyRecordedProcess(rt)
+	outcome, proc, cdpPort := s.verifyRecordedProcess(rt)
 	switch outcome {
 	case verifyConfirmed:
-		w := &procWatch{proc: proc, done: make(chan struct{}), persisted: true}
+		w := &procWatch{proc: proc, done: make(chan struct{}), cdpPort: cdpPort, persisted: true}
 		s.rtMu.Lock()
+		delete(s.unverified, inst.ID)
 		s.procs[inst.ID] = w
 		s.rtMu.Unlock()
 		_ = s.store.SetInstanceStatus(c, inst.ID, model.StatusRunning)
 		go s.watchProcess(inst.ID, w)
 		s.noteReconcile(inst.ID, "启动时重新识别运行中的实例", logging.StatusSuccess, "")
-		s.log.Info("re-attached to running browser instance", "id", inst.ID, "pid", rt.PID)
+		s.log.Info("re-attached to running browser instance", "id", inst.ID, "pid", rt.PID, "cdpPort", cdpPort)
 	case verifyGone, verifyNotOurs:
 		_ = s.store.DeleteInstanceRuntime(c, rt.InstanceID)
 		_ = s.store.SetInstanceStatus(c, inst.ID, model.StatusStopped)
+		s.clearUnverifiedMark(inst.ID)
 		action := "启动时确认实例已关闭"
 		if outcome == verifyNotOurs {
 			action = "启动时确认原记录进程已不属于该实例"
@@ -206,14 +215,29 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		// "running" status are KEPT (the process may still be
 		// this instance's browser), and the instance's effective
 		// status becomes "unknown" for this run — every risky
-		// operation refuses on it, and the next startup
-		// reconciles the record again.
+		// operation refuses on it, and a later recovery check or
+		// the next startup reconciles the record again.
 		s.rtMu.Lock()
-		s.unverified[inst.ID] = true
+		s.unverified[inst.ID] = unverifiedStartup
 		s.rtMu.Unlock()
 		s.noteReconcile(inst.ID, "启动时无法确认实例运行状态", logging.StatusFailed, "进程身份无法确认，已进入安全保持状态")
 		s.log.Warn("instance process identity unconfirmed at startup", "id", inst.ID, "pid", rt.PID)
 	}
+}
+
+// tryRecoverUnverified re-runs reconciliation once for an instance
+// currently held in the "unknown" state, so if its recorded process
+// has since exited or become verifiable the user can start/stop it
+// without restarting DeBrowser.
+func (s *InstanceService) tryRecoverUnverified(c context.Context, id string) {
+	rt, err := s.store.GetInstanceRuntime(c, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.clearUnverifiedMark(id)
+		}
+		return
+	}
+	s.reconcileOne(c, rt)
 }
 
 // effectiveStatus overlays the in-memory runtime truth (tracked
@@ -228,7 +252,7 @@ func (s *InstanceService) effectiveStatus(inst model.Instance) model.InstanceSta
 	if _, ok := s.procs[inst.ID]; ok {
 		return model.StatusRunning
 	}
-	if s.unverified[inst.ID] {
+	if s.unverified[inst.ID] != 0 {
 		return model.StatusUnknown
 	}
 	return inst.Status

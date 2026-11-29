@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -164,20 +163,14 @@ type ExportResult struct {
 // looks like a credential still slipped into a log line, the
 // export fails closed instead of shipping it.
 var (
-	secretRefMarker   = []byte("secret_ref")
-	vaultEntriesMark  = []byte("\"entries\"")
 	urlUserinfoScanRe = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s/"']+@`)
-	jsonSecretKeyRe   = regexp.MustCompile(`(?i)"(password|passwd|pwd|secret|token|secret_ref)"\s*:`)
+	jsonSecretKeyRe   = regexp.MustCompile(`(?i)"(password|passwd|pwd|secret|token)"\s*:`)
 )
 
 // ScanForSecrets reports whether data contains credential-shaped
 // content that must never leave the machine in an export.
 func ScanForSecrets(data []byte) error {
 	switch {
-	case bytes.Contains(data, secretRefMarker):
-		return fmt.Errorf("内容包含 secret_ref 标记")
-	case bytes.Contains(data, vaultEntriesMark):
-		return fmt.Errorf("内容包含 Vault 数据结构")
 	case urlUserinfoScanRe.Match(data):
 		return fmt.Errorf("内容包含带凭据的 URL")
 	case jsonSecretKeyRe.Match(data):

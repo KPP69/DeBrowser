@@ -252,14 +252,6 @@ func (o *Operation) ID() string {
 	return o.id
 }
 
-// RootEventID returns the event ID of the operation's root event.
-func (o *Operation) RootEventID() string {
-	if o == nil {
-		return ""
-	}
-	return o.rootID
-}
-
 // BeginOperation starts recording a user operation and writes its
 // root event. When operationID is empty the backend generates one;
 // the frontend passes the ID it generated for the user action so

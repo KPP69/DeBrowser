@@ -6,6 +6,7 @@
 /** @jsxRuntime automatic */
 import { useState } from "react";
 import { DialogLayer } from "../Modal";
+import { errText } from "../../lib/errors";
 
 export type BookmarkDialogTab = "bookmark" | "folder";
 
@@ -35,10 +36,6 @@ export interface BookmarkNodeLike {
   name: string;
   url: string;
   parentId?: string | null;
-}
-
-function errText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 function FolderSelect(props: {

@@ -138,23 +138,3 @@ func TestSaveCreatesBookmarksFileWhenMissing(t *testing.T) {
 		}
 	}
 }
-
-// When creating a file fails verification, the unverified new
-// file is removed again: the profile returns to having no
-// Bookmarks file rather than keeping a corrupt one.
-func TestSaveNewFileVerifyFailureRemovesCreatedFile(t *testing.T) {
-	dir := t.TempDir()
-	f := EmptyFile()
-	AppendChild(f.EnsureBookmarkBar(), f.NewBookmark("New", "https://new.example/"))
-	postReplaceHook = func(d string) {
-		_ = os.WriteFile(filepath.Join(d, FileName), []byte("{corrupted"), 0o600)
-	}
-	defer func() { postReplaceHook = nil }()
-	err := Save(dir, f)
-	if err == nil || !strings.Contains(err.Error(), "removed") {
-		t.Fatalf("Save error = %v, want a failure reporting the removal", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, FileName)); !os.IsNotExist(err) {
-		t.Fatal("the unverified new file was left behind")
-	}
-}

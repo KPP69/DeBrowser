@@ -103,7 +103,7 @@ func (s *DataService) SetLogCapacity(operationID string, bytes int64) (LogCapaci
 		finishOp(op, err)
 		return LogCapacityView{}, err
 	}
-	if err := s.app.SaveLogCapacity(bytes); err != nil {
+	if err := s.app.saveLogCapacity(bytes); err != nil {
 		finishOp(op, err)
 		return LogCapacityView{}, err
 	}

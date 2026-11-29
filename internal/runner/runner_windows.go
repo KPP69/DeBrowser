@@ -20,11 +20,15 @@ func systemLauncher() Launcher { return winLauncher{} }
 type winLauncher struct{}
 
 const (
-	// PROCESS_VM_READ is required for the command line read
-	// (ReadProcessMemory on the target's PEB): with query access
-	// alone that read is denied and identity verification could
-	// never succeed on Windows.
-	winProcessAccess = windows.PROCESS_QUERY_LIMITED_INFORMATION | windows.PROCESS_VM_READ | windows.SYNCHRONIZE
+	// winTrackAccess is the minimal access needed to track a
+	// launched or re-attached process (creation time, exit code,
+	// wait on exit) without requesting memory-read privileges.
+	winTrackAccess = windows.PROCESS_QUERY_LIMITED_INFORMATION | windows.SYNCHRONIZE
+	// PROCESS_VM_READ is required only for Inspect's command line
+	// read (ReadProcessMemory on the target's PEB): with query
+	// access alone that read is denied and identity verification
+	// could never succeed on Windows.
+	winInspectAccess = windows.PROCESS_QUERY_LIMITED_INFORMATION | windows.PROCESS_VM_READ | windows.SYNCHRONIZE
 	wmClose          = 0x0010
 )
 
@@ -49,8 +53,8 @@ func processCreatedAt(h windows.Handle) (int64, error) {
 	return filetimeTicks(creation), nil
 }
 
-func openProcess(pid int) (windows.Handle, error) {
-	h, err := windows.OpenProcess(winProcessAccess, false, uint32(pid))
+func openProcessWithAccess(pid int, access uint32) (windows.Handle, error) {
+	h, err := windows.OpenProcess(access, false, uint32(pid))
 	if err != nil {
 		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
 			return 0, ErrProcessGone
@@ -61,6 +65,10 @@ func openProcess(pid int) (windows.Handle, error) {
 		return 0, fmt.Errorf("runner: open process %d: %w", pid, err)
 	}
 	return h, nil
+}
+
+func openProcess(pid int) (windows.Handle, error) {
+	return openProcessWithAccess(pid, winTrackAccess)
 }
 
 // watch starts the single exit watcher for the process. When cmd
@@ -124,7 +132,7 @@ func (l winLauncher) Launch(executable string, args ...string) (Process, error) 
 }
 
 func (l winLauncher) Inspect(pid int) (Info, error) {
-	h, err := openProcess(pid)
+	h, err := openProcessWithAccess(pid, winInspectAccess)
 	if err != nil {
 		return Info{}, err
 	}
@@ -177,7 +185,6 @@ var (
 	procEnumWindows  = user32.NewProc("EnumWindows")
 	procGetWindowPID = user32.NewProc("GetWindowThreadProcessId")
 	procPostMessage  = user32.NewProc("PostMessageW")
-	procIsWindow     = user32.NewProc("IsWindow")
 
 	enumMu      sync.Mutex
 	enumTarget  uint32

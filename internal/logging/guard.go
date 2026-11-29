@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // The guard handler is the log pipeline's safety net. The primary
@@ -57,9 +58,22 @@ func ScrubErrorText(s string) string {
 	s = kvSecretRe.ReplaceAllString(s, "$1=***")
 	s = longTokenRe.ReplaceAllString(s, "***")
 	if len(s) > 512 {
-		s = s[:512] + "…"
+		s = truncateUTF8(s, 512) + "…"
 	}
 	return s
+}
+
+// truncateUTF8 returns the longest valid UTF-8 prefix of s whose
+// byte length does not exceed maxBytes.
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
 }
 
 // sanitizeAttr filters one attribute; ok=false drops it.

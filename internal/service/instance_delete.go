@@ -3,13 +3,13 @@ package service
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/model"
-	"github.com/KPP69/DeBrowser/internal/pfiles"
 	"github.com/KPP69/DeBrowser/internal/store"
 )
 
@@ -73,34 +73,22 @@ func (s *InstanceService) deleteInstance(id string) error {
 	return nil
 }
 
-// DeleteInstanceAndProfile is the explicit, destructive counterpart
-// of DeleteInstance: it removes the profile directory AND the
+// DeleteInstanceAndProfile removes the profile directory AND the
 // metadata. It is structured so no failure loses data silently:
 //
-//  1. The stored path is proven safe (verifiedProfileTarget: the
-//     directory itself is not a link, and its fully resolved real
-//     path lies strictly inside the profiles directory).
-//  2. internal/pfiles moves the VERIFIED OBJECT — not the path
-//     string — into a quarantine slot under profiles: Linux anchors
-//     the move to directory fds (openat O_NOFOLLOW descent +
-//     renameat2 NOREPLACE between pinned fds, with a post-move
-//     identity check), Windows renames through the target's own
-//     directory handle after verifying the handle's identity.
-//     Swapping any path component after step 1 therefore cannot
-//     redirect the move to an outside directory; anything that
-//     cannot be anchored is refused with data and record intact.
-//  3. The database record is deleted. If that fails, the object is
-//     moved back through the same anchor — the operation aborts
-//     with the profile and the record both intact.
-//  4. Only with the record gone is the quarantine tree wiped by
-//     anchored deletion (internal/safedelete). A wipe failure
-//     leaves the data in the quarantine slot — reported in the
-//     error, never silently lost.
+//  1. verifiedProfileTarget proves the directory is not a link /
+//     reparse point and its resolved real path lies strictly inside
+//     the profiles directory.
+//  2. os.Rename moves the verified directory into a quarantine slot
+//     under profiles.
+//  3. The database record is deleted. If that fails, the directory
+//     is renamed back so profile and record both stay intact.
+//  4. Only with the record gone is the quarantine directory removed.
+//     A wipe failure leaves the data in the quarantine slot and
+//     reports its path in the error.
 //
-// An instance that is running (or whose runtime state cannot
-// be confirmed) is refused before any of this.
-// DeleteInstanceAndProfile deletes an instance and its profile
-// directory (recorded with per-phase steps, unified recording).
+// An instance that is running (or whose runtime state cannot be
+// confirmed) is refused before any of this.
 func (s *InstanceService) DeleteInstanceAndProfile(operationID string, id string) error {
 	op := beginOp(s.Auditor, operationID, "浏览器实例", "instance.delete_with_profile", "instance", id)
 	err := s.deleteInstanceAndProfile(id, op)
@@ -143,28 +131,23 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 		s.log.Info("instance deleted (no profile directory on disk)", "id", id)
 		return nil
 	}
-	if s.afterVerifyHook != nil {
-		s.afterVerifyHook()
-	}
 
-	q, err := s.moveToQuarantine(target)
+	qid, err := store.NewID()
 	if err != nil {
 		op.Step("移动 Profile 到隔离区", logging.StatusFailed, nil)
 		return err
 	}
+	quarantinePath := filepath.Join(s.layout.Profiles, ".debrowser-quarantine-"+qid)
+	if err := os.Rename(target, quarantinePath); err != nil {
+		op.Step("移动 Profile 到隔离区", logging.StatusFailed, nil)
+		return fmt.Errorf("隔离 Profile 目录失败：%w", err)
+	}
 	op.Step("移动 Profile 到隔离区", logging.StatusSuccess, nil)
-	defer func() { _ = q.Close() }()
 
 	if err := s.deleteRecord(c, id); err != nil {
 		op.Step("删除数据库记录", logging.StatusFailed, nil)
-		// Restore the object to its original location through the
-		// same anchor; the operation must leave the world exactly
-		// as it found it.
-		if s.beforeRestoreHook != nil {
-			s.beforeRestoreHook()
-		}
-		if rerr := q.Restore(); rerr != nil {
-			return fmt.Errorf("删除实例记录失败，且 Profile 目录恢复失败（数据保留在隔离目录 %s）：%w", q.Path(), err)
+		if rerr := os.Rename(quarantinePath, target); rerr != nil {
+			return fmt.Errorf("删除实例记录失败，且 Profile 目录恢复失败（数据保留在隔离目录 %s）：%w", quarantinePath, err)
 		}
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("实例不存在")
@@ -172,41 +155,30 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 		return err
 	}
 	op.Step("删除数据库记录", logging.StatusSuccess, nil)
-	wipe := s.wipeQuarantine
-	if wipe == nil {
-		wipe = func(q *pfiles.Quarantine) error { return q.Wipe() }
+
+	if err := removeAllWritable(quarantinePath); err != nil {
+		op.Step("清理 Profile 数据", logging.StatusFailed, nil)
+		return fmt.Errorf("实例记录已删除，但 Profile 数据清理不完全（残留在隔离目录 %s）：%w", quarantinePath, err)
 	}
-	if err := wipe(q); err != nil {
-		op.Step("安全擦除 Profile 数据", logging.StatusFailed, nil)
-		return fmt.Errorf("实例记录已删除，但 Profile 数据清理不完全（残留在隔离目录 %s）：%w", q.Path(), err)
-	}
-	op.Step("安全擦除 Profile 数据", logging.StatusSuccess, nil)
+	op.Step("清理 Profile 数据", logging.StatusSuccess, nil)
 	s.log.Info("instance and profile deleted", "id", id, "dir", in.UserDataDir)
 	return nil
 }
 
-// moveToQuarantine moves target into a fresh quarantine slot,
-// retrying with another slot name when a name turns out to be
-// occupied (the platform move never overwrites an occupant).
-func (s *InstanceService) moveToQuarantine(target string) (*pfiles.Quarantine, error) {
-	for attempt := 0; attempt < 3; attempt++ {
-		id, err := store.NewID()
-		if err != nil {
-			return nil, err
-		}
-		q, err := pfiles.MoveToQuarantine(s.layout.Profiles, target, ".debrowser-quarantine-"+id)
-		if err == nil {
-			return q, nil
-		}
-		if errors.Is(err, pfiles.ErrOccupied) {
-			continue
-		}
-		if errors.Is(err, pfiles.ErrUnsafe) {
-			return nil, fmt.Errorf("无法证明 Profile 目录可被安全隔离，已拒绝删除：%w", err)
-		}
-		return nil, fmt.Errorf("隔离 Profile 目录失败：%w", err)
+// removeAllWritable removes root and its contents, clearing read-only
+// attributes (common on Chromium profile files on Windows) if the
+// initial os.RemoveAll fails.
+func removeAllWritable(root string) error {
+	if err := os.RemoveAll(root); err == nil {
+		return nil
 	}
-	return nil, fmt.Errorf("无法分配隔离目录")
+	_ = filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
+		if err == nil {
+			_ = os.Chmod(p, 0o600)
+		}
+		return nil
+	})
+	return os.RemoveAll(root)
 }
 
 // verifiedProfileTarget proves that the stored profile path is safe

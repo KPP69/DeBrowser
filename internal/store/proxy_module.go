@@ -18,16 +18,16 @@ import (
 
 func scanProxySource(row interface{ Scan(...any) error }) (model.ProxySource, error) {
 	var src model.ProxySource
-	err := row.Scan(&src.ID, &src.Name, &src.Kind, &src.SecretRef, &src.FileName, &src.CreatedAt, &src.UpdatedAt)
+	err := row.Scan(&src.ID, &src.Name, &src.Kind, &src.SubscriptionURL, &src.FileName, &src.CreatedAt, &src.UpdatedAt)
 	return src, err
 }
 
-const proxySourceColumns = `id, name, kind, secret_ref, file_name, created_at, updated_at`
+const proxySourceColumns = `id, name, kind, subscription_url, file_name, created_at, updated_at`
 
 func (s *Store) CreateProxySource(ctx context.Context, src model.ProxySource) error {
 	_, err := s.q.ExecContext(ctx,
-		`INSERT INTO proxy_sources (id, name, kind, secret_ref, file_name) VALUES (?, ?, ?, ?, ?)`,
-		src.ID, src.Name, src.Kind, src.SecretRef, src.FileName)
+		`INSERT INTO proxy_sources (id, name, kind, subscription_url, file_name) VALUES (?, ?, ?, ?, ?)`,
+		src.ID, src.Name, src.Kind, src.SubscriptionURL, src.FileName)
 	if err != nil {
 		return fmt.Errorf("store: create proxy source: %w", err)
 	}
@@ -125,16 +125,6 @@ func (s *Store) ListProxyNodes(ctx context.Context) ([]model.ProxyNode, error) {
 		out = append(out, n)
 	}
 	return out, rows.Err()
-}
-
-// DeleteProxyNodesOfSource removes every node of one source (their
-// bindings cascade), used when a source is deleted or replaced whole.
-func (s *Store) DeleteProxyNodesOfSource(ctx context.Context, sourceID string) error {
-	_, err := s.q.ExecContext(ctx, `DELETE FROM proxy_nodes WHERE source_id = ?`, sourceID)
-	if err != nil {
-		return fmt.Errorf("store: delete proxy nodes of source: %w", err)
-	}
-	return nil
 }
 
 // ListProxyNodesOfSource returns one source's nodes ordered by name.

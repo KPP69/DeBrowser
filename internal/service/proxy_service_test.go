@@ -7,6 +7,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -18,7 +19,6 @@ import (
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/database"
 	"github.com/KPP69/DeBrowser/internal/model"
-	"github.com/KPP69/DeBrowser/internal/secrets"
 	"github.com/KPP69/DeBrowser/internal/store"
 )
 
@@ -34,7 +34,6 @@ type proxyFixture struct {
 	svc   *ProxyService
 	db    *database.DB
 	store *store.Store
-	vault *secrets.Store
 }
 
 func testProxyFixture(t *testing.T) *proxyFixture {
@@ -59,12 +58,8 @@ func testProxyFixture(t *testing.T) *proxyFixture {
 	if err := db.Migrate(t.Context()); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	vault, _, err := secrets.Open(cfg.Layout.SecretsFile)
-	if err != nil {
-		t.Fatalf("open vault: %v", err)
-	}
-	svc := NewProxyService(db, cfg.Layout, vault, slog.Default())
-	return &proxyFixture{svc: svc, db: db, store: store.New(db), vault: vault}
+	svc := NewProxyService(db, cfg.Layout, slog.Default())
+	return &proxyFixture{svc: svc, db: db, store: store.New(db)}
 }
 
 func (f *proxyFixture) makeInstance(t *testing.T, name string) model.Instance {
@@ -168,18 +163,21 @@ func TestAddSubscriptionFlow(t *testing.T) {
 			t.Fatalf("node view = %+v, want source name and type resolved", n)
 		}
 	}
-	// The URL lives only in the vault: the database row holds a
-	// reference, and the reference resolves to the URL.
+	// The URL is stored in SQLite for cross-PC portability, and
+	// tagged json:"-" so it never serializes into API responses.
 	src, err := f.store.GetProxySource(context.Background(), view.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if src.SecretRef == "" {
-		t.Fatal("source row must hold a vault reference")
+	if src.SubscriptionURL != testSubURL {
+		t.Fatalf("subscription_url = %q, want %q", src.SubscriptionURL, testSubURL)
 	}
-	plain, err := f.vault.Get(src.SecretRef)
-	if err != nil || string(plain) != testSubURL {
-		t.Fatalf("vault entry = %q, %v; want the subscription URL", plain, err)
+	encoded, err := json.Marshal(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "TESTONLY") {
+		t.Fatalf("ProxySource JSON leaked subscription URL: %s", encoded)
 	}
 }
 
@@ -480,14 +478,14 @@ func TestProxyPortForInstanceGate(t *testing.T) {
 	inst := f.makeInstance(t, "甲")
 	node := f.nodeByName(t, "NodeA")
 	// Unbound: direct.
-	if port, err := f.svc.ProxyPortForInstance(inst.ID); err != nil || port != 0 {
+	if port, err := f.svc.proxyPortForInstance(inst.ID); err != nil || port != 0 {
 		t.Fatalf("unbound = (%d, %v), want (0, nil)", port, err)
 	}
 	// Bound but the core is not running: refuse, never direct.
 	if _, err := f.svc.SetBinding("op", inst.ID, node.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.ProxyPortForInstance(inst.ID); err == nil || !strings.Contains(err.Error(), "代理核心未启动") {
+	if _, err := f.svc.proxyPortForInstance(inst.ID); err == nil || !strings.Contains(err.Error(), "代理核心未启动") {
 		t.Fatalf("bound+stopped err = %v, want the core-not-running refusal", err)
 	}
 }
@@ -512,20 +510,13 @@ func TestDeleteSourceCascades(t *testing.T) {
 	if bindings, _ := f.svc.ListBindings(); len(bindings) != 0 {
 		t.Fatalf("bindings after delete = %+v, want none (cascade)", bindings)
 	}
-	// The vault entry is gone too.
+	// The source row is gone too.
 	src, err := f.store.GetProxySource(context.Background(), sources[0].ID)
 	if err == nil {
 		t.Fatalf("source row still present: %+v", src)
 	}
-	refs, err := f.store.AllSecretRefs(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(refs) != 0 {
-		t.Fatalf("secret refs after delete = %v, want none referenced", refs)
-	}
 	// And the launch gate sees the instance as unbound again.
-	if port, err := f.svc.ProxyPortForInstance(inst.ID); err != nil || port != 0 {
+	if port, err := f.svc.proxyPortForInstance(inst.ID); err != nil || port != 0 {
 		t.Fatalf("after cascade = (%d, %v), want direct", port, err)
 	}
 }
@@ -602,35 +593,16 @@ func TestRefreshSourcePreservesBindingsForSurvivingNodes(t *testing.T) {
 	}
 }
 
-// TestLegacyDataUntouched pins the redesign's data promise:
-// migration 0015 only ADDS tables — the legacy proxy tables and
-// the instances' legacy proxy_id column survive a migration
-// run with their data intact.
-func TestLegacyDataUntouched(t *testing.T) {
-	f := testProxyFixture(t)
-	// The new tables exist and are usable alongside the legacy
-	// schema (the fixture migrated the full chain 0001..0015).
-	if _, err := f.db.SQL().Exec(`INSERT INTO proxy_sources (id, name, kind) VALUES ('s1', 'x', 'file')`); err != nil {
-		t.Fatalf("proxy_sources not usable: %v", err)
-	}
-	var legacyTables int
-	if err := f.db.SQL().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('proxies','subscriptions','mihomo_configs')`).Scan(&legacyTables); err != nil {
-		t.Fatal(err)
-	}
-	if legacyTables != 3 {
-		t.Fatalf("legacy tables present = %d, want all 3 preserved", legacyTables)
-	}
-}
-
-// Node definitions carry passwords, UUIDs and private keys. They must
-// not sit in SQLite as plain text, while the generated core config
-// (which the core must read) still receives the real values.
-func TestNodeDefinitionsEncryptedAtRest(t *testing.T) {
+// Node definitions are stored as portable plain JSON in SQLite (so
+// the portable folder works across PCs), tagged json:"-" so they
+// never serialize into API responses, and regenerated verbatim into
+// the core config.
+func TestNodeDefinitionsStoredAndRegenerated(t *testing.T) {
 	f := testProxyFixture(t)
 	yaml := "proxies:\n" +
 		"  - {name: Sec, type: socks5, server: 127.0.0.1, port: 18101, username: user1, password: pass123}\n"
 	f.stubFetch(yaml, nil)
-	if _, err := f.svc.AddSubscriptionSource("op", "加密测试", testSubURL); err != nil {
+	if _, err := f.svc.AddSubscriptionSource("op", "便携存储测试", testSubURL); err != nil {
 		t.Fatal(err)
 	}
 	nodes, err := f.store.ListProxyNodes(context.Background())
@@ -640,12 +612,15 @@ func TestNodeDefinitionsEncryptedAtRest(t *testing.T) {
 	if len(nodes) != 1 {
 		t.Fatalf("nodes = %d, want 1", len(nodes))
 	}
-	raw := nodes[0].ConfigJSON
-	if strings.Contains(raw, "pass123") {
-		t.Fatalf("node definition stored in plain text: %s", raw)
+	if !strings.Contains(nodes[0].ConfigJSON, "pass123") {
+		t.Fatalf("node definition missing expected password in SQLite: %s", nodes[0].ConfigJSON)
 	}
-	if !strings.HasPrefix(raw, nodeConfigSecretPrefix) {
-		t.Fatalf("node definition not encrypted: %s", raw)
+	encoded, err := json.Marshal(nodes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "pass123") {
+		t.Fatalf("ProxyNode JSON leaked config_json: %s", encoded)
 	}
 
 	f.svc.mu.Lock()

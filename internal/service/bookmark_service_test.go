@@ -53,7 +53,7 @@ func makeInstance(t *testing.T, svc *InstanceService, name string) model.Instanc
 // chromebookmarks.ResolveProfileDir.
 func profileDirOf(t *testing.T, svc *BookmarkService, inst model.Instance) string {
 	t.Helper()
-	_, dir, gate, err := svc.instances.InstanceBookmarkAccess(inst.ID)
+	_, dir, gate, err := svc.instances.instanceBookmarkAccess(inst.ID)
 	if err != nil {
 		t.Fatalf("gate: %v", err)
 	}
@@ -659,7 +659,7 @@ func TestRuntimeQueryErrorIsNotConfirmedStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Control: error state + provably no runtime record = stopped.
-	if _, _, gate, err := isvc.InstanceBookmarkAccess(inst.ID); err != nil || gate != BookmarkGateStopped {
+	if _, _, gate, err := isvc.instanceBookmarkAccess(inst.ID); err != nil || gate != BookmarkGateStopped {
 		t.Fatalf("control gate = %q err %v, want stopped", gate, err)
 	}
 	// Break the runtime query itself (not a NotFound): the gate
@@ -669,7 +669,7 @@ func TestRuntimeQueryErrorIsNotConfirmedStopped(t *testing.T) {
 		`ALTER TABLE instance_runtime RENAME TO instance_runtime_broken`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, gate, err := isvc.InstanceBookmarkAccess(inst.ID); err != nil || gate != BookmarkGateUnknown {
+	if _, _, gate, err := isvc.instanceBookmarkAccess(inst.ID); err != nil || gate != BookmarkGateUnknown {
 		t.Fatalf("broken-query gate = %q err %v, want unknown", gate, err)
 	}
 	node, err := bs.CreateLibraryNode("", CreateLibraryNodeInput{Kind: "bookmark", Name: "X", URL: "https://x.example.com"})
@@ -715,7 +715,7 @@ func TestErrorStateWithRuntimeRecordIsUnknown(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, gate, err := isvc.InstanceBookmarkAccess(inst.ID); err != nil || gate != BookmarkGateUnknown {
+	if _, _, gate, err := isvc.instanceBookmarkAccess(inst.ID); err != nil || gate != BookmarkGateUnknown {
 		t.Fatalf("gate = %q err %v, want unknown", gate, err)
 	}
 	node, err := bs.CreateLibraryNode("", CreateLibraryNodeInput{Kind: "bookmark", Name: "X", URL: "https://x.example.com"})

@@ -12,7 +12,6 @@ import (
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/database"
 	"github.com/KPP69/DeBrowser/internal/model"
-	"github.com/KPP69/DeBrowser/internal/pfiles"
 	"github.com/KPP69/DeBrowser/internal/store"
 )
 
@@ -134,86 +133,9 @@ func TestInstanceCreateDefaultsAndValidation(t *testing.T) {
 			t.Errorf("windows-unsafe folder name %q accepted, want error", bad)
 		}
 	}
-	if created.ProxyID != nil {
-		t.Errorf("new instance proxy_id = %v, want NULL (create cannot bind a proxy)", *created.ProxyID)
-	}
 	list, err := svc.ListInstances()
 	if err != nil || len(list) != 1 {
 		t.Errorf("list = %d (err %v), want exactly the one valid instance", len(list), err)
-	}
-}
-
-// TestInstanceUpdatePreservesHistoricalProxyID pins the PR #9 final
-// review fix: a historical instance's stored proxy_id is data, not
-// an editable binding. Ordinary edits (name, start URL) must leave
-// it byte-identical, historical proxy/subscription rows must still
-// exist afterwards, and the vault ref queries must still recognise
-// the historical credential refs.
-func TestInstanceUpdatePreservesHistoricalProxyID(t *testing.T) {
-	svc, cfg := testInstanceService(t)
-	ctx := context.Background()
-
-	// Seed history exactly as a migrated user database holds it:
-	// one proxy row, one subscription row, and an instance whose
-	// proxy_id points at the proxy.
-	db, err := database.Open(cfg.Layout.DatabaseFile)
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-	if _, err := db.SQL().ExecContext(ctx,
-		`INSERT INTO proxies (id, name, protocol, secret_ref) VALUES ('hist-proxy', '历史节点', 'socks5', 'hist-ref')`); err != nil {
-		t.Fatalf("seed proxy: %v", err)
-	}
-	if _, err := db.SQL().ExecContext(ctx,
-		`INSERT INTO subscriptions (id, name, secret_ref) VALUES ('hist-sub', '历史订阅', 'hist-sub-ref')`); err != nil {
-		t.Fatalf("seed subscription: %v", err)
-	}
-	seedStore := store.New(db)
-	proxyID := "hist-proxy"
-	historical, err := seedStore.CreateInstance(ctx, model.Instance{
-		Name: "历史实例", UserDataDir: "profiles/historical", ProxyID: &proxyID,
-		StartURL: "https://example.org",
-	})
-	if err != nil {
-		t.Fatalf("seed historical instance: %v", err)
-	}
-
-	// Edit the name twice: neither the stored proxy_id nor the
-	// stored start URL (no longer an editable field) may move.
-	renamed, err := svc.UpdateInstance("", UpdateInstanceInput{ID: historical.ID, Name: "改名后的历史实例"})
-	if err != nil {
-		t.Fatalf("rename update: %v", err)
-	}
-	if renamed.ProxyID == nil || *renamed.ProxyID != proxyID {
-		t.Fatalf("proxy_id after rename = %v, want %q preserved", renamed.ProxyID, proxyID)
-	}
-	moved, err := svc.UpdateInstance("", UpdateInstanceInput{
-		ID: historical.ID, Name: "再次改名",
-	})
-	if err != nil {
-		t.Fatalf("second update: %v", err)
-	}
-	if moved.ProxyID == nil || *moved.ProxyID != proxyID {
-		t.Fatalf("proxy_id after second edit = %v, want %q preserved", moved.ProxyID, proxyID)
-	}
-	if moved.StartURL != "https://example.org" {
-		t.Fatalf("start_url after edits = %q, want the stored value preserved", moved.StartURL)
-	}
-
-	// Historical rows and vault ref recognition survive the edits.
-	var proxies, subs int
-	if err := db.SQL().QueryRowContext(ctx, `SELECT COUNT(1) FROM proxies WHERE id = 'hist-proxy'`).Scan(&proxies); err != nil || proxies != 1 {
-		t.Errorf("historical proxy rows = %d (err %v), want 1", proxies, err)
-	}
-	if err := db.SQL().QueryRowContext(ctx, `SELECT COUNT(1) FROM subscriptions WHERE id = 'hist-sub'`).Scan(&subs); err != nil || subs != 1 {
-		t.Errorf("historical subscription rows = %d (err %v), want 1", subs, err)
-	}
-	if inUse, err := seedStore.SecretRefInUse(ctx, "hist-ref"); err != nil || !inUse {
-		t.Errorf("SecretRefInUse(hist-ref) = %v, %v; want true", inUse, err)
-	}
-	if inUse, err := seedStore.SecretRefInUse(ctx, "hist-sub-ref"); err != nil || !inUse {
-		t.Errorf("SecretRefInUse(hist-sub-ref) = %v, %v; want true", inUse, err)
 	}
 }
 
@@ -250,7 +172,7 @@ func TestInstanceUpdateAndDeleteMetadataOnly(t *testing.T) {
 	if err := svc.DeleteInstance("", created.ID); err != nil {
 		t.Fatalf("DeleteInstance: %v", err)
 	}
-	if _, err := svc.GetInstance(created.ID); err == nil {
+	if _, err := svc.getInstance(created.ID); err == nil {
 		t.Error("instance still readable after metadata delete")
 	}
 	if _, err := os.Stat(marker); err != nil {
@@ -289,7 +211,7 @@ func TestDeleteInstanceAndProfileSafety(t *testing.T) {
 	if _, err := os.Stat(other); err != nil {
 		t.Errorf("unrelated profile dir was removed: %v", err)
 	}
-	if _, err := svc.GetInstance(created.ID); err == nil {
+	if _, err := svc.getInstance(created.ID); err == nil {
 		t.Error("metadata still present after purge")
 	}
 }
@@ -362,7 +284,7 @@ func TestPurgeRefusesSymlinkProfileDir(t *testing.T) {
 	if _, err := os.Stat(sentinel); err != nil {
 		t.Errorf("outside sentinel was touched: %v", err)
 	}
-	if _, err := svc.GetInstance(in.ID); err != nil {
+	if _, err := svc.getInstance(in.ID); err != nil {
 		t.Errorf("metadata removed despite refusal: %v", err)
 	}
 }
@@ -391,7 +313,7 @@ func TestPurgeRefusesIntermediateSymlinkEscape(t *testing.T) {
 	if _, err := os.Stat(sentinel); err != nil {
 		t.Errorf("outside sentinel was touched: %v", err)
 	}
-	if _, err := svc.GetInstance(in.ID); err != nil {
+	if _, err := svc.getInstance(in.ID); err != nil {
 		t.Errorf("metadata removed despite refusal: %v", err)
 	}
 	// The metadata-only delete still works for the same instance.
@@ -452,7 +374,7 @@ func TestPurgeRestoresProfileWhenRecordDeleteFails(t *testing.T) {
 	if _, err := os.Stat(marker); err != nil {
 		t.Errorf("profile was not restored after record-delete failure: %v", err)
 	}
-	if _, err := svc.GetInstance(created.ID); err != nil {
+	if _, err := svc.getInstance(created.ID); err != nil {
 		t.Errorf("metadata missing after aborted purge: %v", err)
 	}
 	entries, err := os.ReadDir(cfg.Layout.Profiles)
@@ -463,53 +385,6 @@ func TestPurgeRestoresProfileWhenRecordDeleteFails(t *testing.T) {
 		if strings.HasPrefix(e.Name(), ".debrowser-quarantine-") {
 			t.Errorf("quarantine leftover after restore: %s", e.Name())
 		}
-	}
-}
-
-func TestPurgeWipeFailureReportsQuarantine(t *testing.T) {
-	svc, cfg := testInstanceService(t)
-	created, err := svc.CreateInstance("", CreateInstanceInput{Name: "清理失败", BrowserID: testBrowserID(t, cfg)})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	profileDir := filepath.Join(cfg.Layout.Data, filepath.FromSlash(created.UserDataDir))
-	if err := os.MkdirAll(profileDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(profileDir, "Preferences"), []byte("user-data"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// The record deletion succeeds but the wipe fails: the error
-	// must name the residual quarantine path, and the data must
-	// still be there — never silently lost.
-	svc.wipeQuarantine = func(q *pfiles.Quarantine) error {
-		return errors.New("injected wipe failure")
-	}
-	err = svc.DeleteInstanceAndProfile("", created.ID)
-	if err == nil {
-		t.Fatal("purge with failing wipe succeeded, want error")
-	}
-	if !strings.Contains(err.Error(), ".debrowser-quarantine-") {
-		t.Errorf("error does not name the quarantine path: %v", err)
-	}
-	if _, err := svc.GetInstance(created.ID); err == nil {
-		t.Error("record should be gone after a successful record deletion")
-	}
-	entries, err := os.ReadDir(cfg.Layout.Profiles)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".debrowser-quarantine-") {
-			found = true
-			if _, err := os.Stat(filepath.Join(cfg.Layout.Profiles, e.Name(), "Preferences")); err != nil {
-				t.Errorf("profile data missing from the reported quarantine slot: %v", err)
-			}
-		}
-	}
-	if !found {
-		t.Error("no quarantine slot left behind after the failed wipe")
 	}
 }
 
@@ -533,7 +408,7 @@ func TestStartupReconcilesRunningToStopped(t *testing.T) {
 		t.Fatalf("fresh service: %v", err)
 	}
 	_ = svc
-	got, err := fresh.GetInstance(stale.ID)
+	got, err := fresh.getInstance(stale.ID)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}

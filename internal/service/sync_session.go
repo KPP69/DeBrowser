@@ -76,21 +76,21 @@ func (sess *syncSession) live() bool {
 	return sess.phase == syncRunning && !sess.pausedLocked() && !sess.tornDown
 }
 
-func (sess *syncSession) phaseLabel() string {
+func (sess *syncSession) phaseStatus() (code, label string) {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	switch sess.phase {
 	case syncStarting:
-		return "启动中"
+		return syncStarting, "启动中"
 	case syncRunning:
 		if sess.pausedLocked() {
-			return "已暂停"
+			return "paused", "已暂停"
 		}
-		return "同步中"
+		return syncRunning, "同步中"
 	case syncStopping:
-		return "停止中"
+		return syncStopping, "停止中"
 	}
-	return "已停止"
+	return syncStopped, "已停止"
 }
 
 func (sess *syncSession) setSystemPause(reason string, on bool) {

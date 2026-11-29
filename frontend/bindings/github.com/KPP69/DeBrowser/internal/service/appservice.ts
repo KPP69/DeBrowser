@@ -19,15 +19,6 @@ import * as settings$0 from "../settings/models.js";
 import * as $models from "./models.js";
 
 /**
- * EffectiveLogCapacityBytes returns the total log capacity to
- * enforce: the user's persisted setting, or the logging default
- * when none was configured.
- */
-export function EffectiveLogCapacityBytes(): $CancellablePromise<number> {
-    return $Call.ByID(1663084482);
-}
-
-/**
  * GetSettings returns the current user settings. The UI language is
  * fixed to Simplified Chinese; the theme is user-selectable.
  */
@@ -42,14 +33,6 @@ export function GetSettings(): $CancellablePromise<settings$0.Settings> {
  */
 export function GetStatus(): $CancellablePromise<$models.Status> {
     return $Call.ByID(1913897432);
-}
-
-/**
- * SaveLogCapacity persists a new total log capacity in the user
- * settings (config/settings.json), so it survives restarts.
- */
-export function SaveLogCapacity(bytes: number): $CancellablePromise<void> {
-    return $Call.ByID(3056713907, bytes);
 }
 
 /**

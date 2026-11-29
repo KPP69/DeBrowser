@@ -17,7 +17,7 @@ import (
 func TestBookmarkEntriesUseLastUsedProfile(t *testing.T) {
 	bs, isvc, _ := bookmarkTestServices(t)
 	inst := makeInstance(t, isvc, "path-a")
-	_, userDataDir, _, err := isvc.InstanceBookmarkAccess(inst.ID)
+	_, userDataDir, _, err := isvc.instanceBookmarkAccess(inst.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

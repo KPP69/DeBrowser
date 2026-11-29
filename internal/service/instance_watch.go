@@ -3,13 +3,14 @@ package service
 import (
 	"context"
 	"fmt"
-	"github.com/KPP69/DeBrowser/internal/logging"
-	"github.com/KPP69/DeBrowser/internal/model"
-	"github.com/KPP69/DeBrowser/internal/runner"
 	"runtime"
 	"runtime/debug"
 	"strconv"
 	"time"
+
+	"github.com/KPP69/DeBrowser/internal/logging"
+	"github.com/KPP69/DeBrowser/internal/model"
+	"github.com/KPP69/DeBrowser/internal/runner"
 )
 
 // processExited reports whether the tracked process's exit has
@@ -55,7 +56,7 @@ type procWatch struct {
 	proc runner.Process
 	done chan struct{}
 	// cdpPort is the loopback Chrome DevTools Protocol port
-	// assigned by the launch flow for this process (Stage 10).
+	// assigned by the launch flow (or recovered on re-adoption).
 	// Zero means the process has no DeBrowser-assigned CDP port
 	// (allocation failed at launch, or the process was re-adopted
 	// after a DeBrowser restart): such instances run normally
@@ -206,7 +207,7 @@ func (s *InstanceService) detachWatch(id string, w *procWatch, persisted bool) {
 // required produced real state bugs.)
 func (s *InstanceService) holdUnconfirmedInstance(c context.Context, inst model.Instance, exe string, pid int, createdAt int64) error {
 	s.rtMu.Lock()
-	s.unverified[inst.ID] = true
+	s.unverified[inst.ID] = unverifiedSession
 	s.rtMu.Unlock()
 	if pid <= 0 {
 		return fmt.Errorf("没有可保护的进程标识")

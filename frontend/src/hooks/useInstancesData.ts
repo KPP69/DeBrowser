@@ -18,6 +18,7 @@ import {
 import type { Instance } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import { notifyError } from "../stores/useNotificationStore";
 import { useAppStore } from "../stores/useAppStore";
+import { errText } from "../lib/errors";
 import { usePageRefresh } from "./usePageRefresh";
 import { kernelOptionLabels, sortInstancesByName } from "../pages/instancesLogic";
 
@@ -76,6 +77,7 @@ export function useInstancesData(): InstancesData {
         lastListJSON.current = nextJSON;
         setInstances(list ?? []);
       }
+      setInstancesError(null);
       pollFails.current = 0;
       setPollPaused(false);
     } catch {
@@ -112,16 +114,21 @@ export function useInstancesData(): InstancesData {
     const seq = ++listSeq.current;
     try {
       const list = await InstanceService.ListInstances();
-      if (seq !== listSeq.current) return;
-      setInstances(list ?? []);
-      setInstancesError(null);
+      if (seq === listSeq.current) {
+        const nextList = list ?? [];
+        lastListJSON.current = JSON.stringify(nextList);
+        setInstances(nextList);
+        setInstancesError(null);
+      }
     } catch (err) {
       // 读取失败与真实空列表严格区分：保留失败原因供页面
       // 显示加载失败状态（不伪装成暂无实例），同时发一条
       // 通知台错误。已有列表时不清空。
-      const message = err instanceof Error ? err.message : String(err);
-      setInstancesError(message);
-      notifyError(`加载实例列表失败：${message}`);
+      if (seq === listSeq.current) {
+        const message = errText(err);
+        setInstancesError(message);
+        notifyError(`加载实例列表失败：${message}`);
+      }
     } finally {
       if (initial) setLoading(false);
     }
@@ -134,7 +141,7 @@ export function useInstancesData(): InstancesData {
       // A failed load is NOT "no registrations": browsersLoaded
       // stays false, editing stays disabled, and nothing about
       // existing associations is inferred or touched.
-      setBrowsersError(err instanceof Error ? err.message : String(err));
+      setBrowsersError(errText(err));
     }
     // Proxy nodes + bindings for the table column and the form
     // selector. A failure here only empties the proxy display;
@@ -142,7 +149,9 @@ export function useInstancesData(): InstancesData {
     try {
       const [nds, bds] = await Promise.all([ProxyService.ListNodes(), ProxyService.ListBindings()]);
       setProxyNodes(nds ?? []);
-      setProxyBindings(bds ?? []);
+      const nextBindings = bds ?? [];
+      lastBindingsJSON.current = JSON.stringify(nextBindings);
+      setProxyBindings(nextBindings);
     } catch {
       // Keep the last known proxy data.
     }

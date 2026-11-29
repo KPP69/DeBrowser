@@ -23,11 +23,9 @@ type SyncMonitor struct {
 }
 
 // ListSyncMonitors enumerates the connected displays.
-func (s *SyncService) ListSyncMonitors(operationID string) ([]SyncMonitor, error) {
-	op := beginOp(s.Auditor, operationID, "sync", "monitors", "", "")
+func (s *SyncService) ListSyncMonitors() ([]SyncMonitor, error) {
 	monitors, err := winmgr.ListMonitors()
 	if err != nil {
-		finishOp(op, err)
 		return nil, err
 	}
 	out := make([]SyncMonitor, 0, len(monitors))
@@ -39,14 +37,13 @@ func (s *SyncService) ListSyncMonitors(operationID string) ([]SyncMonitor, error
 		label += fmt.Sprintf(" · %d×%d", m.WorkArea.Width, m.WorkArea.Height)
 		out = append(out, SyncMonitor{ID: m.ID, Primary: m.Primary, Label: label})
 	}
-	finishOp(op, nil)
 	return out, nil
 }
 
 // resolveWindow finds the instance's top-level browser window
 // after verifying the runtime identity and the window's owner.
 func (s *SyncService) resolveWindow(instanceID string) (uintptr, SyncRuntimeInfo, error) {
-	info, ok := s.instances.SyncRuntimeInfo(instanceID)
+	info, ok := s.instances.syncRuntimeInfo(instanceID)
 	if !ok || !info.Running || !info.Verified {
 		return 0, info, fmt.Errorf("实例未运行或运行状态无法确认")
 	}
@@ -75,7 +72,7 @@ func (s *SyncService) defaultVerifySavedWindow(hwnd uintptr, rec savedWindow) bo
 	if s.instances == nil || rec.InstanceID == "" || rec.PID <= 0 {
 		return false
 	}
-	info, ok := s.instances.SyncRuntimeInfo(rec.InstanceID)
+	info, ok := s.instances.syncRuntimeInfo(rec.InstanceID)
 	if !ok || !info.Running || !info.Verified {
 		return false
 	}
@@ -92,7 +89,7 @@ func (s *SyncService) defaultVerifySavedWindow(hwnd uintptr, rec savedWindow) bo
 // original placement is saved first; a window already saved
 // keeps its original record.
 func (s *SyncService) ArrangeSyncWindows(operationID string, instanceIDs []string, monitorID int) error {
-	op := beginOp(s.Auditor, operationID, "sync", "arrange", "", "")
+	op := beginOp(s.Auditor, operationID, "多开同步", "arrange", "", "")
 	err := s.arrange(instanceIDs, monitorID)
 	finishOp(op, err)
 	return err
@@ -175,7 +172,7 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 // that restores successfully drops its record, a failure keeps
 // it for a later retry and does not block the others.
 func (s *SyncService) RestoreSyncWindows(operationID string) error {
-	op := beginOp(s.Auditor, operationID, "sync", "restore", "", "")
+	op := beginOp(s.Auditor, operationID, "多开同步", "restore", "", "")
 	err := s.restore()
 	finishOp(op, err)
 	return err
@@ -347,7 +344,7 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 	if !sess.live() {
 		return
 	}
-	if !s.instances.VerifySyncIdentity(sess.master) {
+	if !s.instances.verifySyncIdentity(sess.master) {
 		return
 	}
 	if s.ownerPID(sess.masterHWND) != sess.master.PID {
@@ -366,8 +363,8 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 		if w == nil || w.isFailed() {
 			continue
 		}
-		info, ok := s.instances.SyncRuntimeInfo(id)
-		if !ok || !s.instances.VerifySyncIdentity(info) {
+		info, ok := s.instances.syncRuntimeInfo(id)
+		if !ok || !s.instances.verifySyncIdentity(info) {
 			continue
 		}
 		if s.ownerPID(hwnd) != info.PID {

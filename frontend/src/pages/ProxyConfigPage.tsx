@@ -11,7 +11,7 @@ import {
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { Instance } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import { notifyError, notifySuccess } from "../stores/useNotificationStore";
-import { newOperationId, recordOperationFeedback } from "../lib/operations";
+import { newOperationId, recordOperationFeedback, runOperation } from "../lib/operations";
 import { useAppStore } from "../stores/useAppStore";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import AddSourceDialog, { type AddSourceTab } from "../components/proxy/AddSourceDialog";
@@ -19,7 +19,8 @@ import SourceCard from "../components/proxy/SourceCard";
 import BindingCard from "../components/proxy/BindingCard";
 import DeleteSourceDialog from "../components/proxy/DeleteSourceDialog";
 import { btnPrimary, btnSecondary } from "../components/proxy/proxyStyles";
-import { errText, PICKER_CANCELLED } from "../components/proxy/proxyUtils";
+import { PICKER_CANCELLED } from "../components/proxy/proxyUtils";
+import { errText } from "../lib/errors";
 
 // 代理配置页面：顶部操作区、代理源卡片、下方绑定区（代理
 // 节点卡片与实例列表卡片，窗口较窄时上下排列）；三个列表
@@ -41,6 +42,7 @@ export default function ProxyConfigPage() {
   const [testing, setTesting] = useState(false);
   const [testResults, setTestResults] = useState<Record<string, NodeTestResultView>>({});
   const loadedRef = useRef(false);
+  const lastStatusJSONRef = useRef("");
 
   const reload = useCallback(async (): Promise<string | null> => {
     try {
@@ -51,6 +53,7 @@ export default function ProxyConfigPage() {
         ProxyService.ListBindings(),
         InstanceService.ListInstances(),
       ]);
+      lastStatusJSONRef.current = JSON.stringify(st);
       setStatus(st);
       setSources(srcs ?? []);
       setNodes(nds ?? []);
@@ -77,7 +80,12 @@ export default function ProxyConfigPage() {
   // 避免每 3 秒整页重渲染。
   const reloadStatus = useCallback(async () => {
     try {
-      setStatus(await ProxyService.GetCoreStatus());
+      const next = await ProxyService.GetCoreStatus();
+      const nextJSON = JSON.stringify(next);
+      if (nextJSON !== lastStatusJSONRef.current) {
+        lastStatusJSONRef.current = nextJSON;
+        setStatus(next);
+      }
     } catch {
       // 轮询失败保持上次状态，不打断操作。
     }
@@ -89,8 +97,7 @@ export default function ProxyConfigPage() {
     });
   }, [reload]);
 
-  // 页面打开期间保持核心状态、绑定与实例列表新鲜（新建的
-  // 实例自动出现，删除的实例自动消失）。
+  // 页面打开期间每 3 秒轮询代理核心运行状态；切离本页时自动停止。
   useEffect(() => {
     if (appPage !== "proxyconfig") return;
     const timer = setInterval(() => void reloadStatus(), 3000);
@@ -146,28 +153,28 @@ export default function ProxyConfigPage() {
           recordOperationFeedback(opId, false, `更新本地配置失败：${message}`, "代理", "proxy.source_reimport");
         }
       } finally {
-        setBusy(null);
         await reload();
+        setBusy(null);
       }
     })();
   };
 
   const run = async (key: string, action: string, label: string, fn: (opId: string) => Promise<void>) => {
     if (busy) return;
-    setBusy(key);
-    const opId = newOperationId();
-    try {
-      await fn(opId);
-      notifySuccess(label, { operationId: opId, important: true });
-      recordOperationFeedback(opId, true, label, "代理", action);
-    } catch (e) {
-      const message = errText(e);
-      notifyError(`${label}失败：${message}`, { operationId: opId, important: true });
-      recordOperationFeedback(opId, false, `${label}失败：${message}`, "代理", action);
-    } finally {
-      setBusy(null);
-      await reload();
-    }
+    await runOperation(
+      {
+        module: "代理",
+        action,
+        successMessage: label,
+        errorPrefix: `${label}失败：`,
+        onStart: () => setBusy(key),
+        onFinally: async () => {
+          await reload();
+          setBusy(null);
+        },
+      },
+      fn,
+    );
   };
 
   const toggleCore = () => {
@@ -202,8 +209,8 @@ export default function ProxyConfigPage() {
         throw new Error(message);
       }
     } finally {
-      setBusy(null);
       await reload();
+      setBusy(null);
     }
   };
 
@@ -240,7 +247,17 @@ export default function ProxyConfigPage() {
       ) : loadError ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
           <p className="text-sm text-(--danger)">加载代理配置失败：{loadError}</p>
-          <button type="button" className={btnSecondary} onClick={() => void reload()}>重试</button>
+          <button
+            type="button"
+            className={btnSecondary}
+            onClick={() =>
+              void reload().then((message) => {
+                if (message) notifyError(`加载代理配置失败：${message}`);
+              })
+            }
+          >
+            重试
+          </button>
         </div>
       ) : (
         <>

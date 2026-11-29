@@ -1,10 +1,9 @@
 package service
 
-// Proxy node parsing, listing, testing and at-rest encryption.
+// Proxy node parsing, listing and connectivity testing.
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"gopkg.in/yaml.v3"
@@ -14,72 +13,9 @@ import (
 )
 
 const (
-	proxyMaxNodes = 2000
-	// nodeConfigSecretPrefix marks a node definition that is stored
-	// encrypted at rest. Node definitions carry passwords, UUIDs and
-	// private keys; the database must not hold them in plain text.
-	nodeConfigSecretPrefix = "dpapi:v1:"
-	nodeTestConcurrency    = 8
+	proxyMaxNodes       = 2000
+	nodeTestConcurrency = 8
 )
-
-// protectNodeConfig encrypts one node definition for storage.
-func (s *ProxyService) protectNodeConfig(plain []byte) (string, error) {
-	if s.nodeProtector == nil {
-		return string(plain), nil
-	}
-	blob, err := s.nodeProtector.Protect(plain)
-	if err != nil {
-		return "", fmt.Errorf("加密节点配置失败：%w", err)
-	}
-	return nodeConfigSecretPrefix + base64.StdEncoding.EncodeToString(blob), nil
-}
-
-// unprotectNodeConfig returns a node definition's plain JSON. A value
-// without the prefix is a legacy plaintext row and is returned as-is.
-func (s *ProxyService) unprotectNodeConfig(stored string) ([]byte, error) {
-	if !strings.HasPrefix(stored, nodeConfigSecretPrefix) {
-		return []byte(stored), nil
-	}
-	if s.nodeProtector == nil {
-		return nil, fmt.Errorf("节点配置已加密，但当前环境无法解密")
-	}
-	blob, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, nodeConfigSecretPrefix))
-	if err != nil {
-		return nil, fmt.Errorf("节点配置密文损坏：%w", err)
-	}
-	plain, err := s.nodeProtector.Unprotect(blob)
-	if err != nil {
-		return nil, fmt.Errorf("节点配置无法解密（可能来自其他 Windows 用户或机器）")
-	}
-	return plain, nil
-}
-
-// sealLegacyNodeConfigs rewrites rows written before node definitions
-// were encrypted. A failure only leaves that row as it was; it never
-// blocks startup.
-func (s *ProxyService) sealLegacyNodeConfigs(ctx context.Context) {
-	if s.nodeProtector == nil {
-		return
-	}
-	nodes, err := s.store.ListProxyNodes(ctx)
-	if err != nil {
-		s.log.Warn("proxy: list nodes for sealing failed", "error", err)
-		return
-	}
-	for _, n := range nodes {
-		if strings.HasPrefix(n.ConfigJSON, nodeConfigSecretPrefix) {
-			continue
-		}
-		sealed, err := s.protectNodeConfig([]byte(n.ConfigJSON))
-		if err != nil {
-			s.log.Warn("proxy: seal node definition failed", "node", n.ID, "error", err)
-			continue
-		}
-		if err := s.store.UpdateProxyNodeConfig(ctx, n.ID, sealed); err != nil {
-			s.log.Warn("proxy: store sealed node definition failed", "node", n.ID, "error", err)
-		}
-	}
-}
 
 type parsedNode struct {
 	name string
@@ -155,9 +91,7 @@ func (s *ProxyService) ListNodes() ([]NodeView, error) {
 	out := make([]NodeView, 0, len(nodes))
 	for _, n := range nodes {
 		var cfg map[string]any
-		if plain, derr := s.unprotectNodeConfig(n.ConfigJSON); derr == nil {
-			_ = json.Unmarshal(plain, &cfg)
-		}
+		_ = json.Unmarshal([]byte(n.ConfigJSON), &cfg)
 		typ, _ := cfg["type"].(string)
 		out = append(out, NodeView{
 			ID: n.ID, SourceID: n.SourceID, SourceName: names[n.SourceID],

@@ -63,8 +63,8 @@ func TestManualPauseSurvivesSystemPauseCycle(t *testing.T) {
 	if sess.live() {
 		t.Fatal("manual pause must survive the system pause cycle")
 	}
-	if sess.phaseLabel() != "已暂停" {
-		t.Fatalf("label = %q", sess.phaseLabel())
+	if code, label := sess.phaseStatus(); code != "paused" || label != "已暂停" {
+		t.Fatalf("phaseStatus = (%q, %q), want (paused, 已暂停)", code, label)
 	}
 }
 
@@ -252,7 +252,7 @@ func TestConcurrentStateQueriesDuringStartStop(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 50; j++ {
-				_, _ = syncSvc.GetSyncState("")
+				_, _ = syncSvc.GetSyncState()
 				_, _ = syncSvc.StopSync("")
 			}
 		}()

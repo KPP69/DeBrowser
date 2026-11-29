@@ -143,13 +143,19 @@ func (s *ProxyService) clearBinding(instanceID string) error {
 	return s.reloadLocked(ctx)
 }
 
-// ProxyPortForInstance is the instance launch hook wired in
-// main: it returns the loopback port the starting instance
+// WireProxy connects InstanceService's launch-time proxy lookup hook to
+// ProxyService without exporting an internal method on ProxyService.
+func WireProxy(inst *InstanceService, proxy *ProxyService) {
+	inst.ProxyPortFor = proxy.proxyPortForInstance
+}
+
+// proxyPortForInstance is the instance launch hook wired via
+// WireProxy: it returns the loopback port the starting instance
 // must use as its proxy, 0 for a direct connection, or an
 // error refusing the launch when the instance is bound but
 // the core cannot serve the binding right now. A bound
 // instance never silently falls back to direct.
-func (s *ProxyService) ProxyPortForInstance(instanceID string) (int, error) {
+func (s *ProxyService) proxyPortForInstance(instanceID string) (int, error) {
 	ctx := context.Background()
 	b, err := s.store.GetProxyBinding(ctx, instanceID)
 	if errors.Is(err, store.ErrNotFound) {

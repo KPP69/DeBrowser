@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -19,24 +20,46 @@ import (
 // core. The job contains exactly this one process: no external
 // process (the user's Clash, another Mihomo) is ever added.
 type jobChild struct {
-	proc windows.Handle
-	job  windows.Handle
+	mu     sync.Mutex
+	proc   windows.Handle
+	job    windows.Handle
+	closed bool
 }
 
 func (c *jobChild) Wait() error {
-	if _, err := windows.WaitForSingleObject(c.proc, windows.INFINITE); err != nil {
-		return err
+	c.mu.Lock()
+	proc := c.proc
+	closed := c.closed
+	c.mu.Unlock()
+	if closed || proc == 0 {
+		return nil
 	}
+	_, waitErr := windows.WaitForSingleObject(proc, windows.INFINITE)
 	var code uint32
-	err := windows.GetExitCodeProcess(c.proc, &code)
-	windows.CloseHandle(c.proc)
-	if c.job != 0 {
-		// The process is already gone; closing the job now
-		// cannot kill anything else (it holds no other process).
-		windows.CloseHandle(c.job)
+	var exitErr error
+	if waitErr == nil {
+		exitErr = windows.GetExitCodeProcess(proc, &code)
 	}
-	if err != nil {
-		return err
+	c.mu.Lock()
+	if !c.closed {
+		c.closed = true
+		if c.proc != 0 {
+			_ = windows.CloseHandle(c.proc)
+			c.proc = 0
+		}
+		if c.job != 0 {
+			// The process is already gone (or wait failed); closing the job
+			// now cannot kill anything else (it holds no other process).
+			_ = windows.CloseHandle(c.job)
+			c.job = 0
+		}
+	}
+	c.mu.Unlock()
+	if waitErr != nil {
+		return waitErr
+	}
+	if exitErr != nil {
+		return exitErr
 	}
 	if code != 0 {
 		return fmt.Errorf("exit code %d", code)
@@ -45,6 +68,11 @@ func (c *jobChild) Wait() error {
 }
 
 func (c *jobChild) Kill() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.proc == 0 {
+		return nil
+	}
 	return windows.TerminateProcess(c.proc, 1)
 }
 

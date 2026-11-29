@@ -11,7 +11,8 @@ type SyncParticipantView struct {
 
 // SyncStateView is the whole synchronization state for the UI.
 type SyncStateView struct {
-	Phase        string                `json:"phase"` // 已停止 / 启动中 / 同步中 / 已暂停 / 停止中
+	Phase        string                `json:"phase"`     // 已停止 / 启动中 / 同步中 / 已暂停 / 停止中
+	PhaseCode    string                `json:"phaseCode"` // stopped / starting / running / paused / stopping
 	MasterID     string                `json:"masterId"`
 	MasterName   string                `json:"masterName"`
 	ManualStop   bool                  `json:"-"`
@@ -34,17 +35,15 @@ type SyncCandidate struct {
 
 // GetSyncCandidates lists every instance with its sync
 // capability, straight from the instance runtime.
-func (s *SyncService) GetSyncCandidates(operationID string) ([]SyncCandidate, error) {
-	op := beginOp(s.Auditor, operationID, "sync", "candidates", "", "")
+func (s *SyncService) GetSyncCandidates() ([]SyncCandidate, error) {
 	list, err := s.instances.ListInstances()
 	if err != nil {
-		finishOp(op, err)
 		return nil, err
 	}
 	out := make([]SyncCandidate, 0, len(list))
 	for _, inst := range list {
 		c := SyncCandidate{InstanceID: inst.ID, Name: inst.Name, KernelName: inst.KernelName}
-		info, ok := s.instances.SyncRuntimeInfo(inst.ID)
+		info, ok := s.instances.syncRuntimeInfo(inst.ID)
 		switch {
 		case !ok:
 			c.Reason = "实例不存在"
@@ -59,6 +58,5 @@ func (s *SyncService) GetSyncCandidates(operationID string) ([]SyncCandidate, er
 		}
 		out = append(out, c)
 	}
-	finishOp(op, nil)
 	return out, nil
 }

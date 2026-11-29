@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, Trash2, X } from "lucide-react";
 import { formatNotificationTime, type AppNotification } from "../../lib/notifications";
 import { useNotificationStore } from "../../stores/useNotificationStore";
+import { useTopLayer } from "../Modal";
 import { NotificationKindIcon } from "./NotificationToasts";
 
 const ITEM_STATUS_LABEL: Record<string, string> = {
@@ -86,6 +87,19 @@ export default function NotificationCenter() {
   const setCenterOpen = useNotificationStore((s) => s.setCenterOpen);
   const notifications = useNotificationStore((s) => s.notifications);
   const clearAll = useNotificationStore((s) => s.clearAll);
+  const isTopLayer = useTopLayer(open);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (!isTopLayer()) return;
+      e.preventDefault();
+      setCenterOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, isTopLayer, setCenterOpen]);
 
   if (!open) return null;
   const ordered = [...notifications].reverse();

@@ -1,6 +1,6 @@
 package service
 
-// Stage 9B runtime management. The rules that keep this safe:
+// Runtime management. The rules that keep this safe:
 //
 //   - DeBrowser manages only the browser processes it launched
 //     itself, one per instance, each tracked by a process handle
@@ -28,16 +28,17 @@ package service
 import (
 	"errors"
 	"fmt"
-	"github.com/KPP69/DeBrowser/internal/logging"
-	"github.com/KPP69/DeBrowser/internal/model"
-	"github.com/KPP69/DeBrowser/internal/runner"
-	"github.com/KPP69/DeBrowser/internal/store"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/KPP69/DeBrowser/internal/logging"
+	"github.com/KPP69/DeBrowser/internal/model"
+	"github.com/KPP69/DeBrowser/internal/runner"
+	"github.com/KPP69/DeBrowser/internal/store"
 )
 
 // abortCloseTimeout bounds the graceful close asked of a
@@ -84,6 +85,11 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		return err
 	}
 	s.rtMu.Lock()
+	if s.unverified[id] == unverifiedStartup {
+		s.rtMu.Unlock()
+		s.tryRecoverUnverified(c, id)
+		s.rtMu.Lock()
+	}
 	if t, busy := s.transient[id]; busy {
 		s.rtMu.Unlock()
 		if t == model.StatusStarting {
@@ -97,7 +103,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		s.rtMu.Unlock()
 		return nil
 	}
-	if s.unverified[id] {
+	if s.unverified[id] != 0 {
 		s.rtMu.Unlock()
 		return fmt.Errorf("实例运行状态无法确认，不能启动")
 	}
@@ -159,21 +165,6 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		return fail(fmt.Errorf("实例文件正被浏览器占用（可能是浏览器自行重启），请先关闭该浏览器"))
 	}
 
-	// No other tracked instance may be using this folder (the
-	// unique binding already guarantees this; this is the live
-	// double-check).
-	s.rtMu.Lock()
-	for otherID := range s.procs {
-		if otherID == id {
-			continue
-		}
-		if other, oerr := s.store.GetInstance(c, otherID); oerr == nil && other.UserDataDir == inst.UserDataDir {
-			s.rtMu.Unlock()
-			return fail(fmt.Errorf("实例文件正被其他实例使用，无法启动"))
-		}
-	}
-	s.rtMu.Unlock()
-
 	args := []string{"--user-data-dir=" + launchDir}
 	// Proxy module: an instance bound to a proxy node launches
 	// with the core listener dedicated to it. The hook refuses
@@ -189,7 +180,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 			args = append(args, "--proxy-server=http://127.0.0.1:"+strconv.Itoa(port))
 		}
 	}
-	// Stage 10: every launch asks the browser to open a
+	// Every launch asks the browser to open a
 	// debugging port bound to loopback only, so the instance
 	// CAN join multi-instance synchronization. Allocation or
 	// browser support failure must never fail the launch itself:
@@ -373,6 +364,11 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 		return err
 	}
 	s.rtMu.Lock()
+	if _, tracked := s.procs[id]; !tracked && s.unverified[id] == unverifiedStartup {
+		s.rtMu.Unlock()
+		s.tryRecoverUnverified(c, id)
+		s.rtMu.Lock()
+	}
 	w, tracked := s.procs[id]
 	if tracked {
 		if s.transient[id] == model.StatusStarting {

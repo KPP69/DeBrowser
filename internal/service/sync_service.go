@@ -3,15 +3,16 @@ package service
 import (
 	"context"
 	"fmt"
-	"github.com/KPP69/DeBrowser/internal/logging"
-	"github.com/KPP69/DeBrowser/internal/winmgr"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/KPP69/DeBrowser/internal/logging"
+	"github.com/KPP69/DeBrowser/internal/winmgr"
 )
 
-// SyncService is the Stage 10 multi-instance synchronization
+// SyncService is the multi-instance synchronization
 // service: one master instance's page interactions and browser
 // operations are mirrored to follower instances, each fully
 // isolated. Page operations travel over per-instance loopback
@@ -84,6 +85,17 @@ func NewSyncService(instances *InstanceService) *SyncService {
 	return s
 }
 
+// ServiceShutdown tears down any active sync session when
+// DeBrowser exits. Browsers the user started are not touched —
+// only CDP connections, workers and window hooks owned by the
+// session are released.
+func (s *SyncService) ServiceShutdown() error {
+	if sess := s.current(); sess != nil {
+		s.teardown(sess, "")
+	}
+	return nil
+}
+
 // Sync phases (the session state machine):
 //
 //	stopped → starting → running ⇄ (paused via reasons) → stopping → stopped
@@ -105,7 +117,7 @@ const (
 // failed and does not block the others; a master failure
 // aborts the whole start with everything cleaned up.
 func (s *SyncService) StartSync(operationID string, masterID string, followerIDs []string) (SyncStateView, error) {
-	op := beginOp(s.Auditor, operationID, "sync", "start", "instance", masterID)
+	op := beginOp(s.Auditor, operationID, "多开同步", "start", "instance", masterID)
 	view, err := s.start(masterID, followerIDs)
 	finishOp(op, err)
 	if err != nil {
@@ -156,7 +168,7 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 		return SyncStateView{}, err
 	}
 
-	masterInfo, ok := s.instances.SyncRuntimeInfo(masterID)
+	masterInfo, ok := s.instances.syncRuntimeInfo(masterID)
 	if !ok || !masterInfo.Running || !masterInfo.Verified {
 		return fail(fmt.Errorf("主实例未运行或运行状态无法确认"))
 	}
@@ -254,7 +266,7 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 // moves/wheels are dropped and pressed inputs are released.
 // Nothing is replayed later.
 func (s *SyncService) PauseSync(operationID string) (SyncStateView, error) {
-	op := beginOp(s.Auditor, operationID, "sync", "pause", "", "")
+	op := beginOp(s.Auditor, operationID, "多开同步", "pause", "", "")
 	sess := s.current()
 	if sess == nil {
 		err := fmt.Errorf("同步会话未在运行")
@@ -274,14 +286,14 @@ func (s *SyncService) PauseSync(operationID string) (SyncStateView, error) {
 // ResumeSync clears the manual pause after re-verifying every
 // participant's identity and the target mappings.
 func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
-	op := beginOp(s.Auditor, operationID, "sync", "resume", "", "")
+	op := beginOp(s.Auditor, operationID, "多开同步", "resume", "", "")
 	sess := s.current()
 	if sess == nil {
 		err := fmt.Errorf("同步会话未在运行")
 		finishOp(op, err)
 		return SyncStateView{}, err
 	}
-	if !s.instances.VerifySyncIdentity(sess.master) {
+	if !s.instances.verifySyncIdentity(sess.master) {
 		err := fmt.Errorf("主实例已退出或身份无法确认，同步会话结束")
 		s.teardown(sess, err.Error())
 		finishOp(op, err)
@@ -291,7 +303,7 @@ func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 		if w == nil {
 			return
 		}
-		if info, ok := s.instances.SyncRuntimeInfo(w.id); !ok || !s.instances.VerifySyncIdentity(info) {
+		if info, ok := s.instances.syncRuntimeInfo(w.id); !ok || !s.instances.verifySyncIdentity(info) {
 			w.markFailed("实例已退出或身份无法确认")
 		}
 	})
@@ -320,7 +332,7 @@ func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 
 // StopSync ends the session and releases every resource.
 func (s *SyncService) StopSync(operationID string) (SyncStateView, error) {
-	op := beginOp(s.Auditor, operationID, "sync", "stop", "", "")
+	op := beginOp(s.Auditor, operationID, "多开同步", "stop", "", "")
 	sess := s.current()
 	if sess == nil {
 		finishOp(op, nil)
@@ -404,7 +416,7 @@ func (s *SyncService) teardown(sess *syncSession, reason string) {
 func (s *SyncService) teardownMasterGone(sess *syncSession, reason string) {
 	gone := true
 	if s.instances != nil {
-		if info, ok := s.instances.SyncRuntimeInfo(sess.masterID); ok && info.Running {
+		if info, ok := s.instances.syncRuntimeInfo(sess.masterID); ok && info.Running {
 			gone = false
 		}
 	}
@@ -419,29 +431,34 @@ func (s *SyncService) teardownMasterGone(sess *syncSession, reason string) {
 }
 
 // GetSyncState returns the current state for the UI.
-func (s *SyncService) GetSyncState(operationID string) (SyncStateView, error) {
+func (s *SyncService) GetSyncState() (SyncStateView, error) {
 	return s.state(), nil
 }
 
 func (s *SyncService) state() SyncStateView {
 	sess := s.current()
+	if sess == nil {
+		return SyncStateView{
+			Phase:        "已停止",
+			PhaseCode:    syncStopped,
+			Participants: []SyncParticipantView{},
+		}
+	}
 	names := map[string]string{}
 	if list, err := s.instances.ListInstances(); err == nil {
 		for _, inst := range list {
 			names[inst.ID] = inst.Name
 		}
 	}
-	if sess == nil {
-		return SyncStateView{Phase: "已停止", Participants: []SyncParticipantView{}}
-	}
 	// Every participant's status derives from the ONE real
 	// session phase: the master never reports 同步中 while
 	// the session is starting, paused or stopping. A
 	// follower's own failure stays its independent status
 	// and is never overwritten by the session phase.
-	label := sess.phaseLabel()
+	code, label := sess.phaseStatus()
 	view := SyncStateView{
 		Phase:        label,
+		PhaseCode:    code,
 		MasterID:     sess.masterID,
 		MasterName:   names[sess.masterID],
 		MirrorActive: sess.masterHWND != 0,

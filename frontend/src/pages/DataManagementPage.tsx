@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DialogLayer } from "../components/Modal";
 import { Activity, Database, Timer } from "lucide-react";
 import {
@@ -11,6 +11,7 @@ import { useAppStore } from "../stores/useAppStore";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { notifyError, notifySuccess } from "../stores/useNotificationStore";
 import { newOperationId, recordOperationFeedback } from "../lib/operations";
+import { errText } from "../lib/errors";
 
 type RecordCategory = "all" | "operation" | "error" | "runtime";
 
@@ -66,6 +67,8 @@ export default function DataManagementPage() {
   const [exportStart, setExportStart] = useState("");
   const [exportEnd, setExportEnd] = useState("");
   const [dialogError, setDialogError] = useState<string | null>(null);
+  const exportInfoSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
   // 容量设置对话框。
   const [capacityDialog, setCapacityDialog] = useState(false);
   const [capChoice, setCapChoice] = useState<number | "custom">(100 * 1024 * 1024);
@@ -74,16 +77,18 @@ export default function DataManagementPage() {
   const [capSaving, setCapSaving] = useState(false);
 
   const refresh = useCallback(() => {
+    const seq = ++refreshSeqRef.current;
     DataService.GetDataView()
       .then((v) => {
+        if (seq !== refreshSeqRef.current) return;
         setView(v);
         setLoadError(null);
       })
       .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err);
-        // 首次读取失败保留原因供页面显示失败状态（不一直
-        // 显示加载中）；已有数据时保留旧数据不清空。
-        setLoadError((prev) => prev ?? message);
+        if (seq !== refreshSeqRef.current) return;
+        const message = errText(err);
+        // 更新最新失败原因；已有数据时页面继续展示旧数据不清空。
+        setLoadError(message);
         notifyError(`无法读取数据管理信息：${message}`);
       });
   }, []);
@@ -100,6 +105,7 @@ export default function DataManagementPage() {
   // 打开某类记录的导出设置：日期范围每次都从后端按当前实际
   // 保留的记录重新读取（旧记录被自动清理后范围会随之变化）。
   const openExportDialog = useCallback((category: RecordCategory) => {
+    const seq = ++exportInfoSeqRef.current;
     setExportDialog(category);
     setExportInfo(null);
     setExportStart("");
@@ -107,6 +113,7 @@ export default function DataManagementPage() {
     setDialogError(null);
     DataService.GetLogExportInfo(category)
       .then((info) => {
+        if (seq !== exportInfoSeqRef.current) return;
         setExportInfo(info);
         if (info.hasRecords) {
           setExportStart(info.earliestDate);
@@ -114,12 +121,19 @@ export default function DataManagementPage() {
         }
       })
       .catch((err: unknown) => {
-        setDialogError(err instanceof Error ? err.message : String(err));
+        if (seq !== exportInfoSeqRef.current) return;
+        setDialogError(errText(err));
       });
   }, []);
 
+  const closeExportDialog = useCallback(() => {
+    if (exporting) return;
+    exportInfoSeqRef.current += 1;
+    setExportDialog(null);
+  }, [exporting]);
+
   const confirmRecordsExport = useCallback(() => {
-    if (!exportDialog) return;
+    if (!exportDialog || exporting || !exportInfo?.hasRecords) return;
     const category = exportDialog;
     const label = RECORD_ROWS.find((r) => r.key === category)?.label ?? category;
     setExporting(true);
@@ -140,12 +154,12 @@ export default function DataManagementPage() {
         }
       })
       .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = errText(err);
         notifyError(`导出失败：${message}`, { operationId: opId, important: true });
         recordOperationFeedback(opId, false, `导出失败：${message}`, "数据管理", "logs.export");
       })
       .finally(() => setExporting(false));
-  }, [exportDialog, exportStart, exportEnd, refresh]);
+  }, [exportDialog, exporting, exportInfo, exportStart, exportEnd, refresh]);
 
   const openCapacityDialog = useCallback(() => {
     setCapError(null);
@@ -162,6 +176,7 @@ export default function DataManagementPage() {
   }, [view]);
 
   const confirmCapacity = useCallback(() => {
+    if (capSaving) return;
     let bytes: number;
     if (capChoice === "custom") {
       const mb = Number(capCustomMB);
@@ -185,12 +200,12 @@ export default function DataManagementPage() {
         refresh();
       })
       .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = errText(err);
         notifyError(`设置失败：${message}`, { operationId: opId, important: true });
         recordOperationFeedback(opId, false, `设置失败：${message}`, "数据管理", "logs.set_capacity");
       })
       .finally(() => setCapSaving(false));
-  }, [capChoice, capCustomMB, refresh]);
+  }, [capChoice, capCustomMB, capSaving, refresh]);
 
   const totalLogBytes = (view?.categories ?? []).reduce((sum, c) => sum + c.bytes, 0);
   const totalLogFiles = (view?.categories ?? []).reduce((sum, c) => sum + c.files, 0);
@@ -332,7 +347,7 @@ export default function DataManagementPage() {
       </section>
 
       {exportDialog && (
-        <DialogLayer open onClose={() => setExportDialog(null)} onSubmit={confirmRecordsExport}>
+        <DialogLayer open onClose={closeExportDialog} onSubmit={confirmRecordsExport}>
           <div className="w-full max-w-md rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl">
             <h3 className="text-base font-semibold">
               导出{RECORD_ROWS.find((r) => r.key === exportDialog)?.label}
@@ -381,8 +396,10 @@ export default function DataManagementPage() {
             {dialogError && <div className="mt-3 text-sm text-(--danger)">{dialogError}</div>}
             <div className="mt-5 flex justify-end gap-2">
               <button
-                onClick={() => setExportDialog(null)}
-                className="rounded-md border border-(--border) px-3.5 py-1.5 text-sm text-(--text-dim) transition-colors hover:text-(--text-main)"
+                type="button"
+                disabled={exporting}
+                onClick={closeExportDialog}
+                className="rounded-md border border-(--border) px-3.5 py-1.5 text-sm text-(--text-dim) transition-colors hover:text-(--text-main) disabled:opacity-50"
               >
                 取消
               </button>
@@ -399,7 +416,13 @@ export default function DataManagementPage() {
       )}
 
       {capacityDialog && view && (
-        <DialogLayer open onClose={() => setCapacityDialog(false)} onSubmit={confirmCapacity}>
+        <DialogLayer
+          open
+          onClose={() => {
+            if (!capSaving) setCapacityDialog(false);
+          }}
+          onSubmit={confirmCapacity}
+        >
           <div className="w-full max-w-md rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl">
             <h3 className="text-base font-semibold">日志存储容量</h3>
             <div className="mt-3 space-y-1 text-sm text-(--text-dim)">
@@ -460,8 +483,12 @@ export default function DataManagementPage() {
             {capError && <div className="mt-3 text-sm text-(--danger)">{capError}</div>}
             <div className="mt-5 flex justify-end gap-2">
               <button
-                onClick={() => setCapacityDialog(false)}
-                className="rounded-md border border-(--border) px-3.5 py-1.5 text-sm text-(--text-dim) transition-colors hover:text-(--text-main)"
+                type="button"
+                disabled={capSaving}
+                onClick={() => {
+                  if (!capSaving) setCapacityDialog(false);
+                }}
+                className="rounded-md border border-(--border) px-3.5 py-1.5 text-sm text-(--text-dim) transition-colors hover:text-(--text-main) disabled:opacity-50"
               >
                 取消
               </button>

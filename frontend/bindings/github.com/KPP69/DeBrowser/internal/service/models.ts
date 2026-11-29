@@ -112,7 +112,7 @@ export interface CoreStatusView {
  * file). There is deliberately no proxy field: the proxy-node
  * association stays part of the data model, but proxy management
  * is not open yet, so instances are always created unbound
- * (proxy_id NULL) and can run without one.
+ * (no proxy binding) and can run without one.
  */
 export interface CreateInstanceInput {
     "name": string;
@@ -355,36 +355,6 @@ export interface SyncParticipantView {
 }
 
 /**
- * SyncRuntimeInfo is the verified runtime identity of one
- * instance for the synchronization module (Stage 10). It is the
- * ONLY channel through which sync learns about processes: sync
- * never scans for processes or ports itself.
- */
-export interface SyncRuntimeInfo {
-    "InstanceID": string;
-    "Running": boolean;
-
-    /**
-     * Verified is true when a tracked process exists and its
-     * recorded identity is complete.
-     */
-    "Verified": boolean;
-    "PID": number;
-    "ProcessCreateAt": number;
-    "ExecutablePath": string;
-
-    /**
-     * absolute profile directory
-     */
-    "UserDataDir": string;
-
-    /**
-     * 0 = no DeBrowser-assigned CDP port
-     */
-    "CDPPort": number;
-}
-
-/**
  * SyncStateView is the whole synchronization state for the UI.
  */
 export interface SyncStateView {
@@ -392,6 +362,11 @@ export interface SyncStateView {
      * 已停止 / 启动中 / 同步中 / 已暂停 / 停止中
      */
     "phase": string;
+
+    /**
+     * stopped / starting / running / paused / stopping
+     */
+    "phaseCode": string;
     "masterId": string;
     "masterName": string;
     "participants": SyncParticipantView[] | null;

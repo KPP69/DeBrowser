@@ -74,6 +74,19 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func sha256FileHex(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 // EnsureBinary makes sure the pinned core binary is present in
 // workdir: an existing file is verified against the pinned
 // executable hash (a foreign file is refused, never used); a
@@ -86,8 +99,8 @@ func EnsureBinary(ctx context.Context, workdir string) error {
 		return fmt.Errorf("当前平台没有可用的 Mihomo 核心发行包（%s/%s）", runtime.GOOS, runtime.GOARCH)
 	}
 	bin := BinaryPath(workdir)
-	if data, err := os.ReadFile(bin); err == nil {
-		if sha256Hex(data) == asset.exeSHA256 {
+	if sum, err := sha256FileHex(bin); err == nil {
+		if sum == asset.exeSHA256 {
 			return nil
 		}
 		return fmt.Errorf("核心目录中的可执行文件与官方版本不一致，已拒绝使用：%s", bin)

@@ -109,7 +109,7 @@ func TestManualAddPersistsAcrossRestart(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].ID != added.ID || got[0].ExecutablePath != fx.chromePath {
 		t.Fatalf("after restart ListBrowsers = %+v, %v", got, err)
 	}
-	details, err := restarted.GetBrowserDetails(added.ID)
+	details, err := restarted.getBrowserDetails(added.ID)
 	if err != nil || details.ExecutablePath != fx.chromePath {
 		t.Fatalf("GetBrowserDetails = %+v, %v", details, err)
 	}

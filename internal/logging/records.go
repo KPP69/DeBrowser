@@ -111,3 +111,26 @@ func (s *System) CollectLines(category string, from, to time.Time) (lines [][]by
 	})
 	return lines, refs, damaged
 }
+
+// parseRecordTimestamp extracts a record's timestamp from either
+// the unified "timestamp" field or the legacy slog "time" field.
+func parseRecordTimestamp(line []byte) (time.Time, bool) {
+	var probe struct {
+		Timestamp string `json:"timestamp"`
+		Time      string `json:"time"`
+	}
+	if err := json.Unmarshal(line, &probe); err != nil {
+		return time.Time{}, false
+	}
+	for _, v := range []string{probe.Timestamp, probe.Time} {
+		if v == "" {
+			continue
+		}
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+			if ts, err := time.Parse(layout, v); err == nil {
+				return ts, true
+			}
+		}
+	}
+	return time.Time{}, false
+}
