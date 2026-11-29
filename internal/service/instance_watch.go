@@ -207,7 +207,7 @@ func (s *InstanceService) detachWatch(id string, w *procWatch, persisted bool) {
 // required produced real state bugs.)
 func (s *InstanceService) holdUnconfirmedInstance(c context.Context, inst model.Instance, exe string, pid int, createdAt int64) error {
 	s.rtMu.Lock()
-	s.unverified[inst.ID] = true
+	s.unverified[inst.ID] = unverifiedSession
 	s.rtMu.Unlock()
 	if pid <= 0 {
 		return fmt.Errorf("没有可保护的进程标识")

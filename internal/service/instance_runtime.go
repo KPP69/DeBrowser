@@ -85,7 +85,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		return err
 	}
 	s.rtMu.Lock()
-	if s.unverified[id] {
+	if s.unverified[id] == unverifiedStartup {
 		s.rtMu.Unlock()
 		s.tryRecoverUnverified(c, id)
 		s.rtMu.Lock()
@@ -103,7 +103,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		s.rtMu.Unlock()
 		return nil
 	}
-	if s.unverified[id] {
+	if s.unverified[id] != 0 {
 		s.rtMu.Unlock()
 		return fmt.Errorf("实例运行状态无法确认，不能启动")
 	}
@@ -364,7 +364,7 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 		return err
 	}
 	s.rtMu.Lock()
-	if _, tracked := s.procs[id]; !tracked && s.unverified[id] {
+	if _, tracked := s.procs[id]; !tracked && s.unverified[id] == unverifiedStartup {
 		s.rtMu.Unlock()
 		s.tryRecoverUnverified(c, id)
 		s.rtMu.Lock()

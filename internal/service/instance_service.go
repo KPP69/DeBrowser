@@ -17,6 +17,13 @@ import (
 	"github.com/KPP69/DeBrowser/internal/store"
 )
 
+type unverifiedKind uint8
+
+const (
+	unverifiedStartup unverifiedKind = 1 // set during startup reconciliation; eligible for lazy re-check
+	unverifiedSession unverifiedKind = 2 // set by an in-session safety hold; lifted by its watcher or restart
+)
+
 // InstanceService is the browser-instance management service exposed
 // to the frontend over Wails bindings. It is a validating layer over
 // internal/store: all SQL lives in the store, all filesystem effects
@@ -50,7 +57,7 @@ type InstanceService struct {
 	rtMu       sync.Mutex
 	procs      map[string]*procWatch
 	transient  map[string]model.InstanceStatus
-	unverified map[string]bool
+	unverified map[string]unverifiedKind
 	// fileMu serializes operations that decide about an instance's
 	// profile folder: starting its browser, deleting/renaming the
 	// folder, and reading or writing its bookmark file. The gate
@@ -96,7 +103,7 @@ func newInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger, 
 		launcher:   launcher,
 		procs:      map[string]*procWatch{},
 		transient:  map[string]model.InstanceStatus{},
-		unverified: map[string]bool{},
+		unverified: map[string]unverifiedKind{},
 		fileLock:   map[string]*sync.Mutex{},
 	}
 	s.deleteRecord = s.store.DeleteInstance

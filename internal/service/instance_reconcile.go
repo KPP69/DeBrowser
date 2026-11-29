@@ -218,7 +218,7 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		// operation refuses on it, and a later recovery check or
 		// the next startup reconciles the record again.
 		s.rtMu.Lock()
-		s.unverified[inst.ID] = true
+		s.unverified[inst.ID] = unverifiedStartup
 		s.rtMu.Unlock()
 		s.noteReconcile(inst.ID, "启动时无法确认实例运行状态", logging.StatusFailed, "进程身份无法确认，已进入安全保持状态")
 		s.log.Warn("instance process identity unconfirmed at startup", "id", inst.ID, "pid", rt.PID)
@@ -252,7 +252,7 @@ func (s *InstanceService) effectiveStatus(inst model.Instance) model.InstanceSta
 	if _, ok := s.procs[inst.ID]; ok {
 		return model.StatusRunning
 	}
-	if s.unverified[inst.ID] {
+	if s.unverified[inst.ID] != 0 {
 		return model.StatusUnknown
 	}
 	return inst.Status
