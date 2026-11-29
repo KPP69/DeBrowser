@@ -5,7 +5,7 @@ import {
   type AppNotification,
   type NotificationKind,
   type NotifyInput,
-} from "../lib/notifications";
+} from "../lib/notifications.ts";
 
 // 全局通知状态：一套通知数据，两种展示层级。
 //
