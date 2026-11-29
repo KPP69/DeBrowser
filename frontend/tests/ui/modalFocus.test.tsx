@@ -267,15 +267,25 @@ test("Enter in a stacked top dialog does not submit the lower dialog", () => {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => {
+  const renderStacked = (innerOpen: boolean) => {
     root.render(
-      <Dialog open onClose={() => {}} onSubmit={() => { outerSubmitted += 1; }}>
-        <input aria-label="外层输入" />
-        <Dialog open onClose={() => {}} onSubmit={() => { innerSubmitted += 1; }}>
-          <input aria-label="内层输入" />
+      <>
+        <Dialog open onClose={() => {}} onSubmit={() => { outerSubmitted += 1; }}>
+          <input aria-label="外层输入" />
         </Dialog>
-      </Dialog>,
+        {innerOpen && (
+          <Dialog open onClose={() => {}} onSubmit={() => { innerSubmitted += 1; }}>
+            <input aria-label="内层输入" />
+          </Dialog>
+        )}
+      </>,
     );
+  };
+  act(() => {
+    renderStacked(false);
+  });
+  act(() => {
+    renderStacked(true);
   });
   try {
     const innerInput = container.querySelector('input[aria-label="内层输入"]') as HTMLInputElement;
