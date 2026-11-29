@@ -11,6 +11,7 @@ import { useProfilePicker } from "../hooks/useProfilePicker";
 import { notifyError, notifySuccess } from "../stores/useNotificationStore";
 import { notifyBatchResult } from "../lib/batchNotifications";
 import { newOperationId, recordOperationFeedback } from "../lib/operations";
+import { errText } from "../lib/errors";
 import {
   BATCH_OP_ACTION,
   BATCH_VERB,
@@ -182,7 +183,7 @@ export default function InstancesPage() {
           }
           recordOperationFeedback(bindOpId, true, `实例代理已更新：${values.name}`, "代理", "proxy.binding_set");
         } catch (bindErr) {
-          const message = bindErr instanceof Error ? bindErr.message : String(bindErr);
+          const message = errText(bindErr);
           notifyError(`实例已保存，但代理设置失败：${message}`, { operationId: bindOpId, important: true });
           recordOperationFeedback(bindOpId, false, `实例代理设置失败：${message}`, "代理", "proxy.binding_set");
         }
@@ -191,7 +192,7 @@ export default function InstancesPage() {
       setEditing(null);
       await refresh();
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errText(err);
       notifyError(`保存实例失败：${message}`, { operationId: opId, important: true });
       recordOperationFeedback(opId, false, `保存实例失败：${message}`, "浏览器实例", action);
     } finally {
@@ -214,7 +215,7 @@ export default function InstancesPage() {
         recordOperationFeedback(opId, true, `实例已关闭：${inst.name}`, "浏览器实例", action);
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errText(err);
       notifyError(`${kind === "start" ? "启动" : "关闭"}实例失败：${message}`, { operationId: opId, important: true });
       recordOperationFeedback(opId, false, message, "浏览器实例", action);
     } finally {
@@ -241,7 +242,7 @@ export default function InstancesPage() {
       setPendingDelete(null);
       await refresh();
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errText(err);
       notifyError(`删除实例失败：${message}`, { operationId: opId, important: true });
       recordOperationFeedback(opId, false, `删除实例失败：${message}`, "浏览器实例", action);
     } finally {
@@ -291,7 +292,7 @@ export default function InstancesPage() {
           action === "delete" ? `实例已删除（实例文件保留）：${item.name}` : `实例已${verb}：${item.name}`;
         recordOperationFeedback(opId, true, doneMessage, "浏览器实例", BATCH_OP_ACTION[action]);
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = errText(err);
         failed.push({ name: item.name, reason: message });
         recordOperationFeedback(opId, false, `${verb}实例失败：${message}`, "浏览器实例", BATCH_OP_ACTION[action]);
       }
@@ -362,7 +363,7 @@ export default function InstancesPage() {
           okNames.push(created.name);
           recordOperationFeedback(opId, true, `实例已创建：${created.name}`, "浏览器实例", "instance.create");
         } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
+          const message = errText(err);
           failed.push({ name, reason: message });
           recordOperationFeedback(opId, false, `创建实例失败：${message}`, "浏览器实例", "instance.create");
         }
@@ -371,7 +372,7 @@ export default function InstancesPage() {
       await refresh();
       notifyBatchResult("批量创建完成", okNames, [], failed);
     } catch (err) {
-      setBatchCreateError(err instanceof Error ? err.message : String(err));
+      setBatchCreateError(errText(err));
     } finally {
       setBatchCreateBusy(false);
     }

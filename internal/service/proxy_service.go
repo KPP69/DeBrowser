@@ -31,7 +31,6 @@ import (
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/mihomo"
 	"github.com/KPP69/DeBrowser/internal/paths"
-	"github.com/KPP69/DeBrowser/internal/secrets"
 	"github.com/KPP69/DeBrowser/internal/store"
 	"log/slog"
 	"os"
@@ -57,21 +56,18 @@ type ProxyService struct {
 	store  *store.Store
 	layout paths.Layout
 	log    *slog.Logger
-	vault  *secrets.Store
-
-	// nodeProtector encrypts node definitions at rest (DPAPI on
-	// Windows). nil means no protector is available: definitions are
-	// then kept as before rather than failing the whole module.
-	nodeProtector secrets.Protector
 
 	// Auditor, when set, receives one operation-audit record
-	// per user-initiated mutation (Stage 5B pattern).
+	// per user-initiated mutation.
 	Auditor *logging.System
 
 	// SourceFilePicker supplies the local file for AddFileSource
 	// (wired to the native dialog in internal/app; a field so
 	// the service layer stays GUI-free and testable).
 	SourceFilePicker func() (string, error)
+
+	cancelMu    sync.Mutex
+	startCancel context.CancelFunc
 
 	mu      sync.Mutex
 	manager *mihomo.Manager
@@ -86,22 +82,15 @@ type ProxyService struct {
 	delayNode func(ctx context.Context, coreName string) (int, error)
 }
 
-func NewProxyService(db *database.DB, layout paths.Layout, vault *secrets.Store, log *slog.Logger) *ProxyService {
+func NewProxyService(db *database.DB, layout paths.Layout, log *slog.Logger) *ProxyService {
 	s := &ProxyService{
 		store:             store.New(db),
 		layout:            layout,
 		log:               log,
-		vault:             vault,
 		fetchSubscription: fetchSubscriptionHTTP,
 	}
 	s.delayNode = func(ctx context.Context, coreName string) (int, error) {
 		return s.client().Delay(ctx, coreName, nodeTestURL, nodeTestTimeoutMs)
-	}
-	if prot, err := secrets.NewProtector(filepath.Join(layout.Data, "node-config.key")); err != nil {
-		s.log.Warn("proxy: node definition protection unavailable", "error", err)
-	} else {
-		s.nodeProtector = prot
-		s.sealLegacyNodeConfigs(context.Background())
 	}
 	return s
 }
@@ -110,6 +99,12 @@ func NewProxyService(db *database.DB, layout paths.Layout, vault *secrets.Store,
 // Browsers the user started are not touched — only the core
 // process DeBrowser itself started.
 func (s *ProxyService) ServiceShutdown() error {
+	s.cancelMu.Lock()
+	if s.startCancel != nil {
+		s.startCancel()
+	}
+	s.cancelMu.Unlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.manager == nil {
@@ -253,7 +248,15 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 			return err
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		defer cancel()
+		s.cancelMu.Lock()
+		s.startCancel = cancel
+		s.cancelMu.Unlock()
+		defer func() {
+			s.cancelMu.Lock()
+			s.startCancel = nil
+			s.cancelMu.Unlock()
+			cancel()
+		}()
 		if err := s.manager.Start(ctx, proxyControllerPort, s.client()); err != nil {
 			return err
 		}
@@ -308,12 +311,8 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 	}
 	defs := make([]mihomo.NodeDef, 0, len(nodes))
 	for _, n := range nodes {
-		plain, err := s.unprotectNodeConfig(n.ConfigJSON)
-		if err != nil {
-			return fmt.Errorf("节点「%s」的配置数据损坏：%w", n.Name, err)
-		}
 		var cfg map[string]any
-		if err := json.Unmarshal(plain, &cfg); err != nil {
+		if err := json.Unmarshal([]byte(n.ConfigJSON), &cfg); err != nil {
 			return fmt.Errorf("节点「%s」的配置数据损坏：%w", n.Name, err)
 		}
 		defs = append(defs, mihomo.NodeDef{CoreName: coreNodeName(n.ID), Config: cfg})

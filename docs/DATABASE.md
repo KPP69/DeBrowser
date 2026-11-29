@@ -117,7 +117,7 @@ DeBrowser 书签资源库的树。
 | `id` | 主键，UUID |
 | `name` | 来源名称 |
 | `kind` | `subscription` / `file`，CHECK |
-| `secret_ref` | 订阅地址在凭据 Vault 中的不透明引用；本地文件来源为空 |
+| `subscription_url` | 订阅地址（便携明文存储，Go 模型标记 `json:"-"` 不向前端序列化）；本地文件来源为空 |
 | `file_name` | 本地文件来源在 `data/mihomo/sources/` 中副本的文件名；订阅来源为空 |
 | `created_at`、`updated_at` | 时间戳 |
 
@@ -130,7 +130,7 @@ DeBrowser 书签资源库的树。
 | `id` | 主键，UUID |
 | `source_id` | 外键 → `proxy_sources(id)`，`ON DELETE CASCADE` |
 | `name` | 节点名 |
-| `config_json` | 节点完整定义；正常路径使用 DPAPI 加密（`dpapi:v1:` 前缀 + Base64），无前缀值按明文 JSON 读取 |
+| `config_json` | 节点完整定义（便携明文 JSON 存储，Go 模型标记 `json:"-"` 不向前端序列化） |
 | `created_at` | 时间戳 |
 
 `UNIQUE(source_id, name)`；索引 `(source_id, name)`。不同来源的同名节点是不同行。节点身份就是行本身。
@@ -182,7 +182,7 @@ DeBrowser 书签资源库的树。
 ## 6. 数据约束与安全
 
 - 永不把浏览器 Cookie 或 Profile 内容存入 SQLite；数据库只保存实例与文件夹的绑定关系（相对路径）。
-- 订阅地址只存入凭据 Vault，数据库只存 `secret_ref`。
-- 节点完整定义存 `proxy_nodes.config_json`，正常路径 DPAPI 加密；DPAPI 不可用时当前实现会回落明文，这是已知限制，正式发布前必须决定是拒绝保存还是显式提示。
+- 订阅地址（`proxy_sources.subscription_url`）与节点完整定义（`proxy_nodes.config_json`）以便携明文形式保存在本地 `data/debrowser.db` 中，不依赖绑定单机的加密机制，确保整个应用文件夹复制到其他电脑后可直接运行。
+- 上述敏感字段在 Go 模型中均标记 `json:"-"`，不向前端 bindings 序列化，且禁止写入日志或错误文本。
 - 用户数据库、`*.db-wal`、`*.db-shm` 永不提交到 Git。
 - 日志与用户设置不进数据库：日志在 `data/logs/`，设置在 `config/settings.json`（主题、日志容量）。

@@ -5,8 +5,8 @@
 // Startup is direct: resolve the configuration and create the
 // portable directories (first launch creates and initializes them),
 // set up logging, take the single-instance lock, open and migrate
-// the SQLite database, open the credential vault, load settings and
-// services, then run the Wails application. There is no first-launch
+// the SQLite database, load settings and services, then run the
+// Wails application. There is no first-launch
 // choice and no scanning or migration of data from any external
 // location — the Stage 1 Roaming auto-migration was removed in
 // Stage 5A. Shutdown is the mirror image: the app drains its
@@ -33,7 +33,6 @@ import (
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/database"
 	"github.com/KPP69/DeBrowser/internal/logging"
-	"github.com/KPP69/DeBrowser/internal/secrets"
 	"github.com/KPP69/DeBrowser/internal/service"
 	"github.com/KPP69/DeBrowser/internal/singleinstance"
 )
@@ -147,7 +146,7 @@ func run() error {
 	// system starts with the 100 MB default). An enforcement
 	// failure here is recorded by the logging system and never
 	// blocks startup.
-	if _, cerr := logSystem.SetCapacityLimit(appService.EffectiveLogCapacityBytes()); cerr != nil {
+	if _, cerr := logSystem.SetCapacityLimit(service.EffectiveLogCapacityBytes(appService)); cerr != nil {
 		logger.Warn("apply log capacity failed", "error", cerr)
 	}
 	instanceService, err := service.NewInstanceService(db, cfg.Layout, logger)
@@ -158,25 +157,7 @@ func run() error {
 	browserService := service.NewBrowserService(db, cfg.Layout, logger)
 	bookmarkService := service.NewBookmarkService(db, instanceService, logger)
 
-	// The credential vault opens after the database: ProxyService
-	// stores and reads proxy subscription URLs through it, and
-	// opening it at startup preserves the established recovery
-	// behaviour (a vault recovered from its backup, or quarantined
-	// as unrecoverable, is reported loudly).
-	vault, vaultRecovery, err := secrets.Open(cfg.Layout.SecretsFile)
-	if err != nil {
-		logger.Error("open credential vault failed", "error", err)
-		return failStart("打开凭据 Vault 失败", err)
-	}
-	logSystem.RecordLifecycle("凭据 Vault 已打开", logging.StatusSuccess, nil)
-	if vaultRecovery.Unrecoverable {
-		logger.Warn("credential vault unrecoverable; corrupt files quarantined",
-			"quarantined", vaultRecovery.Quarantined)
-	} else if vaultRecovery.RecoveredFromBackup {
-		logger.Warn("credential vault recovered from its backup snapshot")
-	}
-
-	// Operation audit (Stage 5B): user-initiated mutations in these
+	// Operation audit: user-initiated mutations in these
 	// services record whitelist entries in the operation log.
 	appService.Auditor = logSystem
 	instanceService.Auditor = logSystem
@@ -185,19 +166,18 @@ func run() error {
 	// The instance service reconciled runtime records against
 	// live processes in its constructor (before the Auditor could
 	// be wired); flush those outcomes into the unified record now.
-	instanceService.ReportReconciliation()
+	service.ReportReconciliation(instanceService)
 
 	dataService := service.NewDataService(db, logSystem, appService)
 	syncService := service.NewSyncService(instanceService)
 	syncService.Auditor = logSystem
 
-	// Proxy module (redesign): one service owns the core, the
-	// imported sources/nodes and the instance bindings; the
-	// instance service consults it at launch time through the
-	// ProxyPortFor hook.
-	proxyService := service.NewProxyService(db, cfg.Layout, vault, logger)
+	// Proxy module: one service owns the core, the imported
+	// sources/nodes and the instance bindings; the instance
+	// service consults it at launch time through WireProxy.
+	proxyService := service.NewProxyService(db, cfg.Layout, logger)
 	proxyService.Auditor = logSystem
-	instanceService.ProxyPortFor = proxyService.ProxyPortForInstance
+	service.WireProxy(instanceService, proxyService)
 
 	wailsApp := app.New(cfg, appService, instanceService, dataService, browserService, bookmarkService, syncService, proxyService, logger, assets)
 	logSystem.RecordLifecycle("应用初始化完成", logging.StatusSuccess, nil)

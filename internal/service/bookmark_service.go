@@ -352,7 +352,7 @@ func (s *BookmarkService) ListBookmarkInstances() ([]BookmarkInstanceInfo, error
 	out := make([]BookmarkInstanceInfo, 0, len(list))
 	for _, inst := range list {
 		info := BookmarkInstanceInfo{ID: inst.ID, Name: inst.Name, BookmarkCount: -1}
-		_, dir, gate, gerr := s.instances.InstanceBookmarkAccess(inst.ID)
+		_, dir, gate, gerr := s.instances.instanceBookmarkAccess(inst.ID)
 		if gerr == nil && gate == BookmarkGateStopped {
 			if pdir, rerr := bookmarkProfileDir(dir); rerr == nil {
 				unlock := chromebookmarks.LockProfile(pdir)

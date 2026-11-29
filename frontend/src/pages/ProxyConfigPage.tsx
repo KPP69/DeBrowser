@@ -11,7 +11,7 @@ import {
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { Instance } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import { notifyError, notifySuccess } from "../stores/useNotificationStore";
-import { newOperationId, recordOperationFeedback } from "../lib/operations";
+import { newOperationId, recordOperationFeedback, runOperation } from "../lib/operations";
 import { useAppStore } from "../stores/useAppStore";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import AddSourceDialog, { type AddSourceTab } from "../components/proxy/AddSourceDialog";
@@ -42,6 +42,7 @@ export default function ProxyConfigPage() {
   const [testing, setTesting] = useState(false);
   const [testResults, setTestResults] = useState<Record<string, NodeTestResultView>>({});
   const loadedRef = useRef(false);
+  const lastStatusJSONRef = useRef("");
 
   const reload = useCallback(async (): Promise<string | null> => {
     try {
@@ -52,6 +53,7 @@ export default function ProxyConfigPage() {
         ProxyService.ListBindings(),
         InstanceService.ListInstances(),
       ]);
+      lastStatusJSONRef.current = JSON.stringify(st);
       setStatus(st);
       setSources(srcs ?? []);
       setNodes(nds ?? []);
@@ -78,7 +80,12 @@ export default function ProxyConfigPage() {
   // 避免每 3 秒整页重渲染。
   const reloadStatus = useCallback(async () => {
     try {
-      setStatus(await ProxyService.GetCoreStatus());
+      const next = await ProxyService.GetCoreStatus();
+      const nextJSON = JSON.stringify(next);
+      if (nextJSON !== lastStatusJSONRef.current) {
+        lastStatusJSONRef.current = nextJSON;
+        setStatus(next);
+      }
     } catch {
       // 轮询失败保持上次状态，不打断操作。
     }
@@ -90,8 +97,7 @@ export default function ProxyConfigPage() {
     });
   }, [reload]);
 
-  // 页面打开期间保持核心状态、绑定与实例列表新鲜（新建的
-  // 实例自动出现，删除的实例自动消失）。
+  // 页面打开期间每 3 秒轮询代理核心运行状态；切离本页时自动停止。
   useEffect(() => {
     if (appPage !== "proxyconfig") return;
     const timer = setInterval(() => void reloadStatus(), 3000);
@@ -155,20 +161,20 @@ export default function ProxyConfigPage() {
 
   const run = async (key: string, action: string, label: string, fn: (opId: string) => Promise<void>) => {
     if (busy) return;
-    setBusy(key);
-    const opId = newOperationId();
-    try {
-      await fn(opId);
-      notifySuccess(label, { operationId: opId, important: true });
-      recordOperationFeedback(opId, true, label, "代理", action);
-    } catch (e) {
-      const message = errText(e);
-      notifyError(`${label}失败：${message}`, { operationId: opId, important: true });
-      recordOperationFeedback(opId, false, `${label}失败：${message}`, "代理", action);
-    } finally {
-      await reload();
-      setBusy(null);
-    }
+    await runOperation(
+      {
+        module: "代理",
+        action,
+        successMessage: label,
+        errorPrefix: `${label}失败：`,
+        onStart: () => setBusy(key),
+        onFinally: async () => {
+          await reload();
+          setBusy(null);
+        },
+      },
+      fn,
+    );
   };
 
   const toggleCore = () => {

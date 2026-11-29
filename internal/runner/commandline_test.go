@@ -50,3 +50,26 @@ func TestUserDataDirArg(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteDebuggingPortArg(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want int
+	}{
+		{"equals form", `chrome.exe --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222`, 9222},
+		{"space form", `chrome.exe --remote-debugging-port 9223`, 9223},
+		{"missing", `chrome.exe --user-data-dir=C:\p`, 0},
+		{"invalid", `chrome.exe --remote-debugging-port=abc`, 0},
+		{"out of range", `chrome.exe --remote-debugging-port=70000`, 0},
+		{"zero", `chrome.exe --remote-debugging-port=0`, 0},
+		{"dangling", `chrome.exe --remote-debugging-port`, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RemoteDebuggingPortArg(tc.in); got != tc.want {
+				t.Errorf("RemoteDebuggingPortArg(%q) = %d; want %d", tc.in, got, tc.want)
+			}
+		})
+	}
+}

@@ -6,8 +6,9 @@ import {
   type SyncMonitor,
   type SyncStateView,
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
-import { newOperationId, recordOperationFeedback } from "../lib/operations";
-import { notifyError, notifySuccess } from "../stores/useNotificationStore";
+import { runOperation } from "../lib/operations";
+import { errText } from "../lib/errors";
+import { notifyError } from "../stores/useNotificationStore";
 import { useAppStore } from "../stores/useAppStore";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import {
@@ -34,6 +35,8 @@ export default function SyncPage() {
   const [busy, setBusy] = useState(false);
   const refreshFailedRef = useRef(false);
   const refreshSeqRef = useRef(0);
+  const lastCandidatesJSONRef = useRef("");
+  const lastStateJSONRef = useRef("");
   const [statusError, setStatusError] = useState<string | null>(null);
   const hasStateRef = useRef(false);
   const [monitorsError, setMonitorsError] = useState<string | null>(null);
@@ -44,37 +47,50 @@ export default function SyncPage() {
     setSelectionState(next);
   };
 
-  const sessionActive = state !== null && state.phase !== "已停止";
-  const controls = phaseControls(state?.phase ?? "已停止");
+  const sessionActive = state !== null && state.phaseCode !== "stopped";
+  const controls = phaseControls(state?.phaseCode ?? "stopped");
 
   const refresh = useCallback(async () => {
     const seq = ++refreshSeqRef.current;
     try {
       const [cands, st] = await Promise.all([
-        SyncService.GetSyncCandidates(newOperationId()),
-        SyncService.GetSyncState(newOperationId()),
+        SyncService.GetSyncCandidates(),
+        SyncService.GetSyncState(),
       ]);
       if (seq !== refreshSeqRef.current) return;
       const list = cands ?? [];
-      setCandidates(list);
-      setState(st);
+      const nextCandsJSON = JSON.stringify(list);
+      if (nextCandsJSON !== lastCandidatesJSONRef.current) {
+        lastCandidatesJSONRef.current = nextCandsJSON;
+        setCandidates(list);
+      }
+      const nextStateJSON = JSON.stringify(st);
+      if (nextStateJSON !== lastStateJSONRef.current) {
+        lastStateJSONRef.current = nextStateJSON;
+        setState(st);
+      }
       hasStateRef.current = true;
       setStatusError(null);
       refreshFailedRef.current = false;
-      setSelection(
-        refreshSelection(
-          selectionRef.current,
-          list.map((c) => ({ instanceId: c.instanceId, cdpAvailable: c.cdpAvailable })),
-          st.phase !== "已停止",
-          st.masterId,
-        ),
+      const nextSelection = refreshSelection(
+        selectionRef.current,
+        list.map((c) => ({ instanceId: c.instanceId, cdpAvailable: c.cdpAvailable })),
+        st.phaseCode !== "stopped",
+        st.masterId,
       );
+      if (
+        nextSelection.masterId !== selectionRef.current.masterId ||
+        nextSelection.followerIds.length !== selectionRef.current.followerIds.length ||
+        nextSelection.followerIds.some((id, idx) => id !== selectionRef.current.followerIds[idx])
+      ) {
+        setSelection(nextSelection);
+      }
     } catch (err) {
       if (seq !== refreshSeqRef.current) return;
       // 状态读取失败时保留上次已知状态；只在首次失败时提示
       // 一次，避免轮询期间反复弹出相同错误。从未成功读取
       // 时保留失败原因，页面显示读取失败而非伪造的停止状态。
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errText(err);
       if (!hasStateRef.current) setStatusError(message);
       if (!refreshFailedRef.current) {
         refreshFailedRef.current = true;
@@ -87,7 +103,7 @@ export default function SyncPage() {
   // 加载失败时通过全局通知显示真实原因，不静默吞掉，
   // 并保留失败原因供页面区分读取失败与真实空列表。
   const loadMonitors = useCallback(() => {
-    SyncService.ListSyncMonitors(newOperationId())
+    SyncService.ListSyncMonitors()
       .then((ms) => {
         const list = ms ?? [];
         setMonitors(list);
@@ -101,7 +117,7 @@ export default function SyncPage() {
         });
       })
       .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = errText(err);
         setMonitorsError(message);
         notifyError(`加载显示器列表失败：${message}`);
       });
@@ -130,20 +146,21 @@ export default function SyncPage() {
     okMessage: string,
   ) => {
     if (busy) return;
-    setBusy(true);
-    const op = newOperationId();
-    try {
-      await fn(op);
-      recordOperationFeedback(op, true, okMessage, "sync", action);
-      notifySuccess(okMessage, { operationId: op, important: true });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      recordOperationFeedback(op, false, message, "sync", action);
-      notifyError(message, { operationId: op, important: true });
-    } finally {
-      setBusy(false);
-      void refresh();
-    }
+    await runOperation(
+      {
+        module: "sync",
+        action,
+        successMessage: okMessage,
+        onStart: () => setBusy(true),
+        onFinally: () => {
+          setBusy(false);
+          void refresh();
+        },
+      },
+      async (op) => {
+        await fn(op);
+      },
+    );
   };
 
   const toggleFollower = (id: string, checked: boolean) => {

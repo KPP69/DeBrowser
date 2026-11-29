@@ -147,7 +147,7 @@ task package    # NSIS 安装包（需要 makensis；尚未纳入 CI）
 
 ## 10. 已知限制
 
-- Windows 11 x64 only；macOS/Linux 只能做交叉编译与非 GUI 测试。
+- Windows 11 x64 only；macOS/Linux 仅支持 `GOOS=windows` 交叉编译与 `go vet` 检查，完整测试与构建需在 Windows 上运行。
 - 项目尚未发布正式版本；没有安装包或便携包产物，`task package` 未纳入 CI。
 - 开发/测试数据库不保证跨测试版本兼容；更换测试版本时可以直接删除 `data/debrowser.db` 重建。
 - 书签树未做虚拟化，数据量很大时滚动性能有限。

@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { InstanceService } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { ProfilePickerState } from "../components/instances/ProfilePickerDialog";
+import { errText } from "../lib/errors";
 
 export interface ProfilePicker {
   profilePicker: ProfilePickerState | null;
@@ -45,7 +46,7 @@ export function useProfilePicker(formOpen: boolean): ProfilePicker {
         picked: options.some((o) => o.name === currentProfileName) ? currentProfileName : "",
       });
     } catch (err) {
-      setProfileNote(`获取实例文件列表失败：${err instanceof Error ? err.message : String(err)}`);
+      setProfileNote(`获取实例文件列表失败：${errText(err)}`);
     } finally {
       setPickerBusy(false);
     }

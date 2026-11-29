@@ -98,7 +98,7 @@ func (s *BookmarkService) searchInstanceBookmarks(query string, kind string) (Bo
 		g.Targets = append(g.Targets, t)
 	}
 	for _, inst := range instances {
-		_, dir, gate, gerr := s.instances.InstanceBookmarkAccess(inst.ID)
+		_, dir, gate, gerr := s.instances.instanceBookmarkAccess(inst.ID)
 		if gerr != nil || gate != BookmarkGateStopped {
 			result.UncheckedInstances++
 			continue

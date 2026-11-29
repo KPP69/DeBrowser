@@ -177,25 +177,33 @@ export function folderOptions(nodes: LibraryNodeLike[]): { id: string; name: str
   return out;
 }
 
-/**
- * 点击「同步」后的入口决策，输入是后端书签访问门禁
- * （InstanceBookmarkAccess）对全部实例的判定结果，而不是实例
- * 列表里的状态字符串——error 等状态只有后端结合运行时记录
- * 才能判定是否确认停止：
- * - 全部 stopped → 直接打开同步弹窗（open）。
- * - 存在 running → 先弹确认窗口（confirm）。
- * - 没有 running、但存在 unknown → 不能打开（blocked），
- *   关闭操作解决不了这类实例，直接提示用户处理。
- */
-export type SyncEntryDecision = "open" | "confirm" | "blocked";
-
-export function syncEntryDecision(gates: string[]): SyncEntryDecision {
-  if (gates.every((g) => g === "stopped")) return "open";
-  if (gates.some((g) => g === "running")) return "confirm";
-  return "blocked";
+export interface InstanceStatusLike {
+  id: string;
+  name: string;
+  status: string;
 }
 
-/** 未能确认停止的实例数量（用于失败提示）。 */
-export function notStoppedCount(gates: string[]): number {
-  return gates.filter((g) => g !== "stopped").length;
+export type SelectedSyncCheck =
+  | { kind: "ready" }
+  | { kind: "confirm"; running: InstanceStatusLike[] }
+  | { kind: "blocked"; unknown: InstanceStatusLike[] };
+
+/**
+ * 检查用户勾选的同步目标实例状态（只检查所选实例，不受无关实例影响）：
+ * - 若有状态为 "unknown" 的所选实例，阻止同步并列出无法确认的实例；
+ * - 否则若有 "running" | "starting" | "stopping" 的所选实例，提示确认仅关闭这些实例；
+ * - 否则（全部为 stopped / error）可直接执行同步。
+ */
+export function checkSelectedSyncInstances(
+  instances: InstanceStatusLike[],
+  selectedIds: ReadonlySet<string>,
+): SelectedSyncCheck {
+  const picked = instances.filter((i) => selectedIds.has(i.id));
+  const unknown = picked.filter((i) => i.status === "unknown");
+  if (unknown.length > 0) return { kind: "blocked", unknown };
+  const running = picked.filter(
+    (i) => i.status === "running" || i.status === "starting" || i.status === "stopping",
+  );
+  if (running.length > 0) return { kind: "confirm", running };
+  return { kind: "ready" };
 }

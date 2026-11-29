@@ -9,7 +9,7 @@ import (
 	"github.com/KPP69/DeBrowser/internal/store"
 )
 
-// Bookmark file access gate states (Stage 9C). Reading or writing
+// Bookmark file access gate states. Reading or writing
 // a profile's Chromium Bookmarks file is only safe while the
 // browser is confirmed stopped: a running browser owns the file in
 // memory and overwrites external edits, and an instance whose
@@ -27,7 +27,7 @@ const (
 // instance in the persisted "error" state with no runtime record
 // has no process (its launch failed before one existed), so it
 // counts as confirmed stopped; with a record it stays unknown.
-func (s *InstanceService) InstanceBookmarkAccess(id string) (model.Instance, string, string, error) {
+func (s *InstanceService) instanceBookmarkAccess(id string) (model.Instance, string, string, error) {
 	c, cancel := ctx()
 	defer cancel()
 	inst, err := s.store.GetInstance(c, id)

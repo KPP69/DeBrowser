@@ -233,12 +233,12 @@ func (s *SyncService) watchdog(sess *syncSession) {
 		case <-sess.ctx.Done():
 			return
 		case <-tick.C:
-			if !s.instances.VerifySyncIdentity(sess.master) {
+			if !s.instances.verifySyncIdentity(sess.master) {
 				s.teardownMasterGone(sess, "主实例已退出或身份无法确认")
 				return
 			}
 			sess.forEachFollower(func(w *followerWorker) {
-				if info, ok := s.instances.SyncRuntimeInfo(w.id); !ok || !s.instances.VerifySyncIdentity(info) {
+				if info, ok := s.instances.syncRuntimeInfo(w.id); !ok || !s.instances.verifySyncIdentity(info) {
 					w.markFailed("实例已退出或身份无法确认")
 				}
 			})

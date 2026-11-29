@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useState } from "react";
 import { AppService } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { useAppStore, type Theme } from "../stores/useAppStore";
 import { notifyError, notifySuccess } from "../stores/useNotificationStore";
@@ -30,40 +30,27 @@ export default function SettingsPage() {
   const status = useAppStore((state) => state.status);
   const theme = useAppStore((state) => state.theme);
   const setTheme = useAppStore((state) => state.setTheme);
-  const themeSeqRef = useRef(0);
-  const savedThemeRef = useRef<Theme>(theme);
-  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const [saving, setSaving] = useState(false);
 
-  const changeTheme = (next: Theme) => {
-    if (themeSeqRef.current === 0) {
-      savedThemeRef.current = theme;
-    }
-    const seq = ++themeSeqRef.current;
-    setTheme(next); // 即时生效
+  const changeTheme = async (next: Theme) => {
+    if (next === theme || saving) return;
+    const prev = theme;
+    setSaving(true);
+    setTheme(next);
     const label = THEME_OPTIONS.find((o) => o.value === next)?.label ?? next;
     const opId = newOperationId();
-    saveQueueRef.current = saveQueueRef.current
-      .catch(() => {})
-      .then(async () => {
-        if (seq !== themeSeqRef.current) return;
-        try {
-          await AppService.SaveTheme(opId, next);
-          savedThemeRef.current = next;
-          if (seq === themeSeqRef.current) {
-            notifySuccess(`主题已保存：${label}`, { operationId: opId, important: true });
-          }
-          recordOperationFeedback(opId, true, `主题已切换并保存：${next}`, "设置", "settings.update_theme");
-        } catch (err: unknown) {
-          // 保存失败必须回滚到上次已保存的主题（仅当本请求仍是最新请求时），
-          // 避免快速连续切换时旧请求失败把新主题错误回滚。
-          if (seq === themeSeqRef.current) {
-            setTheme(savedThemeRef.current);
-          }
-          const message = errText(err);
-          notifyError(`保存主题失败：${message}`, { operationId: opId, important: true });
-          recordOperationFeedback(opId, false, `保存主题失败：${message}`, "设置", "settings.update_theme");
-        }
-      });
+    try {
+      await AppService.SaveTheme(opId, next);
+      notifySuccess(`主题已保存：${label}`, { operationId: opId, important: true });
+      recordOperationFeedback(opId, true, `主题已切换并保存：${next}`, "设置", "settings.update_theme");
+    } catch (err: unknown) {
+      setTheme(prev);
+      const message = errText(err);
+      notifyError(`保存主题失败：${message}`, { operationId: opId, important: true });
+      recordOperationFeedback(opId, false, `保存主题失败：${message}`, "设置", "settings.update_theme");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -94,9 +81,10 @@ export default function SettingsPage() {
                 <button
                   key={option.value}
                   type="button"
-                  onClick={() => changeTheme(option.value)}
+                  disabled={saving}
+                  onClick={() => void changeTheme(option.value)}
                   aria-pressed={theme === option.value}
-                  className={`h-9 px-4 text-sm transition-colors ${
+                  className={`h-9 px-4 text-sm transition-colors disabled:opacity-60 ${
                     theme === option.value
                       ? "bg-(--accent) font-medium text-(--accent-contrast)"
                       : "bg-(--input-bg) text-(--text-dim) hover:bg-(--hover-bg)"

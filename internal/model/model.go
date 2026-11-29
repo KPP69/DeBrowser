@@ -125,19 +125,18 @@ const (
 )
 
 // ProxySource is one imported configuration source: a
-// subscription or a local file. A subscription's URL is never
-// part of this record — it lives in the credential vault and
-// SecretRef is the opaque reference to it (never serialized).
+// subscription or a local file. A subscription's URL is stored
+// in SubscriptionURL (never serialized into API responses or logs).
 // A file source's FileName names DeBrowser's own copy of the
 // imported file under data/mihomo/sources/.
 type ProxySource struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Kind      string `json:"kind"` // ProxySourceKindSubscription | ProxySourceKindFile
-	SecretRef string `json:"-"`
-	FileName  string `json:"-"`
-	CreatedAt string `json:"createdAt"`
-	UpdatedAt string `json:"updatedAt"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Kind            string `json:"kind"` // ProxySourceKindSubscription | ProxySourceKindFile
+	SubscriptionURL string `json:"-"`
+	FileName        string `json:"-"`
+	CreatedAt       string `json:"createdAt"`
+	UpdatedAt       string `json:"updatedAt"`
 }
 
 // ProxyNode is one proxy node parsed out of a source. Its full

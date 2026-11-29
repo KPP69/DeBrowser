@@ -46,7 +46,7 @@ type AppService struct {
 	db        *database.DB
 	log       *slog.Logger
 	startedAt time.Time
-	// auditor, when set, receives operation-audit records (Stage 5B).
+	// Auditor, when set, receives operation-audit records.
 	Auditor *logging.System
 
 	mu       sync.Mutex
@@ -118,7 +118,11 @@ func (s *AppService) SaveTheme(operationID string, theme string) (settings.Setti
 // EffectiveLogCapacityBytes returns the total log capacity to
 // enforce: the user's persisted setting, or the logging default
 // when none was configured.
-func (s *AppService) EffectiveLogCapacityBytes() int64 {
+func EffectiveLogCapacityBytes(s *AppService) int64 {
+	return s.effectiveLogCapacityBytes()
+}
+
+func (s *AppService) effectiveLogCapacityBytes() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.settings.LogCapacityBytes > 0 {
@@ -127,9 +131,9 @@ func (s *AppService) EffectiveLogCapacityBytes() int64 {
 	return logging.DefaultCapacityBytes
 }
 
-// SaveLogCapacity persists a new total log capacity in the user
+// saveLogCapacity persists a new total log capacity in the user
 // settings (config/settings.json), so it survives restarts.
-func (s *AppService) SaveLogCapacity(bytes int64) error {
+func (s *AppService) saveLogCapacity(bytes int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.settings

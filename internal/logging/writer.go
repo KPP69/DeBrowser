@@ -25,7 +25,7 @@ type Policy struct {
 
 // maxFileBytes is the per-file volume limit: when the current file
 // would grow past it, the writer rolls over to the next volume.
-const maxFileBytes = 5 << 20 // 5 MB
+const maxFileBytes = 2 << 20 // 2 MB
 
 // fileEntry describes one log file of a category.
 type fileEntry struct {

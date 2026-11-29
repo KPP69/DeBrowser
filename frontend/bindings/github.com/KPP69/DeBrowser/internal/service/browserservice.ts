@@ -49,15 +49,6 @@ export function AddBrowserManually(operationID: string): $CancellablePromise<$mo
 }
 
 /**
- * GetBrowserDetails returns one manual registration exactly as
- * stored (it is a pure path record — there is nothing to
- * re-verify).
- */
-export function GetBrowserDetails(id: string): $CancellablePromise<$models.BrowserView> {
-    return $Call.ByID(3391302089, id);
-}
-
-/**
  * ListBrowsers returns the user's persisted manual registrations.
  * Nothing is auto-detected; the list comes only from explicit
  * user registrations.

@@ -177,7 +177,7 @@ func TestUpdateRenameProfileKeepsData(t *testing.T) {
 	}); err == nil || !strings.Contains(err.Error(), "已存在") {
 		t.Errorf("rename onto existing folder error = %v", err)
 	}
-	if got, _ := svc.GetInstance(inst.ID); got.UserDataDir != "profiles/新文件夹" {
+	if got, _ := svc.getInstance(inst.ID); got.UserDataDir != "profiles/新文件夹" {
 		t.Errorf("binding moved by refused rename: %q", got.UserDataDir)
 	}
 }
@@ -215,7 +215,7 @@ func TestUpdateSwapProfileKeepsOldFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cfg.Layout.Profiles, "P-1")); err != nil {
 		t.Errorf("old folder was removed by swap: %v", err)
 	}
-	if got, _ := svc.GetInstance(b.ID); got.UserDataDir != "profiles/P-2" {
+	if got, _ := svc.getInstance(b.ID); got.UserDataDir != "profiles/P-2" {
 		t.Errorf("other instance disturbed by swap: %q", got.UserDataDir)
 	}
 	avail, err := svc.ListAvailableProfiles()

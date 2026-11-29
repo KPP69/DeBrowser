@@ -51,57 +51,25 @@ export function DeleteInstance(operationID: string, id: string): $CancellablePro
 }
 
 /**
- * DeleteInstanceAndProfile is the explicit, destructive counterpart
- * of DeleteInstance: it removes the profile directory AND the
+ * DeleteInstanceAndProfile removes the profile directory AND the
  * metadata. It is structured so no failure loses data silently:
  * 
- *  1. The stored path is proven safe (verifiedProfileTarget: the
- *     directory itself is not a link, and its fully resolved real
- *     path lies strictly inside the profiles directory).
- *  2. internal/pfiles moves the VERIFIED OBJECT — not the path
- *     string — into a quarantine slot under profiles: Linux anchors
- *     the move to directory fds (openat O_NOFOLLOW descent +
- *     renameat2 NOREPLACE between pinned fds, with a post-move
- *     identity check), Windows renames through the target's own
- *     directory handle after verifying the handle's identity.
- *     Swapping any path component after step 1 therefore cannot
- *     redirect the move to an outside directory; anything that
- *     cannot be anchored is refused with data and record intact.
- *  3. The database record is deleted. If that fails, the object is
- *     moved back through the same anchor — the operation aborts
- *     with the profile and the record both intact.
- *  4. Only with the record gone is the quarantine tree wiped by
- *     anchored deletion (internal/safedelete). A wipe failure
- *     leaves the data in the quarantine slot — reported in the
- *     error, never silently lost.
+ *  1. verifiedProfileTarget proves the directory is not a link /
+ *     reparse point and its resolved real path lies strictly inside
+ *     the profiles directory.
+ *  2. os.Rename moves the verified directory into a quarantine slot
+ *     under profiles.
+ *  3. The database record is deleted. If that fails, the directory
+ *     is renamed back so profile and record both stay intact.
+ *  4. Only with the record gone is the quarantine directory removed.
+ *     A wipe failure leaves the data in the quarantine slot and
+ *     reports its path in the error.
  * 
- * An instance that is running (or whose runtime state cannot
- * be confirmed) is refused before any of this.
- * DeleteInstanceAndProfile deletes an instance and its profile
- * directory (recorded with per-phase steps, unified recording).
+ * An instance that is running (or whose runtime state cannot be
+ * confirmed) is refused before any of this.
  */
 export function DeleteInstanceAndProfile(operationID: string, id: string): $CancellablePromise<void> {
     return $Call.ByID(3294103240, operationID, id);
-}
-
-/**
- * GetInstance returns one instance.
- */
-export function GetInstance(id: string): $CancellablePromise<model$0.Instance> {
-    return $Call.ByID(3042394029, id);
-}
-
-/**
- * InstanceBookmarkAccess resolves an instance for bookmark file
- * operations: the instance, its absolute profile directory and the
- * gate state. The gate reuses the runtime's effective status —
- * never the persisted status alone — plus the runtime record: an
- * instance in the persisted "error" state with no runtime record
- * has no process (its launch failed before one existed), so it
- * counts as confirmed stopped; with a record it stays unknown.
- */
-export function InstanceBookmarkAccess(id: string): $CancellablePromise<[model$0.Instance, string, string]> {
-    return $Call.ByID(1246543939, id);
 }
 
 /**
@@ -121,16 +89,6 @@ export function ListInstances(): $CancellablePromise<model$0.Instance[] | null> 
 }
 
 /**
- * ReportReconciliation flushes the startup runtime reconciliation
- * outcomes into the unified record. main calls it right after
- * wiring the Auditor (the reconciliation itself runs in the
- * constructor, before an Auditor can exist).
- */
-export function ReportReconciliation(): $CancellablePromise<void> {
-    return $Call.ByID(3932566265);
-}
-
-/**
  * StartInstance launches the instance's browser (recorded).
  */
 export function StartInstance(operationID: string, id: string): $CancellablePromise<void> {
@@ -147,29 +105,8 @@ export function StopInstance(operationID: string, id: string): $CancellablePromi
 }
 
 /**
- * SyncRuntimeInfo returns the instance's current runtime
- * identity, re-verifying the tracked process against the
- * persisted runtime record. ok=false means the instance does
- * not exist. A process whose identity cannot be fully verified
- * reports Verified=false and must not join synchronization.
- */
-export function SyncRuntimeInfo(id: string): $CancellablePromise<[$models.SyncRuntimeInfo, boolean]> {
-    return $Call.ByID(1687936351, id);
-}
-
-/**
  * UpdateInstance updates an instance (recorded, unified recording).
  */
 export function UpdateInstance(operationID: string, input: $models.UpdateInstanceInput): $CancellablePromise<model$0.Instance> {
     return $Call.ByID(3887226908, operationID, input);
-}
-
-/**
- * VerifySyncIdentity re-checks that the process identified by a
- * previously obtained SyncRuntimeInfo is still the tracked
- * process of the instance (PID + creation time + executable
- * path). Used before window operations and on session resume.
- */
-export function VerifySyncIdentity(info: $models.SyncRuntimeInfo): $CancellablePromise<boolean> {
-    return $Call.ByID(3656076370, info);
 }

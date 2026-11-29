@@ -23,12 +23,12 @@ DeBrowser 是模块化单体：一个 Go 二进制内嵌 React 前端，通过 W
 │ 基础层 (internal/)                                     │
 │  paths · config · settings · logging · database        │
 │  model · store · runner · cdp · capture · winmgr       │
-│  chromebookmarks · mihomo · secrets · singleinstance   │
-│  pfiles · safedelete · lifecycle · version             │
+│  chromebookmarks · mihomo · singleinstance             │
+│  lifecycle · version                                   │
 ├────────────────────────────────────────────────────────┤
 │ 便携目录                                                │
 │  data/debrowser.db · data/profiles/ · data/logs/       │
-│  data/mihomo/ · data/secrets.vault · config/settings.json │
+│  data/mihomo/ · config/settings.json                   │
 │  webview2-data/                                        │
 └────────────────────────────────────────────────────────┘
 ```
@@ -57,19 +57,18 @@ DeBrowser 是模块化单体：一个 Go 二进制内嵌 React 前端，通过 W
 | `internal/chromebookmarks` | Chromium 原生书签文件的解析、读写与 Profile 解析 |
 | `internal/mihomo` | Mihomo 下载校验、配置生成与子进程管理 |
 | `internal/logging` | 统一记录系统 |
-| `internal/secrets` | 凭据 Vault（DPAPI） |
 | `internal/paths` | 便携数据布局的唯一路径来源 |
 | `internal/config`、`internal/settings` | 配置解析与 `config/settings.json` |
 | `internal/singleinstance`、`internal/lifecycle` | 单实例锁与后台循环治理 |
-| `internal/pfiles`、`internal/safedelete` | Profile 文件夹的对象锚定安全删除 |
 | `frontend/src` | 页面、组件、状态、工具 |
 | `frontend/bindings` | Wails 生成的 TypeScript bindings，永不手工编辑 |
 
 ## 3. 前后端通信规范
 
-- **Bindings**：Go 服务导出方法经 `wails3 generate bindings` 生成 TypeScript；当前 7 个服务、62 个方法。前端只能调用明确注册的方法。
+- **Bindings**：Go 服务导出方法经 `wails3 generate bindings` 生成 TypeScript；当前 7 个服务、53 个方法。内部跨服务协作方法不导出到前端 bindings（通过包内非导出方法或包级接线函数协作，如 `service.WireProxy`）。前端只能调用明确注册的方法。
 - **事件**：目前只有 `app:status`，每 10 秒推送一次应用状态；前端也可调用 `AppService.GetStatus()` 按需获取。
-- **operation_id**：每次用户操作由前端生成唯一 ID，作为 bindings 调用的第一个参数传入，贯穿该操作的全部日志记录。
+- **operation_id**：用户发起的变更操作由前端生成唯一 ID，作为 bindings 调用的第一个参数传入，贯穿该操作的全部日志记录；只读同步状态查询（`GetSyncCandidates`、`GetSyncState`、`ListSyncMonitors`）不传 `operationID`。
+- **状态码**：`SyncStateView` 同时提供中文展示文本 `phase` 与稳定状态码 `phaseCode`（`stopped` / `starting` / `running` / `paused` / `stopping`），前端逻辑以 `phaseCode` 为准。
 - **原生对话框**：选择浏览器程序、导入代理配置、日志导出保存位置由 `internal/app` 接线；服务层不依赖 GUI。
 - **错误**：服务返回 `error`；错误文本直接展示给用户，因此不得拼接订阅 URL、Cookie、Token 等敏感内容。部分成功必须在错误文本中说明“已保存/需重启后生效”，不能只返回成功。
 - **生成物**：`frontend/bindings` 不手工修改；导出方法或类型的注释会进入生成结果，修改后必须重新生成并提交。
@@ -183,10 +182,10 @@ model ← store ← service ← app / main
 2. `logging` 打开日志系统（数据库与服务之前；关闭时最后关闭）。
 3. `singleinstance` 取得按安装划分的 `data/app.lock`。锁由操作系统仲裁，持有者退出自动释放；第二次启动写 `data/activate.request` 请已运行实例聚焦窗口，然后不碰数据库直接退出。
 4. `database` 打开 SQLite 并应用待执行迁移；升级前先做经验证的备份。
-5. 构建服务：AppService（加载设置并应用日志容量）→ InstanceService（对账运行身份记录）→ BrowserService → BookmarkService → 打开凭据 Vault → DataService → SyncService → ProxyService（接线实例启动的代理端口查询钩子）。
+5. 构建服务：AppService（加载设置并应用日志容量）→ InstanceService（对账运行身份记录）→ BrowserService → BookmarkService → DataService → SyncService → ProxyService（经 `service.WireProxy` 接线实例启动的代理端口查询钩子）。
 6. `app` 组装 Wails 并运行。后台循环：状态事件每 10 秒、激活信号监视每 500 毫秒，由 `lifecycle` 治理。
 
-关闭顺序：应用停止并排空后台循环 → 代理服务停掉自有 Mihomo 核心 → 数据库 → 实例锁 → 日志。DeBrowser 退出不关闭用户浏览器。
+关闭顺序：应用停止并排空后台循环 → 同步服务清理活动会话（释放 CDP 连接与窗口钩子）→ 代理服务停掉自有 Mihomo 核心 → 数据库 → 实例锁 → 日志。DeBrowser 退出不关闭用户浏览器。
 
 ### 6.2 浏览器实例与进程
 
@@ -196,7 +195,7 @@ model ← store ← service ← app / main
 - **身份核验**：PID + 进程创建时间 + 可执行路径 + 命令行中的 `--user-data-dir` 精确相等；任一信号缺失或不一致即失败，不猜测。
 - **关闭**：只对已核验的被跟踪进程投递 `WM_CLOSE`（等同用户点关闭）；从不按进程名全局结束，从不强制结束进程树。超时未退出则如实报告“关闭未完成”，实例保持运行中。
 - **退出感知**：每个被跟踪进程有监控协程；用户关窗或崩溃都会更新状态并删除身份记录。
-- **重启恢复**：按 `instance_runtime` 逐项重新核验；通过则重新接管；证明失效则清除并置为已关闭；进程仍在但身份无法确认时进入“无法确认”保护状态，冻结启动、关闭、删除、重命名/换绑，只保留无风险查看。
+- **重启恢复**：按 `instance_runtime` 逐项重新核验；通过则重新接管（并从命令行恢复回环 CDP 端口）；证明失效则清除并置为已关闭；进程仍在但身份无法确认时进入“无法确认”保护状态，冻结启动、关闭、删除、重命名/换绑，只保留无风险查看（在拒绝启动/关闭前会按需再尝试一次核验以自动恢复）。
 
 ### 6.3 Profile 隔离
 
@@ -204,14 +203,14 @@ model ← store ← service ← app / main
 
 - 新建：默认顺序编号（P-1、P-2……，只增不减、永不复用）、自定新建、绑定已有未绑定文件夹（不复制内容）。
 - 编辑：重命名当前文件夹（数据随文件夹移动）或更换绑定（原文件夹保留在磁盘）。
-- 删除：默认只删记录、保留文件夹；显式“删除实例及实例文件”才删除，且目标必须证明严格位于受管根内，经对象锚定的安全删除流程。
+- 删除：默认只删记录、保留文件夹；显式“删除实例及实例文件”才删除，流程为：路径与符号链接/重解析点校验（`verifiedProfileTarget` 证明真实路径严格位于受管 `profiles` 目录内）→ 重命名移入隔离目录 → 删除数据库记录（失败时自动重命名回原路径）→ 清理隔离目录（`os.RemoveAll`，遇只读属性时清除后重试）。
 - 书签解析：实际 Profile 目录由 `chromebookmarks.ResolveProfileDir` 解析，优先 `Local State` 的 `profile.last_used`，缺失/无有效记录时仅在 `Default` 存在时回退；不扫描其他 Profile。
 
 ### 6.4 代理
 
 - **核心**：Mihomo v1.19.34 不随应用打包；首次启动从官方发布下载，先校验压缩包 SHA-256、再校验可执行文件 SHA-256，通过后安装到 `data/mihomo/`。核心以 DeBrowser 子进程运行；Windows 下加入 Job Object，应用退出时一并结束，不留孤儿。
 - **控制器**：只监听 `127.0.0.1:19097`，随机密钥保存在 `data/mihomo/`；端口被占用时明确报错，不接管其他程序。
-- **来源**：订阅下载解析，或本地 Clash/Mihomo YAML 导入（副本保存在 `data/mihomo/sources/`）。节点完整定义存数据库，正常路径使用 DPAPI 加密（`dpapi:v1:`）；订阅地址只存凭据 Vault。
+- **来源**：订阅下载解析，或本地 Clash/Mihomo YAML 导入（副本保存在 `data/mihomo/sources/`）。订阅地址（`proxy_sources.subscription_url`）与节点完整定义（`proxy_nodes.config_json`）均以便携明文存于 `data/debrowser.db`，支持整个应用文件夹跨电脑直接迁移；Go 模型字段标记 `json:"-"`，不向前端序列化，也不写入日志。
 - **绑定**：绑定关系只有一份（`instance_proxy_bindings`），代理页和实例页共用。每个绑定从 21001 起分配最低空闲本地端口，生命周期内保持不变。核心配置由数据库生成：全部节点 + 每绑定一条 loopback 监听，通过 Mihomo 的 `proxy:` 字段直达节点，不引入规则、规则组或运行模式。
 - **启动门禁**：无绑定直连；有绑定且核心运行、监听可用时追加 `--proxy-server=http://127.0.0.1:<port>`；有绑定但核心未运行或监听不可用则明确拒绝启动，绝不静默直连。
 - **热重载**：核心运行期间修改绑定会重新生成配置并热重载；失败时错误写明“修改已保存，重启核心后生效”，不回滚数据。
@@ -222,8 +221,8 @@ model ← store ← service ← app / main
 两套完全独立的数据：SQLite `bookmark_nodes` 树，与各实例 Profile 下的 Chromium 原生 `Bookmarks` 文件。
 
 - 资源库编辑/删除不影响实例；实例书签修改不回写资源库；分发只通过显式同步。
-- 文件读写前必须确认实例已停止（按运行时生效状态，不只看数据库）；运行中或无法确认一律禁止。
-- 写入流程：同目录临时文件 → 校验 → 原文件保存为 `Bookmarks.debwbak` → 原子替换 → 重新读取验证；失败时用恢复副本还原。
+- 文件读写前必须确认所选目标实例已停止（按运行时生效状态，不只看数据库）；运行中或无法确认一律禁止。前端同步弹窗只检查并关闭所选目标实例，不强行要求未选中的运行中实例关闭。
+- 写入流程：同目录临时文件 → 校验 → 原文件保存为 `Bookmarks.debwbak` → 原子替换。
 - 分发：把资源库所选节点写入目标实例书签栏；同一文件夹内 URL 相同跳过，同名文件夹复用，只增不删。
 - 聚合搜索只返回名称、URL 和不同实例数量，不暴露实例名或明细；精确目标只在后端短期会话中保存，执行前重新核对实例状态与节点路径。
 
@@ -238,13 +237,13 @@ model ← store ← service ← app / main
 
 ### 6.7 日志
 
-`internal/logging` 是唯一记录系统，三条 JSONL 流存放在 `data/logs/`（按日期命名、5 MB 分卷）：
+`internal/logging` 是唯一记录系统，三条 JSONL 流存放在 `data/logs/`（按日期命名、2 MB 分卷）：
 
 - 运行记录：保留 30 天。
 - 操作记录：保留 90 天。
 - 错误记录：保留 90 天。
 
-统一事件模型，以 `operation_id` 关联一次操作。三条流共用一个用户可配置总容量（默认 100 MB）；超出时先整文件删除最旧的已轮转文件，再按完整操作组修剪当前文件，最新一条永不删除。落盘前清洗：凭据类字段整体丢弃，自由文本脱敏；写入失败只累计计数，不使业务失败。
+统一事件模型，以 `operation_id` 关联一次操作。三条流共用一个用户可配置总容量（默认 100 MB）；超出时按时间从早到晚整文件删除最旧的已轮转归档文件，当前正在写入的活动文件永不删除或原地重写。落盘前清洗：凭据类字段整体丢弃，自由文本脱敏；写入失败只累计计数，不使业务失败。
 
 数据管理页可按类别与日期范围导出 ZIP，包含逐文件 SHA-256 清单；导出前做敏感性扫描，命中即中止，路径脱敏。
 
@@ -257,14 +256,13 @@ model ← store ← service ← app / main
 | `data/logs/` | 三类 JSONL 记录 |
 | `data/backups/` | 迁移前数据库快照 |
 | `data/mihomo/` | Mihomo 核心、生成配置、导入文件副本、控制器密钥 |
-| `data/secrets.vault` | 凭据 Vault |
 | `config/settings.json` | 用户设置（主题、日志容量） |
 | `webview2-data/` | 应用窗口的 WebView2 用户数据 |
 
 ## 8. 安全边界
 
 - **Profile 隔离**：实例文件互不共享；运行中的实例之间不共享用户数据目录；不在浏览器使用期间复制活动 Profile；不宣称指纹隔离。
-- **删除保护**：拒绝删除运行中实例、拒绝 `profiles` 根目录本身、拒绝无法证明严格位于受管根内的目标（含符号链接与每个路径组件）；以文件系统对象为锚，先移入隔离槽，记录删除成功后才擦除；无法保证时失败关闭。
+- **删除保护**：拒绝删除运行中实例、拒绝 `profiles` 根目录本身、拒绝无法证明严格位于受管根内的目标（含符号链接、重解析点与每个路径组件）；先重命名移入隔离目录，数据库记录删除成功后才执行 `RemoveAll` 清理（数据库删除失败则自动还原）；无法保证时失败关闭。
 - **进程操作**：只操作 DeBrowser 自己启动并核验过的浏览器进程和自己启动的 Mihomo 核心；身份不明时冻结，不误关、误删。
-- **凭据**：订阅地址等敏感值存 `data/secrets.vault`（DPAPI CurrentUser）；数据库只存不透明 `secret_ref`。节点完整定义存 `proxy_nodes.config_json`，正常路径 DPAPI 加密；DPAPI 不可用时当前实现会回落明文，属于已知限制，正式发布前必须决定是拒绝保存还是显式提示。
-- **记录**：永不记录 Cookie、密码、Token、Vault 明文、浏览器历史或网页内容；CDP、代理监听和控制器都只绑定回环地址。
+- **凭据与便携性**：订阅地址（`proxy_sources.subscription_url`）与节点完整定义（`proxy_nodes.config_json`）以便携明文保存在本地 `data/debrowser.db` 中以支持跨电脑直接迁移；Go 模型标记 `json:"-"`，不向前端序列化，且不写入日志或错误文本。
+- **记录**：永不记录 Cookie、密码、Token、订阅地址、代理节点明文配置、浏览器历史或网页内容；CDP、代理监听和控制器都只绑定回环地址。

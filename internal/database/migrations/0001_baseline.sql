@@ -67,13 +67,13 @@ CREATE TABLE profile_counter (
 INSERT INTO profile_counter (id, next_seq) VALUES (1, 1);
 
 CREATE TABLE proxy_sources (
-    id         TEXT PRIMARY KEY,
-    name       TEXT NOT NULL,
-    kind       TEXT NOT NULL CHECK (kind IN ('subscription', 'file')),
-    secret_ref TEXT NOT NULL DEFAULT '',
-    file_name  TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    id               TEXT PRIMARY KEY,
+    name             TEXT NOT NULL,
+    kind             TEXT NOT NULL CHECK (kind IN ('subscription', 'file')),
+    subscription_url TEXT NOT NULL DEFAULT '',
+    file_name        TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at       TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE proxy_nodes (

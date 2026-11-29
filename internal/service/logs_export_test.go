@@ -226,7 +226,7 @@ func TestExportRecordsSensitivityFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fh.WriteString("{\"timestamp\":\"2026-11-15T10:00:00Z\",\"secret_ref\":\"vault:x\"}\n"); err != nil {
+	if _, err := fh.WriteString("{\"timestamp\":\"2026-11-15T10:00:00Z\",\"password\":\"hunter2\"}\n"); err != nil {
 		t.Fatal(err)
 	}
 	_ = fh.Close()
@@ -260,7 +260,7 @@ func TestSetLogCapacityPersistsAndApplies(t *testing.T) {
 	if loaded.LogCapacityBytes != 50<<20 {
 		t.Fatalf("persisted capacity = %d", loaded.LogCapacityBytes)
 	}
-	if got := f.svc.app.EffectiveLogCapacityBytes(); got != 50<<20 {
+	if got := EffectiveLogCapacityBytes(f.svc.app); got != 50<<20 {
 		t.Fatalf("effective capacity = %d", got)
 	}
 	// Out-of-range values are rejected.

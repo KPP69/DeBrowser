@@ -23,7 +23,7 @@ const (
 
 // insertSourceLocked stores a parsed source and its nodes in
 // one transaction. Callers hold s.mu and have already arranged
-// the vault entry / file copy the row points at.
+// any file copy the row points at.
 func (s *ProxyService) insertSourceLocked(ctx context.Context, src model.ProxySource, nodes []parsedNode) error {
 	return s.store.WithTx(ctx, func(tx *store.Store) error {
 		if err := tx.CreateProxySource(ctx, src); err != nil {
@@ -38,12 +38,8 @@ func (s *ProxyService) insertSourceLocked(ctx context.Context, src model.ProxySo
 			if err != nil {
 				return err
 			}
-			config, err := s.protectNodeConfig(cfgJSON)
-			if err != nil {
-				return err
-			}
 			if err := tx.CreateProxyNode(ctx, model.ProxyNode{
-				ID: id, SourceID: src.ID, Name: n.name, ConfigJSON: config,
+				ID: id, SourceID: src.ID, Name: n.name, ConfigJSON: string(cfgJSON),
 			}); err != nil {
 				return err
 			}
@@ -54,8 +50,7 @@ func (s *ProxyService) insertSourceLocked(ctx context.Context, src model.ProxySo
 
 // AddSubscriptionSource downloads a subscription, parses its
 // nodes, and only then records anything: a failed download or
-// parse leaves no trace. The URL itself is stored exclusively
-// in the credential vault.
+// parse leaves no trace.
 func (s *ProxyService) AddSubscriptionSource(operationID, name, rawURL string) (SourceView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_add_subscription", "proxy_source", "")
 	view, err := s.addSubscriptionSource(name, rawURL)
@@ -84,27 +79,17 @@ func (s *ProxyService) addSubscriptionSource(name, rawURL string) (SourceView, e
 	if err != nil {
 		return SourceView{}, fmt.Errorf("解析订阅失败：%w", err)
 	}
-	if s.vault == nil {
-		return SourceView{}, fmt.Errorf("凭据 Vault 不可用，无法保存订阅地址")
-	}
-	ref, err := s.vault.Put([]byte(rawURL))
-	if err != nil {
-		return SourceView{}, fmt.Errorf("保存订阅地址到凭据 Vault 失败：%w", err)
-	}
 	id, err := store.NewID()
 	if err != nil {
-		_, _ = s.vault.DeleteCompensating(ref)
 		return SourceView{}, err
 	}
-	src := model.ProxySource{ID: id, Name: name, Kind: model.ProxySourceKindSubscription, SecretRef: ref}
+	src := model.ProxySource{ID: id, Name: name, Kind: model.ProxySourceKindSubscription, SubscriptionURL: rawURL}
 	s.mu.Lock()
 	err = s.insertSourceLocked(ctx, src, nodes)
 	if err != nil {
 		s.mu.Unlock()
-		_, _ = s.vault.DeleteCompensating(ref)
 		return SourceView{}, err
 	}
-	s.vault.MarkCommitted(ref)
 	err = s.reloadLocked(ctx)
 	s.mu.Unlock()
 	if err != nil {
@@ -275,15 +260,11 @@ func (s *ProxyService) refreshSource(id string) (SourceView, error) {
 	if src.Kind != model.ProxySourceKindSubscription {
 		return SourceView{}, fmt.Errorf("本地配置文件请使用「更新」重新选择文件")
 	}
-	if s.vault == nil || src.SecretRef == "" {
-		return SourceView{}, fmt.Errorf("订阅地址不可用（凭据 Vault 中缺失）")
-	}
-	plain, err := s.vault.Get(src.SecretRef)
-	if err != nil {
-		return SourceView{}, fmt.Errorf("读取订阅地址失败：%w", err)
+	if src.SubscriptionURL == "" {
+		return SourceView{}, fmt.Errorf("订阅地址缺失，无法刷新")
 	}
 	dctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	data, err := s.fetchSubscription(dctx, string(plain))
+	data, err := s.fetchSubscription(dctx, src.SubscriptionURL)
 	cancel()
 	if err != nil {
 		return SourceView{}, fmt.Errorf("下载订阅失败（已保留原有节点）：%w", err)
@@ -326,16 +307,10 @@ func (s *ProxyService) replaceNodesLocked(ctx context.Context, sourceID string, 
 			if err != nil {
 				return err
 			}
-			config, err := s.protectNodeConfig(cfgJSON)
-			if err != nil {
-				return err
-			}
+			config := string(cfgJSON)
 			if old, ok := byName[n.name]; ok {
 				kept[old.ID] = true
-				// Compare the plaintext definitions: the stored form
-				// is encrypted and differs on every seal.
-				oldPlain, derr := s.unprotectNodeConfig(old.ConfigJSON)
-				if derr != nil || string(oldPlain) != string(cfgJSON) {
+				if old.ConfigJSON != config {
 					if err := tx.UpdateProxyNodeConfig(ctx, old.ID, config); err != nil {
 						return err
 					}
@@ -365,9 +340,9 @@ func (s *ProxyService) replaceNodesLocked(ctx context.Context, sourceID string, 
 }
 
 // DeleteSource removes a source, its nodes and any bindings to
-// them (database cascades). The file copy and the vault entry
-// are cleaned up afterwards; their failure is logged, not
-// reported as a failed deletion — the deletion has committed.
+// them (database cascades). The file copy is cleaned up
+// afterwards; its failure is logged, not reported as a failed
+// deletion — the deletion has committed.
 func (s *ProxyService) DeleteSource(operationID, id string) error {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_delete", "proxy_source", id)
 	err := s.deleteSource(id)
@@ -389,13 +364,6 @@ func (s *ProxyService) deleteSource(id string) error {
 	if src.Kind == model.ProxySourceKindFile && src.FileName != "" {
 		if err := os.Remove(filepath.Join(s.sourcesDir(), src.FileName)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			s.log.Warn("proxy: source file copy cleanup failed after deletion", "source", id, "error", err)
-		}
-	}
-	if src.SecretRef != "" && s.vault != nil {
-		if _, err := s.vault.DeleteIfUnreferenced(src.SecretRef, func(r string) (bool, error) {
-			return s.store.SecretRefInUse(ctx, r)
-		}); err != nil {
-			s.log.Warn("proxy: source credential cleanup failed after deletion", "source", id, "error", err)
 		}
 	}
 	if err := s.reloadLocked(ctx); err != nil {

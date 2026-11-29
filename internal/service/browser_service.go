@@ -251,7 +251,7 @@ func (s *BrowserService) ListBrowsers() ([]BrowserView, error) {
 // GetBrowserDetails returns one manual registration exactly as
 // stored (it is a pure path record — there is nothing to
 // re-verify).
-func (s *BrowserService) GetBrowserDetails(id string) (BrowserView, error) {
+func (s *BrowserService) getBrowserDetails(id string) (BrowserView, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	b, err := s.store.GetExternalBrowser(ctx, id)

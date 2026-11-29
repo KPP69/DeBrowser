@@ -177,10 +177,10 @@ func TestProxyCoreEndToEnd(t *testing.T) {
 
 	// Core stopped: the gate refuses bound instances, allows
 	// the unbound one direct.
-	if _, err := f.svc.ProxyPortForInstance(instA.ID); err == nil {
+	if _, err := f.svc.proxyPortForInstance(instA.ID); err == nil {
 		t.Fatal("bound instance must be refused while the core is stopped")
 	}
-	if port, err := f.svc.ProxyPortForInstance(instFree.ID); err != nil || port != 0 {
+	if port, err := f.svc.proxyPortForInstance(instFree.ID); err != nil || port != 0 {
 		t.Fatalf("unbound instance = (%d, %v), want direct", port, err)
 	}
 
@@ -205,7 +205,7 @@ func TestProxyCoreEndToEnd(t *testing.T) {
 		t.Fatalf("instance A leaked into node B: %q", got)
 	}
 	// The gate now hands out exactly the bound ports.
-	if port, err := f.svc.ProxyPortForInstance(instA.ID); err != nil || port != bvA.ListenPort {
+	if port, err := f.svc.proxyPortForInstance(instA.ID); err != nil || port != bvA.ListenPort {
 		t.Fatalf("gate for A = (%d, %v), want %d", port, err, bvA.ListenPort)
 	}
 
@@ -233,7 +233,7 @@ func TestProxyCoreEndToEnd(t *testing.T) {
 	if status.Running {
 		t.Fatalf("status after stop = %+v", status)
 	}
-	if _, err := f.svc.ProxyPortForInstance(instA.ID); err == nil {
+	if _, err := f.svc.proxyPortForInstance(instA.ID); err == nil {
 		t.Fatal("bound instance must be refused after the core stops")
 	}
 }

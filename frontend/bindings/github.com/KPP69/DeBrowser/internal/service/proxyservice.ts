@@ -28,8 +28,7 @@ export function AddFileSource(operationID: string, name: string): $CancellablePr
 /**
  * AddSubscriptionSource downloads a subscription, parses its
  * nodes, and only then records anything: a failed download or
- * parse leaves no trace. The URL itself is stored exclusively
- * in the credential vault.
+ * parse leaves no trace.
  */
 export function AddSubscriptionSource(operationID: string, name: string, rawURL: string): $CancellablePromise<$models.SourceView> {
     return $Call.ByID(2544298460, operationID, name, rawURL);
@@ -46,9 +45,9 @@ export function ClearBinding(operationID: string, instanceID: string): $Cancella
 
 /**
  * DeleteSource removes a source, its nodes and any bindings to
- * them (database cascades). The file copy and the vault entry
- * are cleaned up afterwards; their failure is logged, not
- * reported as a failed deletion — the deletion has committed.
+ * them (database cascades). The file copy is cleaned up
+ * afterwards; its failure is logged, not reported as a failed
+ * deletion — the deletion has committed.
  */
 export function DeleteSource(operationID: string, id: string): $CancellablePromise<void> {
     return $Call.ByID(3218598107, operationID, id);
@@ -79,18 +78,6 @@ export function ListNodes(): $CancellablePromise<$models.NodeView[] | null> {
  */
 export function ListSources(): $CancellablePromise<$models.SourceView[] | null> {
     return $Call.ByID(2630003097);
-}
-
-/**
- * ProxyPortForInstance is the instance launch hook wired in
- * main: it returns the loopback port the starting instance
- * must use as its proxy, 0 for a direct connection, or an
- * error refusing the launch when the instance is bound but
- * the core cannot serve the binding right now. A bound
- * instance never silently falls back to direct.
- */
-export function ProxyPortForInstance(instanceID: string): $CancellablePromise<number> {
-    return $Call.ByID(2207463580, instanceID);
 }
 
 /**

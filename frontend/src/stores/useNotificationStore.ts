@@ -5,7 +5,7 @@ import {
   type AppNotification,
   type NotificationKind,
   type NotifyInput,
-} from "../lib/notifications.ts";
+} from "../lib/notifications";
 
 // 全局通知状态：一套通知数据，两种展示层级。
 //
@@ -71,22 +71,18 @@ export function notify(kind: NotificationKind, summary: string, opts?: NotifyOpt
   });
 }
 
-function publish(kind: NotificationKind, summary: string, opts?: NotifyOptions): void {
-  notify(kind, summary, opts);
-}
-
 export function notifySuccess(summary: string, opts?: NotifyOptions): void {
-  publish("success", summary, opts);
+  notify("success", summary, opts);
 }
 
 export function notifyInfo(summary: string, opts?: NotifyOptions): void {
-  publish("info", summary, opts);
+  notify("info", summary, opts);
 }
 
 export function notifyWarning(summary: string, opts?: NotifyOptions): void {
-  publish("warning", summary, opts);
+  notify("warning", summary, opts);
 }
 
 export function notifyError(summary: string, opts?: NotifyOptions): void {
-  publish("error", summary, opts);
+  notify("error", summary, opts);
 }

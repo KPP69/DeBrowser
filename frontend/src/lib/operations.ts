@@ -2,6 +2,8 @@ import {
   DataService,
   type ClientEventInput,
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
+import { errText } from "./errors";
+import { notifyError, notifySuccess } from "../stores/useNotificationStore";
 
 /**
  * 统一记录的前端接入：每次用户操作生成一个 operation_id，
@@ -59,4 +61,64 @@ export function recordPageNavigation(action: "打开页面" | "离开页面", pa
     userMessage: "",
     metadata: { page },
   });
+}
+
+export interface OperationOutcome {
+  ok: boolean;
+  message: string;
+  /** 调用方已自行弹出通知时设为 true，避免重复弹窗。 */
+  notified?: boolean;
+}
+
+export interface RunOperationOptions {
+  module: string;
+  action: string;
+  successMessage?: string;
+  errorPrefix?: string;
+  ignoreError?: string;
+  recordVoid?: boolean;
+  onStart?: () => void;
+  onSuccess?: () => Promise<void> | void;
+  onFinally?: () => Promise<void> | void;
+}
+
+/** 统一执行带 operationId、通知反馈与操作记录的用户操作。 */
+export async function runOperation(
+  opts: RunOperationOptions,
+  fn: (opId: string) => Promise<string | OperationOutcome | void>,
+): Promise<boolean> {
+  opts.onStart?.();
+  const opId = newOperationId();
+  try {
+    const result = await fn(opId);
+    if (typeof result === "string") {
+      notifySuccess(result, { operationId: opId, important: true });
+      recordOperationFeedback(opId, true, result, opts.module, opts.action);
+      await opts.onSuccess?.();
+    } else if (result && typeof result === "object") {
+      if (!result.notified) {
+        if (result.ok) notifySuccess(result.message, { operationId: opId, important: true });
+        else notifyError(result.message, { operationId: opId, important: true });
+      }
+      recordOperationFeedback(opId, result.ok, result.message, opts.module, opts.action);
+      if (result.ok) await opts.onSuccess?.();
+    } else if (opts.successMessage) {
+      notifySuccess(opts.successMessage, { operationId: opId, important: true });
+      recordOperationFeedback(opId, true, opts.successMessage, opts.module, opts.action);
+      await opts.onSuccess?.();
+    } else if (opts.recordVoid) {
+      recordOperationFeedback(opId, true, `${opts.action}完成`, opts.module, opts.action);
+    }
+    return true;
+  } catch (err) {
+    const raw = errText(err);
+    if (!opts.ignoreError || raw !== opts.ignoreError) {
+      const message = opts.errorPrefix ? `${opts.errorPrefix}${raw}` : raw;
+      notifyError(message, { operationId: opId, important: true });
+      recordOperationFeedback(opId, false, message, opts.module, opts.action);
+    }
+    return false;
+  } finally {
+    await opts.onFinally?.();
+  }
 }

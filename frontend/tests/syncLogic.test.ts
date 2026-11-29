@@ -55,8 +55,9 @@ test("canStart requires master plus a follower", () => {
 });
 
 test("phase controls follow the session state", () => {
-  assert.deepEqual(phaseControls("同步中"), { start: false, pause: true, resume: false, stop: true });
-  assert.deepEqual(phaseControls("已暂停"), { start: false, pause: false, resume: true, stop: true });
-  assert.deepEqual(phaseControls("已停止"), { start: true, pause: false, resume: false, stop: false });
-  assert.deepEqual(phaseControls("启动中"), { start: false, pause: false, resume: false, stop: false });
+  assert.deepEqual(phaseControls("running"), { start: false, pause: true, resume: false, stop: true });
+  assert.deepEqual(phaseControls("paused"), { start: false, pause: false, resume: true, stop: true });
+  assert.deepEqual(phaseControls("stopped"), { start: true, pause: false, resume: false, stop: false });
+  assert.deepEqual(phaseControls("starting"), { start: false, pause: false, resume: false, stop: false });
+  assert.deepEqual(phaseControls("stopping"), { start: false, pause: false, resume: false, stop: false });
 });

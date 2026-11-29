@@ -1,6 +1,6 @@
 package service
 
-// Stage 9B runtime management. The rules that keep this safe:
+// Runtime management. The rules that keep this safe:
 //
 //   - DeBrowser manages only the browser processes it launched
 //     itself, one per instance, each tracked by a process handle
@@ -28,16 +28,17 @@ package service
 import (
 	"errors"
 	"fmt"
-	"github.com/KPP69/DeBrowser/internal/logging"
-	"github.com/KPP69/DeBrowser/internal/model"
-	"github.com/KPP69/DeBrowser/internal/runner"
-	"github.com/KPP69/DeBrowser/internal/store"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/KPP69/DeBrowser/internal/logging"
+	"github.com/KPP69/DeBrowser/internal/model"
+	"github.com/KPP69/DeBrowser/internal/runner"
+	"github.com/KPP69/DeBrowser/internal/store"
 )
 
 // abortCloseTimeout bounds the graceful close asked of a
@@ -84,6 +85,11 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		return err
 	}
 	s.rtMu.Lock()
+	if s.unverified[id] {
+		s.rtMu.Unlock()
+		s.tryRecoverUnverified(c, id)
+		s.rtMu.Lock()
+	}
 	if t, busy := s.transient[id]; busy {
 		s.rtMu.Unlock()
 		if t == model.StatusStarting {
@@ -174,7 +180,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 			args = append(args, "--proxy-server=http://127.0.0.1:"+strconv.Itoa(port))
 		}
 	}
-	// Stage 10: every launch asks the browser to open a
+	// Every launch asks the browser to open a
 	// debugging port bound to loopback only, so the instance
 	// CAN join multi-instance synchronization. Allocation or
 	// browser support failure must never fail the launch itself:
@@ -358,6 +364,11 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 		return err
 	}
 	s.rtMu.Lock()
+	if _, tracked := s.procs[id]; !tracked && s.unverified[id] {
+		s.rtMu.Unlock()
+		s.tryRecoverUnverified(c, id)
+		s.rtMu.Lock()
+	}
 	w, tracked := s.procs[id]
 	if tracked {
 		if s.transient[id] == model.StatusStarting {

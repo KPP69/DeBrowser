@@ -68,6 +68,7 @@ export default function DataManagementPage() {
   const [exportEnd, setExportEnd] = useState("");
   const [dialogError, setDialogError] = useState<string | null>(null);
   const exportInfoSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
   // 容量设置对话框。
   const [capacityDialog, setCapacityDialog] = useState(false);
   const [capChoice, setCapChoice] = useState<number | "custom">(100 * 1024 * 1024);
@@ -76,16 +77,18 @@ export default function DataManagementPage() {
   const [capSaving, setCapSaving] = useState(false);
 
   const refresh = useCallback(() => {
+    const seq = ++refreshSeqRef.current;
     DataService.GetDataView()
       .then((v) => {
+        if (seq !== refreshSeqRef.current) return;
         setView(v);
         setLoadError(null);
       })
       .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err);
-        // 首次读取失败保留原因供页面显示失败状态（不一直
-        // 显示加载中）；已有数据时保留旧数据不清空。
-        setLoadError((prev) => prev ?? message);
+        if (seq !== refreshSeqRef.current) return;
+        const message = errText(err);
+        // 更新最新失败原因；已有数据时页面继续展示旧数据不清空。
+        setLoadError(message);
         notifyError(`无法读取数据管理信息：${message}`);
       });
   }, []);

@@ -83,8 +83,6 @@ func TestGetDataView(t *testing.T) {
 
 func TestScanForSecrets(t *testing.T) {
 	bad := []string{
-		`{"secret_ref":"x"}`,
-		`{"entries":{}}`,
 		"dial https://user:pw@example.com/x",
 		`{"password": "hunter2"}`,
 	}

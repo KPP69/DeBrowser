@@ -13,7 +13,6 @@ import (
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/paths"
-	"github.com/KPP69/DeBrowser/internal/pfiles"
 	"github.com/KPP69/DeBrowser/internal/runner"
 	"github.com/KPP69/DeBrowser/internal/store"
 )
@@ -24,7 +23,7 @@ import (
 // are confined to the portable layout, and no method ever touches a
 // path outside it.
 //
-// Status semantics (Stage 9B): model.Instance.Status is the
+// Status semantics: model.Instance.Status is the
 // PERSISTED lifecycle record, owned by the runtime manager in
 // instance_runtime.go. It is written from verified process facts —
 // a successful launch, an observed exit, a startup reconciliation
@@ -39,7 +38,7 @@ type InstanceService struct {
 	// launcher starts, inspects and re-attaches browser main
 	// processes. A field so tests can substitute a fake.
 	launcher runner.Launcher
-	// Runtime tracking (Stage 9B), guarded by rtMu: procs holds
+	// Runtime tracking, guarded by rtMu: procs holds
 	// the verified live process of each running instance;
 	// transient holds the in-flight starting/stopping state of an
 	// instance whose persisted status has not caught up yet;
@@ -66,7 +65,7 @@ type InstanceService struct {
 	// flush them into the unified record once logging is ready.
 	reconcileEvents []reconcileEvent
 	// auditor, when set, receives one operation-audit record per
-	// user-initiated mutation (Stage 5B).
+	// user-initiated mutation.
 	Auditor *logging.System
 	// ProxyPortFor resolves the loopback proxy port a starting
 	// instance must use (0 = direct connection), or an error
@@ -79,15 +78,6 @@ type InstanceService struct {
 	// can inject a failure into the middle of
 	// DeleteInstanceAndProfile and verify the profile restore.
 	deleteRecord func(ctx context.Context, id string) error
-	// Test seams for deterministic race injection in
-	// DeleteInstanceAndProfile (nil in production): afterVerifyHook
-	// runs between path verification and the object-anchored
-	// quarantine move; beforeRestoreHook runs between a failed
-	// record deletion and the anchored restore;
-	// wipeQuarantine overrides the anchored wipe.
-	afterVerifyHook   func()
-	beforeRestoreHook func()
-	wipeQuarantine    func(q *pfiles.Quarantine) error
 }
 
 // NewInstanceService builds the service and reconciles persisted
@@ -190,8 +180,8 @@ func (s *InstanceService) ListInstances() ([]model.Instance, error) {
 	return list, nil
 }
 
-// GetInstance returns one instance.
-func (s *InstanceService) GetInstance(id string) (model.Instance, error) {
+// getInstance returns one instance.
+func (s *InstanceService) getInstance(id string) (model.Instance, error) {
 	c, cancel := ctx()
 	defer cancel()
 	in, err := s.store.GetInstance(c, id)
@@ -276,7 +266,7 @@ func (s *InstanceService) createInstance(input CreateInstanceInput, op *logging.
 	} else if n > 0 {
 		return model.Instance{}, fmt.Errorf("实例名称已存在，请使用其他名称")
 	}
-	// A kernel is required at creation time (Stage 9B): the
+	// A kernel is required at creation time: the
 	// choice must name an existing registration.
 	if strings.TrimSpace(input.BrowserID) == "" {
 		return model.Instance{}, fmt.Errorf("请选择实例内核")

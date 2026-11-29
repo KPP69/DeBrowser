@@ -44,7 +44,6 @@ export type {
     SyncInstanceResult,
     SyncMonitor,
     SyncParticipantView,
-    SyncRuntimeInfo,
     SyncStateView,
     UpdateInstanceInput,
     UpdateLibraryNodeInput

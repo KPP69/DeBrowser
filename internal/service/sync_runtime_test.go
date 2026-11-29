@@ -9,7 +9,7 @@ import "testing"
 func TestSyncRuntimeInfoFailsClosed(t *testing.T) {
 	svc, cfg := testInstanceService(t)
 
-	if _, ok := svc.SyncRuntimeInfo("no-such-instance"); ok {
+	if _, ok := svc.syncRuntimeInfo("no-such-instance"); ok {
 		t.Fatal("unknown instance must report ok=false")
 	}
 
@@ -17,21 +17,21 @@ func TestSyncRuntimeInfoFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create instance: %v", err)
 	}
-	info, ok := svc.SyncRuntimeInfo(inst.ID)
+	info, ok := svc.syncRuntimeInfo(inst.ID)
 	if !ok {
 		t.Fatal("existing instance must report ok=true")
 	}
 	if info.Running || info.Verified || info.CDPPort != 0 {
 		t.Fatalf("stopped instance must be unverified with no port: %+v", info)
 	}
-	if svc.VerifySyncIdentity(info) {
+	if svc.verifySyncIdentity(info) {
 		t.Fatal("unverified info must never verify")
 	}
 	forged := SyncRuntimeInfo{
 		InstanceID: inst.ID, Running: true, Verified: true,
 		PID: 424242, ProcessCreateAt: 1, ExecutablePath: "x",
 	}
-	if svc.VerifySyncIdentity(forged) {
+	if svc.verifySyncIdentity(forged) {
 		t.Fatal("forged identity (no tracked process) must not verify")
 	}
 }
@@ -56,7 +56,7 @@ func TestStartSyncValidation(t *testing.T) {
 	if _, err := sync.StartSync("", "ghost-master", []string{"ghost-follower"}); err == nil {
 		t.Fatal("non-running master must be rejected")
 	}
-	if st, err := sync.GetSyncState(""); err != nil || st.Phase != "已停止" {
+	if st, err := sync.GetSyncState(); err != nil || st.Phase != "已停止" || st.PhaseCode != "stopped" {
 		t.Fatalf("state after failed starts = %+v, %v", st, err)
 	}
 }

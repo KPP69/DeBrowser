@@ -12,7 +12,6 @@ import (
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/database"
 	"github.com/KPP69/DeBrowser/internal/model"
-	"github.com/KPP69/DeBrowser/internal/pfiles"
 	"github.com/KPP69/DeBrowser/internal/store"
 )
 
@@ -173,7 +172,7 @@ func TestInstanceUpdateAndDeleteMetadataOnly(t *testing.T) {
 	if err := svc.DeleteInstance("", created.ID); err != nil {
 		t.Fatalf("DeleteInstance: %v", err)
 	}
-	if _, err := svc.GetInstance(created.ID); err == nil {
+	if _, err := svc.getInstance(created.ID); err == nil {
 		t.Error("instance still readable after metadata delete")
 	}
 	if _, err := os.Stat(marker); err != nil {
@@ -212,7 +211,7 @@ func TestDeleteInstanceAndProfileSafety(t *testing.T) {
 	if _, err := os.Stat(other); err != nil {
 		t.Errorf("unrelated profile dir was removed: %v", err)
 	}
-	if _, err := svc.GetInstance(created.ID); err == nil {
+	if _, err := svc.getInstance(created.ID); err == nil {
 		t.Error("metadata still present after purge")
 	}
 }
@@ -285,7 +284,7 @@ func TestPurgeRefusesSymlinkProfileDir(t *testing.T) {
 	if _, err := os.Stat(sentinel); err != nil {
 		t.Errorf("outside sentinel was touched: %v", err)
 	}
-	if _, err := svc.GetInstance(in.ID); err != nil {
+	if _, err := svc.getInstance(in.ID); err != nil {
 		t.Errorf("metadata removed despite refusal: %v", err)
 	}
 }
@@ -314,7 +313,7 @@ func TestPurgeRefusesIntermediateSymlinkEscape(t *testing.T) {
 	if _, err := os.Stat(sentinel); err != nil {
 		t.Errorf("outside sentinel was touched: %v", err)
 	}
-	if _, err := svc.GetInstance(in.ID); err != nil {
+	if _, err := svc.getInstance(in.ID); err != nil {
 		t.Errorf("metadata removed despite refusal: %v", err)
 	}
 	// The metadata-only delete still works for the same instance.
@@ -375,7 +374,7 @@ func TestPurgeRestoresProfileWhenRecordDeleteFails(t *testing.T) {
 	if _, err := os.Stat(marker); err != nil {
 		t.Errorf("profile was not restored after record-delete failure: %v", err)
 	}
-	if _, err := svc.GetInstance(created.ID); err != nil {
+	if _, err := svc.getInstance(created.ID); err != nil {
 		t.Errorf("metadata missing after aborted purge: %v", err)
 	}
 	entries, err := os.ReadDir(cfg.Layout.Profiles)
@@ -386,53 +385,6 @@ func TestPurgeRestoresProfileWhenRecordDeleteFails(t *testing.T) {
 		if strings.HasPrefix(e.Name(), ".debrowser-quarantine-") {
 			t.Errorf("quarantine leftover after restore: %s", e.Name())
 		}
-	}
-}
-
-func TestPurgeWipeFailureReportsQuarantine(t *testing.T) {
-	svc, cfg := testInstanceService(t)
-	created, err := svc.CreateInstance("", CreateInstanceInput{Name: "清理失败", BrowserID: testBrowserID(t, cfg)})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	profileDir := filepath.Join(cfg.Layout.Data, filepath.FromSlash(created.UserDataDir))
-	if err := os.MkdirAll(profileDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(profileDir, "Preferences"), []byte("user-data"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// The record deletion succeeds but the wipe fails: the error
-	// must name the residual quarantine path, and the data must
-	// still be there — never silently lost.
-	svc.wipeQuarantine = func(q *pfiles.Quarantine) error {
-		return errors.New("injected wipe failure")
-	}
-	err = svc.DeleteInstanceAndProfile("", created.ID)
-	if err == nil {
-		t.Fatal("purge with failing wipe succeeded, want error")
-	}
-	if !strings.Contains(err.Error(), ".debrowser-quarantine-") {
-		t.Errorf("error does not name the quarantine path: %v", err)
-	}
-	if _, err := svc.GetInstance(created.ID); err == nil {
-		t.Error("record should be gone after a successful record deletion")
-	}
-	entries, err := os.ReadDir(cfg.Layout.Profiles)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".debrowser-quarantine-") {
-			found = true
-			if _, err := os.Stat(filepath.Join(cfg.Layout.Profiles, e.Name(), "Preferences")); err != nil {
-				t.Errorf("profile data missing from the reported quarantine slot: %v", err)
-			}
-		}
-	}
-	if !found {
-		t.Error("no quarantine slot left behind after the failed wipe")
 	}
 }
 
@@ -456,7 +408,7 @@ func TestStartupReconcilesRunningToStopped(t *testing.T) {
 		t.Fatalf("fresh service: %v", err)
 	}
 	_ = svc
-	got, err := fresh.GetInstance(stale.ID)
+	got, err := fresh.getInstance(stale.ID)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}

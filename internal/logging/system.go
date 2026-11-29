@@ -1,7 +1,6 @@
 package logging
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,7 +22,7 @@ const (
 	CategoryError     Category = "error"
 )
 
-// Per-category day retention (Stage 5B product specification):
+// Per-category day retention:
 //
 //	run:       30 days
 //	operation: 90 days
@@ -37,7 +36,7 @@ var categoryPolicies = map[Category]Policy{
 	CategoryError:     {RetentionDays: 90},
 }
 
-// System is the Stage 5B logging system: three categorized,
+// System is the logging system: three categorized,
 // independently retained JSON Lines streams under data/logs/ plus
 // the *slog.Logger the application has always used (now writing to
 // the run category through the sanitizing guard handler, with error
@@ -56,8 +55,6 @@ type System struct {
 	capacityLimit int64 // atomic: total capacity in bytes
 	enforceSem    sync.Mutex
 	capMu         sync.Mutex
-	capErr        error
-	capErrN       int
 	lastEnforce   time.Time
 }
 
@@ -106,48 +103,6 @@ func (s *System) Logger() *slog.Logger { return s.logger }
 
 // Dir returns the logs directory (data/logs).
 func (s *System) Dir() string { return s.dir }
-
-// AuditEvent is one operation-audit record. It is a fixed whitelist
-// by construction: callers can only supply these fields, so no
-// business object, credential or free-form user text can reach the
-// operation log through this API.
-type AuditEvent struct {
-	Operation  string        // e.g. "instance.create"
-	TargetType string        // e.g. "instance", "proxy", "settings"
-	TargetID   string        // opaque object ID; "" when not applicable
-	OK         bool          // operation succeeded
-	Duration   time.Duration // wall time of the operation
-	ErrClass   string        // safe error classification on failure; "" on success
-}
-
-// Audit appends one record to the operation log. It never fails the
-// caller: a logging problem must not break the business operation
-// it describes.
-func (s *System) Audit(e AuditEvent) {
-	rec := map[string]any{
-		"timestamp":  time.Now().Format(time.RFC3339Nano),
-		"level":      "INFO",
-		"category":   string(CategoryOperation),
-		"event":      "audit",
-		"operation":  e.Operation,
-		"targetType": e.TargetType,
-		"result":     "failure",
-		"durationMs": e.Duration.Milliseconds(),
-	}
-	if e.TargetID != "" {
-		rec["targetId"] = e.TargetID
-	}
-	if e.OK {
-		rec["result"] = "success"
-	} else if e.ErrClass != "" {
-		rec["error"] = e.ErrClass
-	}
-	line, err := json.Marshal(rec)
-	if err != nil {
-		return
-	}
-	_, _ = s.writers[CategoryOperation].Write(append(line, '\n'))
-}
 
 // CategoryStats is a point-in-time view of one category for the
 // data page and log export.

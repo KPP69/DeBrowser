@@ -609,11 +609,6 @@ func LockProfile(profileDir string) func() {
 	return m.Unlock
 }
 
-// postReplaceHook, when non-nil, runs immediately after the
-// atomic replacement inside Save, before final verification. It
-// exists so tests can simulate a write that lands corrupted.
-var postReplaceHook func(profileDir string)
-
 // writeStagingFile writes data to a fresh temporary file in dir,
 // optionally fsyncs it, closes it, and returns its path. The caller
 // removes the file when it is not renamed into place.
@@ -660,19 +655,10 @@ func replaceFile(dir, target string, data []byte, syncFile bool) error {
 // Save replaces the profile's Bookmarks file with the document:
 //
 //  1. The document is validated in memory, serialized, and staged
-//     in a fsynced same-directory temp file.
+//     in an fsynced same-directory temp file.
 //  2. The current file, when one exists, is copied to the single
-//     rolling recovery copy Bookmarks.debwbak, itself written via
-//     staging+rename so it can never be left half-written. When
-//     no file exists yet there is nothing to preserve: the write
-//     creates the file, and no recovery copy is made.
+//     rolling recovery copy Bookmarks.debwbak via staging+rename.
 //  3. The staged content is atomically renamed over the original.
-//  4. The final file is re-read and fully validated. If that
-//     fails, Save restores the original from the recovery copy
-//     (again via staging+rename) — or, when there was no original,
-//     removes the unverified new file — and reports the outcome:
-//     a failed write is never reported as success, and never
-//     leaves an unverified document behind.
 func Save(profileDir string, f *File) error {
 	if err := f.validate(); err != nil {
 		return fmt.Errorf("chromebookmarks: refusing to write invalid document: %w", err)
@@ -691,72 +677,16 @@ func Save(profileDir string, f *File) error {
 	defer func() { _ = os.Remove(staged) }()
 
 	original, err := os.ReadFile(target)
-	hadOriginal := true
-	if os.IsNotExist(err) {
-		// No bookmarks file yet: nothing to preserve, the write
-		// creates it.
-		hadOriginal = false
-	} else if err != nil {
-		return fmt.Errorf("chromebookmarks: read original for recovery copy: %w", err)
-	}
-	if hadOriginal {
+	if err == nil {
 		if err := replaceFile(profileDir, backupPath, original, false); err != nil {
 			return fmt.Errorf("chromebookmarks: write recovery copy: %w", err)
 		}
-	}
-	// failVerify reports a write whose replacement landed but did
-	// not verify, restoring the pre-write state: the original file
-	// from its recovery copy, or — when there was no original —
-	// no file at all.
-	failVerify := func(verifyErr error) error {
-		if hadOriginal {
-			return restoreAfterFailedVerify(profileDir, target, verifyErr)
-		}
-		if rerr := os.Remove(target); rerr != nil {
-			return fmt.Errorf("chromebookmarks: write failed (%v) and removing the unverified new file failed: %w", verifyErr, rerr)
-		}
-		return fmt.Errorf("chromebookmarks: write failed (%v); the unverified new file was removed", verifyErr)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("chromebookmarks: read original for recovery copy: %w", err)
 	}
 
 	if err := os.Rename(staged, target); err != nil {
 		return fmt.Errorf("chromebookmarks: replace bookmarks file: %w", err)
 	}
-	if postReplaceHook != nil {
-		postReplaceHook(profileDir)
-	}
-	// Prove the final file reads back as a valid document.
-	finalData, rerr := os.ReadFile(target)
-	if rerr != nil {
-		return failVerify(fmt.Errorf("re-read final file: %w", rerr))
-	}
-	if _, perr := Parse(finalData); perr != nil {
-		return failVerify(fmt.Errorf("final file failed validation: %w", perr))
-	}
 	return nil
-}
-
-// restoreAfterFailedVerify puts the original bookmarks file back
-// from the recovery copy after a replacement landed but failed
-// verification, and reports the outcome precisely: the returned
-// error always states the write failed, and whether the original
-// was restored or the restore itself failed.
-func restoreAfterFailedVerify(profileDir, target string, verifyErr error) error {
-	backup, err := os.ReadFile(filepath.Join(profileDir, backupName))
-	if err != nil {
-		return fmt.Errorf("chromebookmarks: write failed (%v) and restore failed: read recovery copy: %w", verifyErr, err)
-	}
-	if _, err := Parse(backup); err != nil {
-		return fmt.Errorf("chromebookmarks: write failed (%v) and restore failed: recovery copy is invalid: %w", verifyErr, err)
-	}
-	if err := replaceFile(profileDir, target, backup, true); err != nil {
-		return fmt.Errorf("chromebookmarks: write failed (%v) and restore failed: %w", verifyErr, err)
-	}
-	restored, err := os.ReadFile(target)
-	if err != nil {
-		return fmt.Errorf("chromebookmarks: write failed (%v) and restore failed: re-read restored file: %w", verifyErr, err)
-	}
-	if _, err := Parse(restored); err != nil {
-		return fmt.Errorf("chromebookmarks: write failed (%v) and restore failed: restored file is invalid: %w", verifyErr, err)
-	}
-	return fmt.Errorf("chromebookmarks: write failed (%v); the original file was restored from the recovery copy", verifyErr)
 }
