@@ -8,7 +8,7 @@
  * are confined to the portable layout, and no method ever touches a
  * path outside it.
  * 
- * Status semantics (Stage 9B): model.Instance.Status is the
+ * Status semantics: model.Instance.Status is the
  * PERSISTED lifecycle record, owned by the runtime manager in
  * instance_runtime.go. It is written from verified process facts —
  * a successful launch, an observed exit, a startup reconciliation
