@@ -10,7 +10,7 @@
  * auto-discovery of any kind. A browser becomes available only
  * when the user explicitly adds it by picking a program
  * executable in the file picker; DeBrowser registers ONLY its
- * path (migration 0011, reshaped by 0012). There is NO identity,
+ * path. There is NO identity,
  * version, signature or publisher check on the chosen file — the
  * user chose it, and judging or launching it is not DeBrowser's
  * business. DeBrowser never copies, modifies, uninstalls or
@@ -19,10 +19,8 @@
  * 
  * The former DeBrowser-managed downloadable Chromium kernel
  * feature was removed by product decision (2026-11-15): the
- * download/install/verify code is gone. The kernels table and
- * migration 0010 remain untouched as historical data structure
- * so existing databases keep upgrading compatibly; no interface
- * exposes them any more.
+ * download/install/verify code is gone, and the baseline schema
+ * contains no kernels table. No interface exposes it any more.
  * 
  * This service never launches a browser process.
  * @module
