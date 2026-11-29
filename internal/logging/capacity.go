@@ -164,9 +164,13 @@ func (s *System) EnforceCapacity() error {
 		}
 	}
 
-	// Phase 2: trim the oldest current files line-wise.
+	// Phase 2: trim the oldest current files line-wise. A stream
+	// whose current file can no longer be trimmed (e.g. only its
+	// newest single line remains) is marked exhausted so trimming
+	// continues on the remaining streams.
+	exhausted := make(map[Category]bool, 3)
 	for total > limit {
-		cat, ok := s.oldestCurrentStream()
+		cat, ok := s.oldestCurrentStream(exhausted)
 		if !ok {
 			break
 		}
@@ -176,7 +180,8 @@ func (s *System) EnforceCapacity() error {
 			return fmt.Errorf("清理最旧日志文件失败：%w", err)
 		}
 		if removed <= 0 {
-			break // nothing more can be removed from any current file
+			exhausted[cat] = true
+			continue
 		}
 		total -= removed
 	}
@@ -190,14 +195,17 @@ func (s *System) EnforceCapacity() error {
 	return nil
 }
 
-// oldestCurrentStream picks the category whose current file holds
-// the oldest first record, so trimming removes the oldest records
-// in the whole store first.
-func (s *System) oldestCurrentStream() (Category, bool) {
+// oldestCurrentStream picks the non-skipped category whose current
+// file holds the oldest first record, so trimming removes the
+// oldest records in the whole store first.
+func (s *System) oldestCurrentStream(skip map[Category]bool) (Category, bool) {
 	var best Category
 	var bestTime time.Time
 	found := false
 	for _, cat := range []Category{CategoryRun, CategoryOperation, CategoryError} {
+		if skip[cat] {
+			continue
+		}
 		w := s.writers[cat]
 		ts, ok := w.firstRecordTime()
 		if !ok {

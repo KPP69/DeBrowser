@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,8 +38,10 @@ const backupName = "Bookmarks.debwbak"
 
 // File is one parsed bookmarks document.
 type File struct {
-	doc   map[string]any
-	roots map[string]any
+	doc    map[string]any
+	roots  map[string]any
+	maxID  int
+	idInit bool
 }
 
 // Parse decodes and fully validates a bookmarks document: the
@@ -76,25 +79,50 @@ func Parse(data []byte) (*File, error) {
 	if !ok {
 		return nil, fmt.Errorf("chromebookmarks: roots is not an object")
 	}
+	maxID, err := validateRoots(roots)
+	if err != nil {
+		return nil, err
+	}
+	return &File{doc: doc, roots: roots, maxID: maxID, idInit: true}, nil
+}
+
+func (f *File) validate() error {
+	if f == nil || f.doc == nil || f.roots == nil {
+		return fmt.Errorf("chromebookmarks: document has no roots")
+	}
+	_, err := validateRoots(f.roots)
+	return err
+}
+
+func validateRoots(roots map[string]any) (int, error) {
+	maxID := 0
 	for key, raw := range roots {
 		node, ok := raw.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("chromebookmarks: root %q is not an object", key)
+			return 0, fmt.Errorf("chromebookmarks: root %q is not an object", key)
 		}
-		if err := validateNode(node); err != nil {
-			return nil, fmt.Errorf("chromebookmarks: root %q: %w", key, err)
+		if err := validateNode(node, &maxID); err != nil {
+			return 0, fmt.Errorf("chromebookmarks: root %q: %w", key, err)
 		}
 		if nodeType(node) != "folder" {
-			return nil, fmt.Errorf("chromebookmarks: root %q is not a folder", key)
+			return 0, fmt.Errorf("chromebookmarks: root %q is not a folder", key)
 		}
 	}
-	return &File{doc: doc, roots: roots}, nil
+	return maxID, nil
 }
 
-// validateNode recursively checks one bookmark node's structure.
+// validateNode recursively checks one bookmark node's structure
+// and updates maxID with the highest numeric node id seen.
 // It never modifies the node; unknown fields are ignored here and
 // preserved by the document model.
-func validateNode(n map[string]any) error {
+func validateNode(n map[string]any, maxID *int) error {
+	if maxID != nil {
+		if id := nodeID(n); id != "" {
+			if v, err := strconv.Atoi(id); err == nil && v > *maxID {
+				*maxID = v
+			}
+		}
+	}
 	switch nodeType(n) {
 	case "folder":
 		raw, ok := n["children"]
@@ -110,7 +138,7 @@ func validateNode(n map[string]any) error {
 			if !ok {
 				return fmt.Errorf("child %d is not an object", i)
 			}
-			if err := validateNode(child); err != nil {
+			if err := validateNode(child, maxID); err != nil {
 				return err
 			}
 		}
@@ -268,14 +296,12 @@ func newURLNode(name, url, id string) map[string]any {
 	}
 }
 
-// nextID returns the next free numeric node id in the document.
-func (f *File) nextID() string {
+func (f *File) scanMaxID() int {
 	max := 0
 	var walk func(n map[string]any)
 	walk = func(n map[string]any) {
 		if id := nodeID(n); id != "" {
-			var v int
-			if _, err := fmt.Sscanf(id, "%d", &v); err == nil && v > max {
+			if v, err := strconv.Atoi(id); err == nil && v > max {
 				max = v
 			}
 		}
@@ -288,7 +314,17 @@ func (f *File) nextID() string {
 			walk(node)
 		}
 	}
-	return fmt.Sprintf("%d", max+1)
+	return max
+}
+
+// nextID returns the next free numeric node id in the document.
+func (f *File) nextID() string {
+	if !f.idInit {
+		f.maxID = f.scanMaxID()
+		f.idInit = true
+	}
+	f.maxID++
+	return strconv.Itoa(f.maxID)
 }
 
 // NewFolder builds a fresh folder node with a document-unique id.
@@ -536,7 +572,7 @@ func EmptyFile() *File {
 		"roots":   roots,
 		"version": 1,
 	}
-	return &File{doc: doc, roots: roots}
+	return &File{doc: doc, roots: roots, maxID: 3, idInit: true}
 }
 
 // LoadOrEmpty loads the profile's Bookmarks file for a profile
@@ -579,9 +615,9 @@ func LockProfile(profileDir string) func() {
 var postReplaceHook func(profileDir string)
 
 // writeStagingFile writes data to a fresh temporary file in dir,
-// fsyncs and closes it, and returns its path. The caller removes
-// the file when it is not renamed into place.
-func writeStagingFile(dir, pattern string, data []byte) (string, error) {
+// optionally fsyncs it, closes it, and returns its path. The caller
+// removes the file when it is not renamed into place.
+func writeStagingFile(dir, pattern string, data []byte, syncFile bool) (string, error) {
 	tmp, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return "", fmt.Errorf("chromebookmarks: create temp file: %w", err)
@@ -592,10 +628,12 @@ func writeStagingFile(dir, pattern string, data []byte) (string, error) {
 		_ = os.Remove(tmpName)
 		return "", fmt.Errorf("chromebookmarks: write temp file: %w", err)
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return "", fmt.Errorf("chromebookmarks: sync temp file: %w", err)
+	if syncFile {
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			return "", fmt.Errorf("chromebookmarks: sync temp file: %w", err)
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
@@ -607,8 +645,8 @@ func writeStagingFile(dir, pattern string, data []byte) (string, error) {
 // replaceFile atomically replaces target with data via a staging
 // file in the same directory, so a failure never leaves a partial
 // file behind at target.
-func replaceFile(dir, target string, data []byte) error {
-	staged, err := writeStagingFile(dir, "Bookmarks.stage-*", data)
+func replaceFile(dir, target string, data []byte, syncFile bool) error {
+	staged, err := writeStagingFile(dir, "Bookmarks.stage-*", data, syncFile)
 	if err != nil {
 		return err
 	}
@@ -621,8 +659,8 @@ func replaceFile(dir, target string, data []byte) error {
 
 // Save replaces the profile's Bookmarks file with the document:
 //
-//  1. The new content is staged in a same-directory temp file and
-//     its exact bytes are validated.
+//  1. The document is validated in memory, serialized, and staged
+//     in a fsynced same-directory temp file.
 //  2. The current file, when one exists, is copied to the single
 //     rolling recovery copy Bookmarks.debwbak, itself written via
 //     staging+rename so it can never be left half-written. When
@@ -636,28 +674,21 @@ func replaceFile(dir, target string, data []byte) error {
 //     a failed write is never reported as success, and never
 //     leaves an unverified document behind.
 func Save(profileDir string, f *File) error {
+	if err := f.validate(); err != nil {
+		return fmt.Errorf("chromebookmarks: refusing to write invalid document: %w", err)
+	}
 	data, err := f.Serialize()
 	if err != nil {
 		return err
 	}
-	if _, err := Parse(data); err != nil {
-		return fmt.Errorf("chromebookmarks: refusing to write invalid document: %w", err)
-	}
 	target := filepath.Join(profileDir, FileName)
 	backupPath := filepath.Join(profileDir, backupName)
 
-	staged, err := writeStagingFile(profileDir, "Bookmarks.tmp-*", data)
+	staged, err := writeStagingFile(profileDir, "Bookmarks.tmp-*", data, true)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(staged) }()
-	onDisk, err := os.ReadFile(staged)
-	if err != nil {
-		return fmt.Errorf("chromebookmarks: re-read temp file: %w", err)
-	}
-	if _, err := Parse(onDisk); err != nil {
-		return fmt.Errorf("chromebookmarks: temp file failed validation: %w", err)
-	}
 
 	original, err := os.ReadFile(target)
 	hadOriginal := true
@@ -669,7 +700,7 @@ func Save(profileDir string, f *File) error {
 		return fmt.Errorf("chromebookmarks: read original for recovery copy: %w", err)
 	}
 	if hadOriginal {
-		if err := replaceFile(profileDir, backupPath, original); err != nil {
+		if err := replaceFile(profileDir, backupPath, original, false); err != nil {
 			return fmt.Errorf("chromebookmarks: write recovery copy: %w", err)
 		}
 	}
@@ -717,7 +748,7 @@ func restoreAfterFailedVerify(profileDir, target string, verifyErr error) error 
 	if _, err := Parse(backup); err != nil {
 		return fmt.Errorf("chromebookmarks: write failed (%v) and restore failed: recovery copy is invalid: %w", verifyErr, err)
 	}
-	if err := replaceFile(profileDir, target, backup); err != nil {
+	if err := replaceFile(profileDir, target, backup, true); err != nil {
 		return fmt.Errorf("chromebookmarks: write failed (%v) and restore failed: %w", verifyErr, err)
 	}
 	restored, err := os.ReadFile(target)

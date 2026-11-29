@@ -33,6 +33,7 @@ export default function SyncPage() {
   // 防止连续点击造成重复请求；请求结束（成功或失败）后恢复。
   const [busy, setBusy] = useState(false);
   const refreshFailedRef = useRef(false);
+  const refreshSeqRef = useRef(0);
   const [statusError, setStatusError] = useState<string | null>(null);
   const hasStateRef = useRef(false);
   const [monitorsError, setMonitorsError] = useState<string | null>(null);
@@ -47,11 +48,13 @@ export default function SyncPage() {
   const controls = phaseControls(state?.phase ?? "已停止");
 
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     try {
       const [cands, st] = await Promise.all([
         SyncService.GetSyncCandidates(newOperationId()),
         SyncService.GetSyncState(newOperationId()),
       ]);
+      if (seq !== refreshSeqRef.current) return;
       const list = cands ?? [];
       setCandidates(list);
       setState(st);
@@ -67,6 +70,7 @@ export default function SyncPage() {
         ),
       );
     } catch (err) {
+      if (seq !== refreshSeqRef.current) return;
       // 状态读取失败时保留上次已知状态；只在首次失败时提示
       // 一次，避免轮询期间反复弹出相同错误。从未成功读取
       // 时保留失败原因，页面显示读取失败而非伪造的停止状态。
@@ -104,9 +108,8 @@ export default function SyncPage() {
   }, []);
 
   useEffect(() => {
-    void refresh();
     loadMonitors();
-  }, [refresh, loadMonitors]);
+  }, [loadMonitors]);
 
   // 显示器列表只在挂载时读过一次：切回本页时重新枚举一次，
   // 以便接上/拔掉显示器后列表及时更新（首次挂载由上方

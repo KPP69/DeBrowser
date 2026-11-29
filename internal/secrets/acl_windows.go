@@ -4,6 +4,7 @@ package secrets
 
 import (
 	"fmt"
+	"path/filepath"
 	"syscall"
 	"unsafe"
 )
@@ -43,6 +44,7 @@ var (
 	procGetAce                       = advapi32.NewProc("GetAce")
 	procGetCurrentProcess            = kernel32ForSecrets.NewProc("GetCurrentProcess")
 	procCloseHandleSecrets           = kernel32ForSecrets.NewProc("CloseHandle")
+	procGetVolumeInformationW        = kernel32ForSecrets.NewProc("GetVolumeInformationW")
 )
 
 const (
@@ -59,7 +61,48 @@ const (
 	seDaclProtected      = 0x1000 // SE_DACL_PROTECTED
 	accessAllowedAceType = 0      // ACCESS_ALLOWED_ACE_TYPE
 	fileAllAccess        = 0x001F01FF
+
+	errorInvalidFunction = 1          // ERROR_INVALID_FUNCTION
+	errorNotSupported    = 50         // ERROR_NOT_SUPPORTED
+	filePersistentACLs   = 0x00000008 // FILE_PERSISTENT_ACLS
 )
+
+// isUnsupportedACLError reports whether a Win32 error code from
+// SetNamedSecurityInfoW / GetNamedSecurityInfoW indicates that the
+// underlying filesystem (e.g. FAT32 or exFAT on a portable USB drive)
+// does not support NTFS ACLs.
+func isUnsupportedACLError(rc uintptr) bool {
+	return rc == errorInvalidFunction || rc == errorNotSupported
+}
+
+// volumeSupportsPersistentACLs queries GetVolumeInformationW for the
+// volume containing path and reports whether FILE_PERSISTENT_ACLS is
+// supported. On any query failure it returns true (fail closed).
+func volumeSupportsPersistentACLs(path string) bool {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return true
+	}
+	vol := filepath.VolumeName(abs)
+	if vol == "" {
+		return true
+	}
+	rootW, err := syscall.UTF16PtrFromString(vol + `\`)
+	if err != nil {
+		return true
+	}
+	var flags uint32
+	r, _, _ := procGetVolumeInformationW.Call(
+		uintptr(unsafe.Pointer(rootW)),
+		0, 0, 0, 0,
+		uintptr(unsafe.Pointer(&flags)),
+		0, 0,
+	)
+	if r == 0 {
+		return true
+	}
+	return flags&filePersistentACLs != 0
+}
 
 // currentUserSID returns the current process token's user SID in
 // string form (for example "S-1-5-21-...-1001").
@@ -149,6 +192,9 @@ func RestrictFile(path string) error {
 		uintptr(daclSecurityInfo|protectedDaclInfo),
 		0, 0, dacl, 0)
 	if rc != 0 {
+		if isUnsupportedACLError(rc) {
+			return nil
+		}
 		return fmt.Errorf("secrets: SetNamedSecurityInfoW failed with code %d", rc)
 	}
 	return nil
@@ -190,9 +236,16 @@ func VerifyFileRestrictions(path string) error {
 		uintptr(daclSecurityInfo), 0, 0, 0, 0,
 		uintptr(unsafe.Pointer(&sd)))
 	if rc != 0 {
+		if isUnsupportedACLError(rc) {
+			return nil
+		}
 		return fmt.Errorf("secrets: GetNamedSecurityInfoW failed with code %d", rc)
 	}
 	defer procLocalFreeSecrets.Call(sd)
+
+	if !volumeSupportsPersistentACLs(path) {
+		return nil
+	}
 
 	// SECURITY_DESCRIPTOR_CONTROL is a WORD; the revision is a DWORD.
 	var control uint16

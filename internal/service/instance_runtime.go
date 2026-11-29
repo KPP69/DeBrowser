@@ -159,21 +159,6 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		return fail(fmt.Errorf("实例文件正被浏览器占用（可能是浏览器自行重启），请先关闭该浏览器"))
 	}
 
-	// No other tracked instance may be using this folder (the
-	// unique binding already guarantees this; this is the live
-	// double-check).
-	s.rtMu.Lock()
-	for otherID := range s.procs {
-		if otherID == id {
-			continue
-		}
-		if other, oerr := s.store.GetInstance(c, otherID); oerr == nil && other.UserDataDir == inst.UserDataDir {
-			s.rtMu.Unlock()
-			return fail(fmt.Errorf("实例文件正被其他实例使用，无法启动"))
-		}
-	}
-	s.rtMu.Unlock()
-
 	args := []string{"--user-data-dir=" + launchDir}
 	// Proxy module: an instance bound to a proxy node launches
 	// with the core listener dedicated to it. The hook refuses

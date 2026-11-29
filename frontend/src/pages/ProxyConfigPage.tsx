@@ -19,7 +19,8 @@ import SourceCard from "../components/proxy/SourceCard";
 import BindingCard from "../components/proxy/BindingCard";
 import DeleteSourceDialog from "../components/proxy/DeleteSourceDialog";
 import { btnPrimary, btnSecondary } from "../components/proxy/proxyStyles";
-import { errText, PICKER_CANCELLED } from "../components/proxy/proxyUtils";
+import { PICKER_CANCELLED } from "../components/proxy/proxyUtils";
+import { errText } from "../lib/errors";
 
 // 代理配置页面：顶部操作区、代理源卡片、下方绑定区（代理
 // 节点卡片与实例列表卡片，窗口较窄时上下排列）；三个列表
@@ -146,8 +147,8 @@ export default function ProxyConfigPage() {
           recordOperationFeedback(opId, false, `更新本地配置失败：${message}`, "代理", "proxy.source_reimport");
         }
       } finally {
-        setBusy(null);
         await reload();
+        setBusy(null);
       }
     })();
   };
@@ -165,8 +166,8 @@ export default function ProxyConfigPage() {
       notifyError(`${label}失败：${message}`, { operationId: opId, important: true });
       recordOperationFeedback(opId, false, `${label}失败：${message}`, "代理", action);
     } finally {
-      setBusy(null);
       await reload();
+      setBusy(null);
     }
   };
 
@@ -202,8 +203,8 @@ export default function ProxyConfigPage() {
         throw new Error(message);
       }
     } finally {
-      setBusy(null);
       await reload();
+      setBusy(null);
     }
   };
 
@@ -240,7 +241,17 @@ export default function ProxyConfigPage() {
       ) : loadError ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
           <p className="text-sm text-(--danger)">加载代理配置失败：{loadError}</p>
-          <button type="button" className={btnSecondary} onClick={() => void reload()}>重试</button>
+          <button
+            type="button"
+            className={btnSecondary}
+            onClick={() =>
+              void reload().then((message) => {
+                if (message) notifyError(`加载代理配置失败：${message}`);
+              })
+            }
+          >
+            重试
+          </button>
         </div>
       ) : (
         <>

@@ -11,7 +11,7 @@ import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { DialogLayer } from "../Modal";
 import { btnPrimary, btnSecondary, inputCls, labelCls } from "./proxyStyles";
-import { errText } from "./proxyUtils";
+import { errText } from "../../lib/errors";
 
 export type AddSourceTab = "subscription" | "file";
 

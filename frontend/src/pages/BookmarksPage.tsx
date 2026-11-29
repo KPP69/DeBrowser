@@ -7,9 +7,11 @@ import {
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { BookmarkNode } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import { newOperationId, recordOperationFeedback } from "../lib/operations";
+import { errText } from "../lib/errors";
 import { notifyError, notifySuccess, notifyWarning } from "../stores/useNotificationStore";
 import {
   buildTree,
+  descendantIds,
   folderOptions,
   searchVisibleIds,
   notStoppedCount,
@@ -25,10 +27,6 @@ import BookmarksToolbar from "../components/bookmarks/BookmarksToolbar";
 import BookmarkInstanceList from "../components/bookmarks/BookmarkInstanceList";
 import SyncGateDialog from "../components/bookmarks/SyncGateDialog";
 import { usePageRefresh } from "../hooks/usePageRefresh";
-
-function errText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 // 书签管理：左侧是 DeBrowser 自己的书签资源库（数据库），右侧是
 // 实例列表（仅名称、书签数量与选择框）。资源库与各实例 Profile
@@ -153,8 +151,34 @@ export default function BookmarksPage() {
         BookmarkService.ListLibrary(),
         BookmarkService.ListBookmarkInstances(),
       ]);
-      setNodes(lib ?? []);
-      setInstances(inst ?? []);
+      const nextLib = lib ?? [];
+      const nextInst = inst ?? [];
+      setNodes(nextLib);
+      setInstances(nextInst);
+      const validNodeIds = new Set(nextLib.map((n) => n.id));
+      setSelected((prev) => {
+        let changed = false;
+        for (const id of prev) {
+          if (!validNodeIds.has(id)) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return prev;
+        return new Set([...prev].filter((id) => validNodeIds.has(id)));
+      });
+      const validInstIds = new Set(nextInst.map((i) => i.id));
+      setInstSelected((prev) => {
+        let changed = false;
+        for (const id of prev) {
+          if (!validInstIds.has(id)) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return prev;
+        return new Set([...prev].filter((id) => validInstIds.has(id)));
+      });
       loadedRef.current = true;
       setLoadError(null);
       return true;
@@ -162,7 +186,7 @@ export default function BookmarksPage() {
       const message = errText(e);
       if (!loadedRef.current) setLoadError(message);
       if (onFail) onFail(message);
-      else notifyWarning("列表刷新失败，请重新搜索。");
+      else notifyWarning("列表刷新失败，请重新加载。");
       return false;
     } finally {
       setLoading(false);
@@ -173,6 +197,10 @@ export default function BookmarksPage() {
   // 每次回到本页时静默重载一次（首次挂载由原有加载逻辑负责）。
   usePageRefresh("bookmarks", reload);
 
+
+  useEffect(() => {
+    setDeleteArmed(false);
+  }, [selected]);
 
   useEffect(() => {
     void reload((message) => notifyError("加载书签失败：" + message));
@@ -208,6 +236,10 @@ export default function BookmarksPage() {
   }, [tree, collapsed, searchSet]);
   const scope = useMemo(() => selectionScope(nodes, selected), [nodes, selected]);
   const folders = useMemo(() => folderOptions(nodes), [nodes]);
+  const editExcludedFolderIds = useMemo(
+    () => (editNode ? descendantIds(nodes, editNode.id) : null),
+    [nodes, editNode],
+  );
 
   const filteredInstances = useMemo(() => {
     const q = instQuery.trim().toLowerCase();
@@ -277,6 +309,7 @@ export default function BookmarksPage() {
       const parentId = target.parentId ?? null;
       const ids = siblingIds(nodes, parentId).filter((id) => id !== dragged.id);
       const at = ids.indexOf(target.id);
+      if (at === -1) return;
       ids.splice(position === "after" ? at + 1 : at, 0, dragged.id);
       if ((dragged.parentId ?? null) !== parentId) {
         await BookmarkService.UpdateLibraryNode(opId, {
@@ -300,7 +333,7 @@ export default function BookmarksPage() {
       // （仅通知台），不影响删除成功的通知与日志记录。
       setSelected(new Set());
       setDeleteArmed(false);
-      await reload(() => notifyWarning("删除已完成，但列表刷新失败，请重新搜索。"));
+      await reload(() => notifyWarning("删除已完成，但列表刷新失败，请重新加载。"));
       return "已删除 " + count + " 项";
     });
   };
@@ -381,7 +414,6 @@ export default function BookmarksPage() {
           filteredInstances={filteredInstances}
           instSelected={instSelected}
           instQuery={instQuery}
-          busy={busy !== null}
           onInstQueryChange={setInstQuery}
           onToggleInstSelect={toggleInstSelect}
           onToggleInstSelectAll={toggleInstSelectAll}
@@ -407,7 +439,7 @@ export default function BookmarksPage() {
       {editNode && (
         <EditBookmarkDialog
           node={editNode}
-          folders={folders.filter((f) => f.id !== editNode.id)}
+          folders={editExcludedFolderIds ? folders.filter((f) => !editExcludedFolderIds.has(f.id)) : folders}
           busy={busy !== null}
           onClose={() => setEditNode(null)}
           onSubmit={async (input) => {
@@ -437,6 +469,7 @@ export default function BookmarksPage() {
         <SyncDialog
           nodes={nodes}
           instances={instances}
+          initialInstSelected={instSelected}
           onClose={() => {
             setSyncOpen(false);
             void reload();

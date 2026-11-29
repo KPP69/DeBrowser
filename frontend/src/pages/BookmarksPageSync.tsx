@@ -8,15 +8,12 @@ import {
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { BookmarkNode } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import { newOperationId, recordOperationFeedback } from "../lib/operations";
+import { errText } from "../lib/errors";
 import { DialogLayer } from "../components/Modal";
 import { notify, notifyError, notifyWarning } from "../stores/useNotificationStore";
 import { classifyApplyResult, classifySyncResult } from "../lib/operationResult";
 import type { NotificationItem } from "../lib/notifications";
 import { buildTree, visibleRows } from "./bookmarksLogic";
-
-function errText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 type SyncTab = "bookmarks" | "edit" | "delete";
 
@@ -28,6 +25,7 @@ type SyncTab = "bookmarks" | "edit" | "delete";
 export default function SyncDialog(props: {
   nodes: BookmarkNode[];
   instances: BookmarkInstanceInfo[];
+  initialInstSelected?: ReadonlySet<string>;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<SyncTab>("bookmarks");
@@ -86,7 +84,13 @@ export default function SyncDialog(props: {
         </div>
         <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
           {tab === "bookmarks" && (
-            <SyncBookmarksTab nodes={props.nodes} instances={props.instances} busy={busy} run={run} />
+            <SyncBookmarksTab
+              nodes={props.nodes}
+              instances={props.instances}
+              initialInstSelected={props.initialInstSelected}
+              busy={busy}
+              run={run}
+            />
           )}
           {tab === "edit" && <SearchTab mode="edit" busy={busy} run={run} />}
           {tab === "delete" && <SearchTab mode="delete" busy={busy} run={run} />}
@@ -99,6 +103,7 @@ export default function SyncDialog(props: {
 function SyncBookmarksTab(props: {
   nodes: BookmarkNode[];
   instances: BookmarkInstanceInfo[];
+  initialInstSelected?: ReadonlySet<string>;
   busy: boolean;
   run: (
     action: string,
@@ -107,7 +112,11 @@ function SyncBookmarksTab(props: {
 }) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const [instSelected, setInstSelected] = useState<ReadonlySet<string>>(new Set());
+  const [instSelected, setInstSelected] = useState<ReadonlySet<string>>(() => {
+    if (!props.initialInstSelected || props.initialInstSelected.size === 0) return new Set();
+    const validIds = new Set(props.instances.map((i) => i.id));
+    return new Set([...props.initialInstSelected].filter((id) => validIds.has(id)));
+  });
   const [instQuery, setInstQuery] = useState("");
 
   const tree = useMemo(() => buildTree(props.nodes), [props.nodes]);

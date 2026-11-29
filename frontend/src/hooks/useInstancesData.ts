@@ -113,7 +113,9 @@ export function useInstancesData(): InstancesData {
     try {
       const list = await InstanceService.ListInstances();
       if (seq !== listSeq.current) return;
-      setInstances(list ?? []);
+      const nextList = list ?? [];
+      lastListJSON.current = JSON.stringify(nextList);
+      setInstances(nextList);
       setInstancesError(null);
     } catch (err) {
       // 读取失败与真实空列表严格区分：保留失败原因供页面
@@ -142,7 +144,9 @@ export function useInstancesData(): InstancesData {
     try {
       const [nds, bds] = await Promise.all([ProxyService.ListNodes(), ProxyService.ListBindings()]);
       setProxyNodes(nds ?? []);
-      setProxyBindings(bds ?? []);
+      const nextBindings = bds ?? [];
+      lastBindingsJSON.current = JSON.stringify(nextBindings);
+      setProxyBindings(nextBindings);
     } catch {
       // Keep the last known proxy data.
     }

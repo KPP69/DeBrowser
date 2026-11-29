@@ -6,11 +6,8 @@ import {
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { notifyError, notifySuccess, notifyWarning } from "../stores/useNotificationStore";
 import { newOperationId, recordOperationFeedback } from "../lib/operations";
+import { errText } from "../lib/errors";
 import { usePageRefresh } from "../hooks/usePageRefresh";
-
-function errText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 // 用户在系统文件选择器中取消选择时，后端以「未选择文件」
 // 返回。这不是错误：静默结束，不显示任何提示。

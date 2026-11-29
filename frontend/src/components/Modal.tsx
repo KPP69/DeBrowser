@@ -78,6 +78,7 @@ export function useDialogBehavior(
         return;
       }
       if (e.key === "Enter" && submitRef.current) {
+        if (!isTopLayer()) return;
         const target = e.target as HTMLElement | null;
         const tag = target?.tagName;
         // 下拉框的 Enter 用于打开选项，不应提交；带
@@ -100,6 +101,7 @@ export function useDialogBehavior(
         return;
       }
       if (e.key !== "Tab") return;
+      if (!isTopLayer()) return;
       const list = focusables();
       if (list.length === 0) return;
       const firstEl = list[0];

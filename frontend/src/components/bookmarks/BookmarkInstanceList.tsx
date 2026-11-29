@@ -8,9 +8,6 @@ export interface BookmarkInstanceListProps {
   filteredInstances: BookmarkInstanceInfo[];
   instSelected: ReadonlySet<string>;
   instQuery: string;
-  // 由页面传入（与其它书签组件保持一致的 props 形状）；本面板的
-  // 选择在忙碌时仍可用，与原页面行为一致，故此处不用于禁用。
-  busy: boolean;
   onInstQueryChange: (value: string) => void;
   onToggleInstSelect: (id: string) => void;
   onToggleInstSelectAll: (checked: boolean) => void;

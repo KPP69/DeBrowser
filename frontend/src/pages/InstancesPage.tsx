@@ -458,8 +458,10 @@ export default function InstancesPage() {
             }
           }}
           onCancel={() => {
-            setFormOpen(false);
-            setEditing(null);
+            if (!busy) {
+              setFormOpen(false);
+              setEditing(null);
+            }
           }}
           onSubmit={handleFormSubmit}
         />
@@ -502,7 +504,9 @@ export default function InstancesPage() {
         onClose={() => {
           if (!batchCreateBusy) setBatchCreate(null);
         }}
-        onCancel={() => setBatchCreate(null)}
+        onCancel={() => {
+          if (!batchCreateBusy) setBatchCreate(null);
+        }}
         onSubmit={() => {
           if (!batchCreateBusy) void submitBatchCreate();
         }}

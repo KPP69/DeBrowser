@@ -151,3 +151,34 @@ test("after a successful edit, the refresh search re-uses the original kind", as
     cleanup(root, container);
   }
 });
+
+test("initialInstSelected pre-selects valid instances in the sync dialog", () => {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(
+      <SyncDialog
+        nodes={[]}
+        instances={[
+          { id: "i1", name: "实例一", bookmarkCount: 2 },
+          { id: "i2", name: "实例二", bookmarkCount: 0 },
+        ]}
+        initialInstSelected={new Set(["i1", "stale-id"])}
+        onClose={() => {}}
+      />,
+    );
+  });
+  try {
+    const checkboxes = Array.from(
+      container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+    );
+    // checkboxes[0] is 全选, checkboxes[1] is 实例一, checkboxes[2] is 实例二
+    assert.equal(checkboxes.length, 3);
+    assert.equal(checkboxes[0].checked, false);
+    assert.equal(checkboxes[1].checked, true);
+    assert.equal(checkboxes[2].checked, false);
+  } finally {
+    cleanup(root, container);
+  }
+});

@@ -139,6 +139,7 @@ type Client struct {
 	events   chan Event
 	done     chan struct{}
 	doneOnce sync.Once
+	readDone chan struct{}
 	drained  chan struct{}
 }
 
@@ -166,6 +167,7 @@ func Dial(ctx context.Context, wsURL string) (*Client, error) {
 		handlers: map[string][]EventHandler{},
 		events:   make(chan Event, eventQueueSize),
 		done:     make(chan struct{}),
+		readDone: make(chan struct{}),
 		drained:  make(chan struct{}),
 	}
 	go c.readLoop()
@@ -196,13 +198,14 @@ func (c *Client) On(method string, h EventHandler) {
 }
 
 func (c *Client) readLoop() {
-	defer c.shutdown()
 	// A malformed frame or handler bug must close this connection,
-	// not crash the application.
+	// not crash the application. Close readDone before shutdown so
+	// dispatchLoop knows no further events can be queued once done
+	// is observed.
 	defer func() {
-		if r := recover(); r != nil {
-			c.shutdown()
-		}
+		_ = recover()
+		close(c.readDone)
+		c.shutdown()
 	}()
 	for {
 		var msg wireMessage
@@ -246,6 +249,7 @@ func (c *Client) dispatchLoop() {
 	defer func() {
 		if r := recover(); r != nil {
 			c.shutdown()
+			<-c.readDone
 		}
 	}()
 	for {
@@ -256,9 +260,11 @@ func (c *Client) dispatchLoop() {
 			// a Target.targetDestroyed delivered just
 			// before the browser exited is exactly the
 			// event the owner needs to mirror the final
-			// tab closure. No new events can arrive once
-			// done is closed by the read loop's shutdown,
-			// so drain what is queued, in order, then exit.
+			// tab closure. Wait for readLoop to exit (its
+			// conn is already closed by shutdown and its
+			// event send is non-blocking) so no new events
+			// can arrive after we drain, then exit.
+			<-c.readDone
 			c.drainEvents()
 			return
 		case ev := <-c.events:
@@ -292,7 +298,6 @@ func (c *Client) deliver(ev Event) {
 
 func (c *Client) shutdown() {
 	c.doneOnce.Do(func() {
-		close(c.done)
 		c.mu.Lock()
 		c.closed = true
 		pending := c.pending
@@ -305,6 +310,7 @@ func (c *Client) shutdown() {
 			}{Code: -1, Message: "连接已关闭"}}
 		}
 		_ = c.conn.Close(websocket.StatusNormalClosure, "")
+		close(c.done)
 	})
 }
 

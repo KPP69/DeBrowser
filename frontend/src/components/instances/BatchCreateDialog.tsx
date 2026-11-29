@@ -70,7 +70,8 @@ export default function BatchCreateDialog({
             Number(batchCreate.count) >= 1 &&
             Number(batchCreate.count) <= maxCount && (
               <p className="mt-1 text-xs text-(--text-faint)">
-                将创建：{batchCreate.prefix.trim()}1、{batchCreate.prefix.trim()}2
+                将创建：{batchCreate.prefix.trim()}1
+                {Number(batchCreate.count) >= 2 && `、${batchCreate.prefix.trim()}2`}
                 {Number(batchCreate.count) > 2 && ` …… ${batchCreate.prefix.trim()}${Number(batchCreate.count)}`}
                 （共 {Number(batchCreate.count)} 个），每个实例自动分配独立的实例文件。
               </p>
@@ -101,8 +102,9 @@ export default function BatchCreateDialog({
       <div className="mt-5 flex justify-end gap-2">
         <button
           type="button"
+          disabled={busy}
           onClick={onCancel}
-          className="rounded-md border border-(--border) px-3 py-1.5 text-sm text-(--text-dim) hover:bg-(--hover-bg)"
+          className="rounded-md border border-(--border) px-3 py-1.5 text-sm text-(--text-dim) hover:bg-(--hover-bg) disabled:opacity-50"
         >
           取消
         </button>

@@ -34,7 +34,11 @@ const (
 	errFileExists           = 80
 )
 
-var procSetFileInfoByHandle = syscall.NewLazyDLL("kernel32.dll").NewProc("SetFileInformationByHandle")
+var (
+	kernel32DLL              = syscall.NewLazyDLL("kernel32.dll")
+	procSetFileInfoByHandle  = kernel32DLL.NewProc("SetFileInformationByHandle")
+	procGetFinalPathByHandle = kernel32DLL.NewProc("GetFinalPathNameByHandleW")
+)
 
 // MoveToQuarantine moves the directory at target into
 // profilesDir/quarantineName by renaming the VERIFIED HANDLE:
@@ -295,10 +299,9 @@ func finalPathOfPath(p string) (string, error) {
 }
 
 func finalPathOf(h syscall.Handle) (string, error) {
-	getFinalPath := syscall.NewLazyDLL("kernel32.dll").NewProc("GetFinalPathNameByHandleW")
 	buf := make([]uint16, syscall.MAX_PATH)
 	for {
-		r1, _, callErr := getFinalPath.Call(
+		r1, _, callErr := procGetFinalPathByHandle.Call(
 			uintptr(h),
 			uintptr(unsafe.Pointer(&buf[0])),
 			uintptr(len(buf)),

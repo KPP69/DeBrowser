@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -85,11 +86,14 @@ var HookAfterEnumerate func(dirDisplay string)
 var HookAfterOpenChild func(childDisplay string)
 
 const (
-	fileAttributeReparsePoint = 0x00000400
+	fileAttributeReadOnly     = 0x00000001
 	fileAttributeDirectory    = 0x00000010
+	fileAttributeNormal       = 0x00000080
+	fileAttributeReparsePoint = 0x00000400
 
 	fileListDirectory   = 0x00000001
 	fileReadAttributes  = 0x00000080
+	fileWriteAttributes = 0x00000100
 	synchronizeAccess   = 0x00100000
 	deleteAccess        = 0x00010000
 	fileFlagBackupSem   = 0x02000000
@@ -188,6 +192,9 @@ func RemoveTreeFromHandle(root syscall.Handle, displayPath string) error {
 		return nil
 	}
 	if info.FileAttributes&fileAttributeDirectory == 0 {
+		if err := clearReadOnly(root, info.FileAttributes); err != nil {
+			return fmt.Errorf("safedelete: clear readonly %s: %w", displayPath, err)
+		}
 		if err := dispositionDelete(root); err != nil {
 			return fmt.Errorf("safedelete: delete %s: %w", displayPath, err)
 		}
@@ -257,8 +264,9 @@ func wipeChildren(dirH syscall.Handle, display string) error {
 		return fmt.Errorf("safedelete: identity of %s: %w", display, err)
 	}
 	const maxPasses = 4
+	enumBuf := make([]byte, 64*1024)
 	for pass := 0; ; pass++ {
-		entries, err := enumerateFromHandle(dirH)
+		entries, err := enumerateFromHandle(dirH, enumBuf)
 		if err != nil {
 			return fmt.Errorf("safedelete: enumerate %s: %w", display, err)
 		}
@@ -323,6 +331,9 @@ func wipeEntry(parentH syscall.Handle, parentVolume uint64, e dirEntry, display 
 		return nil
 	}
 	if info.FileAttributes&fileAttributeDirectory == 0 {
+		if err := clearReadOnly(h, info.FileAttributes); err != nil {
+			return fmt.Errorf("safedelete: clear readonly %s: %w", display, err)
+		}
 		if err := dispositionDelete(h); err != nil {
 			return fmt.Errorf("safedelete: delete %s: %w", display, err)
 		}
@@ -350,11 +361,10 @@ func wipeEntry(parentH syscall.Handle, parentVolume uint64, e dirEntry, display 
 // wrote; the entry chain is self-terminating (the last entry's
 // NextEntryOffset is 0), and every field access is bounds-checked
 // against the buffer, so bytes beyond the chain are never read.
-func enumerateFromHandle(dirH syscall.Handle) ([]dirEntry, error) {
+func enumerateFromHandle(dirH syscall.Handle, buf []byte) ([]dirEntry, error) {
 	var entries []dirEntry
 	class := uintptr(fileIdExtdDirectoryRestartInfoClass)
 	for {
-		buf := make([]byte, 64*1024)
 		r1, _, callErr := procGetFileInfoByHandleEx.Call(
 			uintptr(dirH),
 			class,
@@ -495,7 +505,7 @@ func openChildRelative(parentH syscall.Handle, e dirEntry) (h syscall.Handle, va
 		ObjectName:    &us,
 		Attributes:    objCaseInsensitive,
 	}
-	access := uint32(deleteAccess | fileReadAttributes | synchronizeAccess)
+	access := uint32(deleteAccess | fileReadAttributes | fileWriteAttributes | synchronizeAccess)
 	options := uint32(fileSynchronousIONonA | fileOpenReparsePoint)
 	if e.attrs&fileAttributeDirectory != 0 {
 		access |= fileListDirectory
@@ -505,7 +515,7 @@ func openChildRelative(parentH syscall.Handle, e dirEntry) (h syscall.Handle, va
 	}
 	var iosb ioStatusBlock
 	var handle syscall.Handle
-	status, _ := ntCall(procNtCreateFile,
+	status, _, _ := procNtCreateFile.Call(
 		uintptr(unsafe.Pointer(&handle)),
 		uintptr(access),
 		uintptr(unsafe.Pointer(&oa)),
@@ -526,6 +536,10 @@ func openChildRelative(parentH syscall.Handle, e dirEntry) (h syscall.Handle, va
 		0, // EaBuffer
 		0, // EaLength
 	)
+	runtime.KeepAlive(nameUTF16)
+	runtime.KeepAlive(&us)
+	runtime.KeepAlive(&oa)
+	runtime.KeepAlive(&iosb)
 	if status == statusObjectNameNotF {
 		return 0, true, nil
 	}
@@ -535,18 +549,46 @@ func openChildRelative(parentH syscall.Handle, e dirEntry) (h syscall.Handle, va
 	return handle, false, nil
 }
 
-// ntCall invokes an ntdll procedure and returns its NTSTATUS.
-func ntCall(proc *syscall.LazyProc, args ...uintptr) (uintptr, error) {
-	r1, _, callErr := proc.Call(args...)
-	return r1, callErr
-}
-
 func ntStatusError(status uintptr) error {
 	r1, _, _ := procRtlNtStatusToDosError.Call(status)
 	if r1 != 0 && r1 != 0xFFFFFFFF {
 		return fmt.Errorf("NTSTATUS 0x%08X (Win32 error %d: %w)", status, r1, syscall.Errno(r1))
 	}
 	return fmt.Errorf("NTSTATUS 0x%08X", status)
+}
+
+type fileBasicInfo struct {
+	CreationTime   int64
+	LastAccessTime int64
+	LastWriteTime  int64
+	ChangeTime     int64
+	FileAttributes uint32
+	_              uint32
+}
+
+// clearReadOnly clears FILE_ATTRIBUTE_READONLY on h so a subsequent
+// FileDispositionInfo deletion succeeds on read-only files.
+func clearReadOnly(h syscall.Handle, attrs uint32) error {
+	if attrs&fileAttributeReadOnly == 0 {
+		return nil
+	}
+	const fileBasicInfoClass = 0
+	newAttrs := attrs &^ fileAttributeReadOnly
+	if newAttrs == 0 {
+		// In FILE_BASIC_INFO, FileAttributes == 0 means "do not change".
+		newAttrs = fileAttributeNormal
+	}
+	info := fileBasicInfo{FileAttributes: newAttrs}
+	r1, _, callErr := procSetFileInfoByHandle.Call(
+		uintptr(h),
+		uintptr(fileBasicInfoClass),
+		uintptr(unsafe.Pointer(&info)),
+		uintptr(unsafe.Sizeof(info)),
+	)
+	if r1 == 0 {
+		return fmt.Errorf("SetFileInformationByHandle(FileBasicInfo): %w", callErr)
+	}
+	return nil
 }
 
 // dispositionDelete marks the object behind h for deletion; the
@@ -577,7 +619,7 @@ func openObject(path string) (syscall.Handle, error) {
 	}
 	return syscall.CreateFile(
 		pathPtr,
-		deleteAccess|fileListDirectory|fileReadAttributes,
+		deleteAccess|fileListDirectory|fileReadAttributes|fileWriteAttributes,
 		syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE,
 		nil,
 		syscall.OPEN_EXISTING,

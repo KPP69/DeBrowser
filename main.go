@@ -158,15 +158,11 @@ func run() error {
 	browserService := service.NewBrowserService(db, cfg.Layout, logger)
 	bookmarkService := service.NewBookmarkService(db, instanceService, logger)
 
-	// The credential vault opens after the database: existing
-	// rows reference vault entries, and opening it at startup
-	// preserves the established recovery behaviour (a vault
-	// recovered from its backup, or quarantined as
-	// unrecoverable, is reported loudly). The vault is a
-	// data-compatibility layer only — no product feature in
-	// the current scope reads or writes credentials through a
-	// user-facing service, and the file is never deleted or
-	// cleared by this cleanup.
+	// The credential vault opens after the database: ProxyService
+	// stores and reads proxy subscription URLs through it, and
+	// opening it at startup preserves the established recovery
+	// behaviour (a vault recovered from its backup, or quarantined
+	// as unrecoverable, is reported loudly).
 	vault, vaultRecovery, err := secrets.Open(cfg.Layout.SecretsFile)
 	if err != nil {
 		logger.Error("open credential vault failed", "error", err)

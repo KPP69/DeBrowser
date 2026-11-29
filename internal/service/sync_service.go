@@ -84,6 +84,17 @@ func NewSyncService(instances *InstanceService) *SyncService {
 	return s
 }
 
+// ServiceShutdown tears down any active sync session when
+// DeBrowser exits. Browsers the user started are not touched —
+// only CDP connections, workers and window hooks owned by the
+// session are released.
+func (s *SyncService) ServiceShutdown() error {
+	if sess := s.current(); sess != nil {
+		s.teardown(sess, "")
+	}
+	return nil
+}
+
 // Sync phases (the session state machine):
 //
 //	stopped → starting → running ⇄ (paused via reasons) → stopping → stopped
