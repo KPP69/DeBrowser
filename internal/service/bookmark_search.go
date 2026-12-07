@@ -2,8 +2,10 @@ package service
 
 import (
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/chromebookmarks"
@@ -97,47 +99,96 @@ func (s *BookmarkService) searchInstanceBookmarks(query string, kind string) (Bo
 		}
 		g.Targets = append(g.Targets, t)
 	}
-	for _, inst := range instances {
-		_, dir, gate, gerr := s.instances.instanceBookmarkAccess(inst.ID)
-		if gerr != nil || gate != BookmarkGateStopped {
-			result.UncheckedInstances++
-			continue
+	type instMatch struct {
+		key    string
+		target bookmarkTarget
+	}
+	type instScan struct {
+		unchecked bool
+		matches   []instMatch
+	}
+	scans := make([]instScan, len(instances))
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	if len(instances) < workers {
+		workers = len(instances)
+	}
+	if workers > 0 {
+		jobs := make(chan int, len(instances))
+		for idx := range instances {
+			jobs <- idx
 		}
-		pdir, rerr := bookmarkProfileDir(dir)
-		if rerr != nil {
-			result.UncheckedInstances++
-			continue
-		}
-		unlock := chromebookmarks.LockProfile(pdir)
-		loaded, lerr := chromebookmarks.LoadOrEmpty(pdir)
-		if lerr != nil {
-			result.UncheckedInstances++
-			unlock()
-			continue
-		}
-		if kind == model.BookmarkKindBookmark {
-			loaded.WalkBookmarks(func(b chromebookmarks.FlatBookmark) {
-				if q != "" && !strings.Contains(strings.ToLower(b.Name), q) && !strings.Contains(strings.ToLower(b.URL), q) {
-					return
+		close(jobs)
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					inst := instances[idx]
+					_, dir, gate, gerr := s.instances.instanceBookmarkAccess(inst.ID)
+					if gerr != nil || gate != BookmarkGateStopped {
+						scans[idx].unchecked = true
+						continue
+					}
+					pdir, rerr := bookmarkProfileDir(dir)
+					if rerr != nil {
+						scans[idx].unchecked = true
+						continue
+					}
+					unlock := chromebookmarks.LockProfile(pdir)
+					snap, lerr := chromebookmarks.LoadSnapshotCached(pdir)
+					unlock()
+					if lerr != nil {
+						scans[idx].unchecked = true
+						continue
+					}
+					if kind == model.BookmarkKindBookmark {
+						for _, b := range snap.Bookmarks {
+							if q != "" && !strings.Contains(strings.ToLower(b.Name), q) && !strings.Contains(strings.ToLower(b.URL), q) {
+								continue
+							}
+							scans[idx].matches = append(scans[idx].matches, instMatch{
+								key: "b\x00" + b.Name + "\x00" + b.URL,
+								target: bookmarkTarget{
+									InstanceID: inst.ID, RootKey: b.RootKey, NodeID: b.NodeID,
+									ParentID: b.ParentID, Path: b.Path, Name: b.Name, URL: b.URL,
+								},
+							})
+						}
+					} else {
+						for _, fl := range snap.Folders {
+							if q != "" && !strings.Contains(strings.ToLower(fl.Name), q) {
+								continue
+							}
+							key := "f\x00" + fl.RootKey + "\x00" + strings.Join(fl.Path, "\x00") + "\x00" + fl.Name
+							scans[idx].matches = append(scans[idx].matches, instMatch{
+								key: key,
+								target: bookmarkTarget{
+									InstanceID: inst.ID, RootKey: fl.RootKey, NodeID: fl.NodeID,
+									ParentID: fl.ParentID, Path: fl.Path, Name: fl.Name,
+								},
+							})
+						}
+					}
 				}
-				addTarget("b\x00"+b.Name+"\x00"+b.URL, bookmarkTarget{
-					InstanceID: inst.ID, RootKey: b.RootKey, NodeID: b.NodeID,
-					ParentID: b.ParentID, Path: b.Path, Name: b.Name, URL: b.URL,
-				})
-			})
-		} else {
-			loaded.WalkFolders(func(fl chromebookmarks.FlatFolder) {
-				if q != "" && !strings.Contains(strings.ToLower(fl.Name), q) {
-					return
-				}
-				key := "f\x00" + fl.RootKey + "\x00" + strings.Join(fl.Path, "\x00") + "\x00" + fl.Name
-				addTarget(key, bookmarkTarget{
-					InstanceID: inst.ID, RootKey: fl.RootKey, NodeID: fl.NodeID,
-					ParentID: fl.ParentID, Path: fl.Path, Name: fl.Name,
-				})
-			})
+			}()
 		}
-		unlock()
+		wg.Wait()
+	}
+	for _, sc := range scans {
+		if sc.unchecked {
+			result.UncheckedInstances++
+			continue
+		}
+		for _, m := range sc.matches {
+			addTarget(m.key, m.target)
+		}
 	}
 	session := &bookmarkSearchSession{Kind: kind, CreatedAt: time.Now()}
 	for _, key := range order {

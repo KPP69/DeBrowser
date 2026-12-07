@@ -47,6 +47,21 @@ func (s *System) TotalBytes() int64 {
 	return total
 }
 
+// FastTotalBytes returns the sum of in-memory atomic byte counters
+// across all category writers in O(1) time with zero filesystem syscalls.
+func (s *System) FastTotalBytes() int64 {
+	if s == nil {
+		return 0
+	}
+	var total int64
+	for _, cat := range []Category{CategoryRun, CategoryOperation, CategoryError} {
+		if w := s.writers[cat]; w != nil {
+			total += w.cachedBytes.Load()
+		}
+	}
+	return total
+}
+
 // RemainingBytes returns limit - used, floored at 0.
 func (s *System) RemainingBytes() int64 {
 	rem := s.CapacityLimit() - s.TotalBytes()
@@ -136,7 +151,7 @@ func (s *System) enforceThrottled() {
 	}
 	s.lastEnforce = now
 	s.capMu.Unlock()
-	if s.TotalBytes() > s.CapacityLimit() {
+	if s.FastTotalBytes() > s.CapacityLimit() {
 		_ = s.EnforceCapacity()
 	}
 }

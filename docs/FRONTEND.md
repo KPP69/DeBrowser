@@ -12,7 +12,7 @@
 - **状态管理**：Zustand `5.1.0`
 - **桌面运行时**：`@wailsio/runtime 3.0.0`
 - **图标**：`lucide-react 0.469.0`
-- **测试工具**：Node 原生 `node:test`、`tsx`、`jsdom`
+- **测试工具**：Node 原生 `node:test`、`fast-check 4.11.0`（属性测试 `tests/pbt.test.ts`）、`tsx`、`jsdom`
 
 常用命令（在 `frontend/` 目录下执行）：
 
@@ -119,4 +119,5 @@ frontend/
 ## 6. UI 语言与测试规范
 
 - **简体中文约束**：面向用户的全部界面文案必须使用简体中文。CI 会对 `frontend/src/` 执行英文禁用词扫描（常见误写英文标签/提示会导致构建失败）。
-- **纯逻辑与组件分离**：复杂筛选、排序、树遍历与状态归并逻辑抽离到 `*Logic.ts`（如 `instancesLogic.ts`、`bookmarksLogic.ts`、`syncLogic.ts`），以便直接用 `node --test` 高速运行单元测试；组件交互测试放在 `frontend/tests/ui/*.test.tsx`，基于 `jsdom` + `tsx --test` 运行。
+- **列表渲染索引化**：`InstanceTable.tsx` 使用 `useMemo` 构建 `Map<string, BindingView>`，将每行代理绑定查找从 O(N²) 降为 O(1)。
+- **纯逻辑、属性测试与组件分离**：复杂筛选、排序、树遍历与状态归并逻辑抽离到 `*Logic.ts`，并配有 `frontend/tests/pbt.test.ts`（`fast-check`）属性测试；组件交互测试放在 `frontend/tests/ui/*.test.tsx`，基于 `jsdom` + `tsx --test` 运行。

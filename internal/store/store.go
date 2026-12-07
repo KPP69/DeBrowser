@@ -26,13 +26,14 @@ type querier interface {
 // transaction, inside WithTx).
 type Store struct {
 	db *database.DB // nil when bound to a transaction
-	q  querier
+	q  querier      // writer connection (or sqlTx inside WithTx)
+	rq querier      // concurrent reader pool (or sqlTx inside WithTx)
 	tx bool
 }
 
 // New returns a Store over db.
 func New(db *database.DB) *Store {
-	return &Store{db: db, q: db.SQL()}
+	return &Store{db: db, q: db.SQL(), rq: db.ReadSQL()}
 }
 
 // WithTx runs fn with a transaction-bound Store: every repository call
@@ -44,7 +45,7 @@ func (s *Store) WithTx(ctx context.Context, fn func(tx *Store) error) error {
 		return fmt.Errorf("store: nested transactions are not supported")
 	}
 	return s.db.WithTx(ctx, func(sqlTx *sql.Tx) error {
-		return fn(&Store{q: sqlTx, tx: true})
+		return fn(&Store{q: sqlTx, rq: sqlTx, tx: true})
 	})
 }
 

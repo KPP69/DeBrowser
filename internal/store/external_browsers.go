@@ -37,7 +37,7 @@ func (s *Store) CreateExternalBrowser(ctx context.Context, b model.ExternalBrows
 
 // GetExternalBrowser returns one registration by ID.
 func (s *Store) GetExternalBrowser(ctx context.Context, id string) (model.ExternalBrowser, error) {
-	row := s.q.QueryRowContext(ctx,
+	row := s.rq.QueryRowContext(ctx,
 		`SELECT id, name, executable_path, created_at, updated_at
 		 FROM external_browsers WHERE id = ?`, id)
 	return scanExternalBrowser(row)
@@ -46,7 +46,7 @@ func (s *Store) GetExternalBrowser(ctx context.Context, id string) (model.Extern
 // GetExternalBrowserByPath returns the registration for one
 // executable path, or ErrNotFound.
 func (s *Store) GetExternalBrowserByPath(ctx context.Context, path string) (model.ExternalBrowser, error) {
-	row := s.q.QueryRowContext(ctx,
+	row := s.rq.QueryRowContext(ctx,
 		`SELECT id, name, executable_path, created_at, updated_at
 		 FROM external_browsers WHERE executable_path = ?`, path)
 	return scanExternalBrowser(row)
@@ -55,7 +55,7 @@ func (s *Store) GetExternalBrowserByPath(ctx context.Context, path string) (mode
 // ListExternalBrowsers returns every manual registration, in the
 // order the user added them.
 func (s *Store) ListExternalBrowsers(ctx context.Context) ([]model.ExternalBrowser, error) {
-	rows, err := s.q.QueryContext(ctx,
+	rows, err := s.rq.QueryContext(ctx,
 		`SELECT id, name, executable_path, created_at, updated_at
 		 FROM external_browsers ORDER BY created_at, name`)
 	if err != nil {

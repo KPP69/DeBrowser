@@ -51,7 +51,7 @@ func (s *Store) CreateInstance(ctx context.Context, in model.Instance) (model.In
 
 // GetInstance returns one instance by ID, or ErrNotFound.
 func (s *Store) GetInstance(ctx context.Context, id string) (model.Instance, error) {
-	in, err := scanInstance(s.q.QueryRowContext(ctx,
+	in, err := scanInstance(s.rq.QueryRowContext(ctx,
 		`SELECT `+instanceColumns+` FROM browser_instances WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.Instance{}, ErrNotFound
@@ -64,7 +64,7 @@ func (s *Store) GetInstance(ctx context.Context, id string) (model.Instance, err
 
 // ListInstances returns all instances in display order.
 func (s *Store) ListInstances(ctx context.Context) ([]model.Instance, error) {
-	rows, err := s.q.QueryContext(ctx,
+	rows, err := s.rq.QueryContext(ctx,
 		`SELECT `+instanceColumns+` FROM browser_instances ORDER BY sort_order, name, id`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list instances: %w", err)
@@ -167,7 +167,7 @@ func (s *Store) DeleteInstance(ctx context.Context, id string) error {
 // from under its instances.
 func (s *Store) CountInstancesByKernelID(ctx context.Context, kernelID string) (int, error) {
 	var n int
-	if err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM browser_instances WHERE kernel_id = ?`, kernelID).Scan(&n); err != nil {
+	if err := s.rq.QueryRowContext(ctx, `SELECT COUNT(*) FROM browser_instances WHERE kernel_id = ?`, kernelID).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: count instances by kernel: %w", err)
 	}
 	return n, nil

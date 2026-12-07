@@ -52,7 +52,7 @@ func (s *Store) CreateBookmarkNode(ctx context.Context, n model.BookmarkNode) (m
 
 // GetBookmarkNode returns one library node by ID.
 func (s *Store) GetBookmarkNode(ctx context.Context, id string) (model.BookmarkNode, error) {
-	n, err := scanBookmarkNode(s.q.QueryRowContext(ctx,
+	n, err := scanBookmarkNode(s.rq.QueryRowContext(ctx,
 		`SELECT `+bookmarkNodeColumns+` FROM bookmark_nodes WHERE id = ?`, id))
 	if err == sql.ErrNoRows {
 		return model.BookmarkNode{}, ErrNotFound
@@ -67,7 +67,7 @@ func (s *Store) GetBookmarkNode(ctx context.Context, id string) (model.BookmarkN
 // (grouped by parent, ordered within each level). Callers assemble
 // the tree from the parent pointers.
 func (s *Store) ListBookmarkNodes(ctx context.Context) ([]model.BookmarkNode, error) {
-	rows, err := s.q.QueryContext(ctx,
+	rows, err := s.rq.QueryContext(ctx,
 		`SELECT `+bookmarkNodeColumns+` FROM bookmark_nodes
 		 ORDER BY (parent_id IS NOT NULL), parent_id, sort_order, created_at, id`)
 	if err != nil {

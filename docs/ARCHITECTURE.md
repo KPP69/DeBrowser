@@ -49,7 +49,7 @@ internal/service/ (7 个领域服务，承载业务规则、并发锁与审计�
 1. **目录定位**：`paths.Resolve()` 根据可执行文件所在目录决定数据根目录与运行时目录。
 2. **单实例锁**：`singleinstance.Acquire()` 通过 Windows 命名 Mutex 防止重复启动；若已有实例运行则直接退出。
 3. **日志系统**：`logging.NewSystem(...)` 初始化 `app`、`audit`、`error` 三类滚动日志文件，并挂载脱敏 `guardHandler`。
-4. **数据库打开与迁移**：`database.OpenWithOptions(dbPath, opts)` 以 WAL 模式打开 SQLite，在执行待应用迁移前先做 `VACUUM INTO` 备份与 `PRAGMA integrity_check` 校验，再运行 `internal/database/migrations/0001_baseline.sql`。
+4. **数据库打开与迁移**：`database.OpenWithOptions(dbPath, opts)` 以 WAL 模式打开单写连接 + 4 连接只读池（`query_only=1`），在执行待应用迁移前先做 `VACUUM INTO` 备份与 `PRAGMA integrity_check` 校验，再依次运行 `0001_baseline.sql` 与 `0002_perf_indexes.sql`。
 5. **服务装配**：依次构建 `Store`、`AppService`、`BrowserService`、`ProxyService`、`InstanceService`、`BookmarkService`、`SyncService`、`DataService`，并注入相互依赖（如 `InstanceService` 引用 `ProxyService` 获取代理端口，`SyncService` 引用 `InstanceService` 获取运行中实例的 CDP 端点）。
 6. **运行态对账**：`InstanceService` 对账数据库 `instance_runtime` 与操作系统存活进程，恢复或清理异常退出残留状态。
 7. **Wails 启动**：注册 7 个 Service，启动 `AppService` 的 10 秒心跳事件推送（`app:status`），打开主窗口。

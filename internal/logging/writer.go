@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -60,6 +61,7 @@ type categoryWriter struct {
 	writes      int
 	cleanupErr  error // most recent enforcement failure, for the data page
 	cleanupErrN int
+	cachedBytes atomic.Int64 // O(1) tracked disk usage for EnforceCapacity fast path
 
 	// onThreshold, when set, is invoked (outside the writer lock)
 	// every 128 writes; the System uses it for global capacity
@@ -235,6 +237,9 @@ func (w *categoryWriter) writeInternal(p []byte) (int, error, func()) {
 	}
 	n, err := w.file.Write(p)
 	w.curSize += int64(n)
+	if n > 0 {
+		w.cachedBytes.Add(int64(n))
+	}
 	w.writes++
 	if w.writes%128 == 0 {
 		w.enforceLocked()
@@ -281,6 +286,7 @@ func (w *categoryWriter) enforceLocked() {
 		w.removeLocked(kept[idx])
 		kept = append(kept[:idx], kept[idx+1:]...)
 	}
+	w.cachedBytes.Store(total)
 }
 
 func (w *categoryWriter) removeLocked(f fileEntry) {

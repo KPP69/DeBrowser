@@ -4,6 +4,7 @@
 // actions and loading orchestration. The proxy column reads the
 // BindingView's own nodeName/sourceName.
 /** @jsxRuntime automatic */
+import { useMemo } from "react";
 import { AppWindow, Pencil, Play, Square, Trash2 } from "lucide-react";
 import { ACTIVE_STATUSES, STATUS_LABEL } from "../../pages/instancesLogic";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
@@ -56,6 +57,11 @@ export default function InstanceTable({
   onEdit,
   onDelete,
 }: InstanceTableProps) {
+  const bindingByInstance = useMemo(() => {
+    const m = new Map<string, BindingView>();
+    for (const b of proxyBindings) m.set(b.instanceId, b);
+    return m;
+  }, [proxyBindings]);
   return (
     <div className="mt-5 min-h-0 flex-1 overflow-y-auto rounded-lg border border-(--border) bg-(--panel-bg)">
       {loading ? (
@@ -122,7 +128,7 @@ export default function InstanceTable({
                   <td className="px-4 py-2.5 font-medium">{inst.name}</td>
                   <td className="px-4 py-2.5 text-center text-(--text-dim)">
                     {(() => {
-                      const b = proxyBindings.find((x) => x.instanceId === inst.id);
+                      const b = bindingByInstance.get(inst.id);
                       return b ? `${b.nodeName}（${b.sourceName}）` : "未设置";
                     })()}
                   </td>

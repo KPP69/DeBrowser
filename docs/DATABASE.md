@@ -7,7 +7,7 @@
 实现位于 `internal/database/database.go`，驱动为纯 Go 实现的 `modernc.org/sqlite v1.62.0`（无需 CGO）。
 
 - **唯一打开入口**：`database.OpenWithOptions(path string, opts OpenOptions)`（历史无参包装已移除）。
-- **连接池配置**：`db.SetMaxOpenConns(1)`，单连接串行化访问以避免 SQLite 写锁竞争与连接级 PRAGMA 漂移。
+- **读写分离连接池**：写连接（`db.SQL()`）严格保持 `SetMaxOpenConns(1)` + `WAL` + `synchronous=FULL` + `foreign_keys=1`；读连接池（`db.ReadSQL()`）以 `query_only=1`、`mmap_size=64MB`、`cache_size=-32000` 打开并设置 `SetMaxOpenConns(4)`，`Store` 层所有事务外只读查询自动路由至读池，写操作与 `WithTx` 事务内读写严格走写连接/事务连接。
 - **固定 PRAGMA**：
   - `PRAGMA journal_mode = WAL;`
   - `PRAGMA synchronous = FULL;`
@@ -17,7 +17,9 @@
 ## 2. 迁移与安全备份机制
 
 - **迁移元数据表**：`schema_migrations`（由 `internal/database` 自动建表并维护已应用版本）。
-- **迁移脚本位置**：`internal/database/migrations/`，通过 `//go:embed` 编入二进制。当前仅包含基线脚本 `0001_baseline.sql`。
+- **迁移脚本位置**：`internal/database/migrations/`，通过 `//go:embed` 编入二进制。当前包含：
+  - `0001_baseline.sql`：8 张业务基线表与基础索引。
+  - `0002_perf_indexes.sql`：高频查询与关联复合索引（`idx_instances_kernel_id`、`idx_instances_sort_created`、`idx_proxy_bindings_node_id`、`idx_proxy_nodes_source_created`）。
 - **升级前强制备份与完整性校验**：
   - 当检测到存在待执行的迁移脚本且目标数据库非新建时，先使用 `VACUUM INTO` 生成一致性快照备份，再执行 `PRAGMA integrity_check` 校验。
   - 只有备份与校验通过后才在事务中按版本号顺序执行迁移，确保升级失败可回滚且有可用备份。

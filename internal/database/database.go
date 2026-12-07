@@ -30,6 +30,7 @@ var migrationsFS embed.FS
 // statement, which a multi-connection pool could not promise.
 type DB struct {
 	sql       *sql.DB
+	reader    *sql.DB
 	path      string
 	backupDir string
 }
@@ -80,7 +81,23 @@ func OpenWithOptions(path string, opts Options) (*DB, error) {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("database: ping %q: %w", path, err)
 	}
-	return &DB{sql: sqlDB, path: abs, backupDir: opts.BackupDir}, nil
+	readerDSN := FileURI(abs) +
+		"?_pragma=query_only(1)" +
+		"&_pragma=busy_timeout(5000)" +
+		"&_pragma=mmap_size(67108864)" +
+		"&_pragma=cache_size(-32000)"
+	readerDB, err := sql.Open("sqlite", readerDSN)
+	if err != nil {
+		_ = sqlDB.Close()
+		return nil, fmt.Errorf("database: open reader %q: %w", path, err)
+	}
+	readerDB.SetMaxOpenConns(4)
+	if err := readerDB.PingContext(ctx); err != nil {
+		_ = readerDB.Close()
+		_ = sqlDB.Close()
+		return nil, fmt.Errorf("database: ping reader %q: %w", path, err)
+	}
+	return &DB{sql: sqlDB, reader: readerDB, path: abs, backupDir: opts.BackupDir}, nil
 }
 
 // FileURI builds a SQLite file URI for path with the path
@@ -119,6 +136,16 @@ func (db *DB) Path() string { return db.path }
 // of this foundation in later stages.
 func (db *DB) SQL() *sql.DB { return db.sql }
 
+// ReadSQL returns the concurrent read-only SQLite connection pool
+// (WAL + query_only=1) so UI and background reads do not serialize
+// behind the single writer connection.
+func (db *DB) ReadSQL() *sql.DB {
+	if db.reader != nil {
+		return db.reader
+	}
+	return db.sql
+}
+
 // Health reports whether the database answers a ping.
 func (db *DB) Health(ctx context.Context) error {
 	if err := db.sql.PingContext(ctx); err != nil {
@@ -129,8 +156,15 @@ func (db *DB) Health(ctx context.Context) error {
 
 // Close closes the database.
 func (db *DB) Close() error {
+	var rerr error
+	if db.reader != nil {
+		rerr = db.reader.Close()
+	}
 	if err := db.sql.Close(); err != nil {
 		return fmt.Errorf("database: close: %w", err)
+	}
+	if rerr != nil {
+		return fmt.Errorf("database: close reader: %w", rerr)
 	}
 	return nil
 }

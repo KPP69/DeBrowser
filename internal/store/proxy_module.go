@@ -35,7 +35,7 @@ func (s *Store) CreateProxySource(ctx context.Context, src model.ProxySource) er
 }
 
 func (s *Store) GetProxySource(ctx context.Context, id string) (model.ProxySource, error) {
-	src, err := scanProxySource(s.q.QueryRowContext(ctx,
+	src, err := scanProxySource(s.rq.QueryRowContext(ctx,
 		`SELECT `+proxySourceColumns+` FROM proxy_sources WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.ProxySource{}, ErrNotFound
@@ -47,7 +47,7 @@ func (s *Store) GetProxySource(ctx context.Context, id string) (model.ProxySourc
 }
 
 func (s *Store) ListProxySources(ctx context.Context) ([]model.ProxySource, error) {
-	rows, err := s.q.QueryContext(ctx,
+	rows, err := s.rq.QueryContext(ctx,
 		`SELECT `+proxySourceColumns+` FROM proxy_sources ORDER BY created_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list proxy sources: %w", err)
@@ -98,7 +98,7 @@ func (s *Store) CreateProxyNode(ctx context.Context, n model.ProxyNode) error {
 }
 
 func (s *Store) GetProxyNode(ctx context.Context, id string) (model.ProxyNode, error) {
-	n, err := scanProxyNode(s.q.QueryRowContext(ctx,
+	n, err := scanProxyNode(s.rq.QueryRowContext(ctx,
 		`SELECT `+proxyNodeColumns+` FROM proxy_nodes WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.ProxyNode{}, ErrNotFound
@@ -110,7 +110,7 @@ func (s *Store) GetProxyNode(ctx context.Context, id string) (model.ProxyNode, e
 }
 
 func (s *Store) ListProxyNodes(ctx context.Context) ([]model.ProxyNode, error) {
-	rows, err := s.q.QueryContext(ctx,
+	rows, err := s.rq.QueryContext(ctx,
 		`SELECT `+proxyNodeColumns+` FROM proxy_nodes ORDER BY source_id, name`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list proxy nodes: %w", err)
@@ -129,7 +129,7 @@ func (s *Store) ListProxyNodes(ctx context.Context) ([]model.ProxyNode, error) {
 
 // ListProxyNodesOfSource returns one source's nodes ordered by name.
 func (s *Store) ListProxyNodesOfSource(ctx context.Context, sourceID string) ([]model.ProxyNode, error) {
-	rows, err := s.q.QueryContext(ctx,
+	rows, err := s.rq.QueryContext(ctx,
 		`SELECT `+proxyNodeColumns+` FROM proxy_nodes WHERE source_id = ? ORDER BY name`, sourceID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list proxy nodes of source: %w", err)
@@ -179,7 +179,7 @@ func scanProxyBinding(row interface{ Scan(...any) error }) (model.InstanceProxyB
 const proxyBindingColumns = `instance_id, node_id, listen_port, created_at, updated_at`
 
 func (s *Store) GetProxyBinding(ctx context.Context, instanceID string) (model.InstanceProxyBinding, error) {
-	b, err := scanProxyBinding(s.q.QueryRowContext(ctx,
+	b, err := scanProxyBinding(s.rq.QueryRowContext(ctx,
 		`SELECT `+proxyBindingColumns+` FROM instance_proxy_bindings WHERE instance_id = ?`, instanceID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.InstanceProxyBinding{}, ErrNotFound
@@ -191,7 +191,7 @@ func (s *Store) GetProxyBinding(ctx context.Context, instanceID string) (model.I
 }
 
 func (s *Store) ListProxyBindings(ctx context.Context) ([]model.InstanceProxyBinding, error) {
-	rows, err := s.q.QueryContext(ctx,
+	rows, err := s.rq.QueryContext(ctx,
 		`SELECT `+proxyBindingColumns+` FROM instance_proxy_bindings ORDER BY listen_port`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list proxy bindings: %w", err)
@@ -233,7 +233,7 @@ func (s *Store) DeleteProxyBinding(ctx context.Context, instanceID string) error
 // UsedProxyPorts returns every listener port currently held by
 // a binding.
 func (s *Store) UsedProxyPorts(ctx context.Context) (map[int]bool, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT listen_port FROM instance_proxy_bindings`)
+	rows, err := s.rq.QueryContext(ctx, `SELECT listen_port FROM instance_proxy_bindings`)
 	if err != nil {
 		return nil, fmt.Errorf("store: used proxy ports: %w", err)
 	}

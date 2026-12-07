@@ -19,13 +19,22 @@ import (
 // be queued, push reports overflow and the worker fails.
 type syncQueue struct {
 	mu     sync.Mutex
-	items  []PageEvent
+	buf    []PageEvent
+	head   int
+	count  int
 	cap    int
 	notify chan struct{}
 }
 
 func newSyncQueue(capacity int) *syncQueue {
-	return &syncQueue{cap: capacity, notify: make(chan struct{}, 1)}
+	if capacity < 1 {
+		capacity = 1
+	}
+	return &syncQueue{
+		buf:    make([]PageEvent, capacity),
+		cap:    capacity,
+		notify: make(chan struct{}, 1),
+	}
 }
 
 func (q *syncQueue) signal() {
@@ -35,13 +44,15 @@ func (q *syncQueue) signal() {
 	}
 }
 
-// push queues one event; overflow=true means a CRITICAL event
-// could not be queued and the follower must fail.
+// push queues one event into the fixed-capacity ring buffer with zero
+// backing-array growth or slice retention; overflow=true means a CRITICAL
+// event could not be queued and the follower must fail.
 func (q *syncQueue) push(ev PageEvent) (overflow bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if n := len(q.items); n > 0 {
-		last := &q.items[n-1]
+	if q.count > 0 {
+		tailIdx := (q.head + q.count - 1) % q.cap
+		last := &q.buf[tailIdx]
 		if ev.Kind == "pointermove" && last.Kind == "pointermove" && last.Source == ev.Source {
 			*last = ev
 			return false
@@ -53,21 +64,32 @@ func (q *syncQueue) push(ev PageEvent) (overflow bool) {
 			return false
 		}
 	}
-	if len(q.items) >= q.cap {
+	if q.count >= q.cap {
 		return ev.IsCritical()
 	}
-	q.items = append(q.items, ev)
+	idx := (q.head + q.count) % q.cap
+	q.buf[idx] = ev
+	q.count++
 	q.signal()
 	return false
+}
+
+func (q *syncQueue) popLocked() (PageEvent, bool) {
+	if q.count == 0 {
+		return PageEvent{}, false
+	}
+	ev := q.buf[q.head]
+	q.buf[q.head] = PageEvent{}
+	q.head = (q.head + 1) % q.cap
+	q.count--
+	return ev, true
 }
 
 // pop removes the head event, waiting briefly for one to
 // arrive. ok=false means "nothing right now".
 func (q *syncQueue) pop(wait time.Duration) (PageEvent, bool) {
 	q.mu.Lock()
-	if len(q.items) > 0 {
-		ev := q.items[0]
-		q.items = q.items[1:]
+	if ev, ok := q.popLocked(); ok {
 		q.mu.Unlock()
 		return ev, true
 	}
@@ -78,24 +100,23 @@ func (q *syncQueue) pop(wait time.Duration) (PageEvent, bool) {
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if len(q.items) == 0 {
-		return PageEvent{}, false
-	}
-	ev := q.items[0]
-	q.items = q.items[1:]
-	return ev, true
+	return q.popLocked()
 }
 
 func (q *syncQueue) clear() {
 	q.mu.Lock()
-	q.items = nil
+	for i := 0; i < q.count; i++ {
+		q.buf[(q.head+i)%q.cap] = PageEvent{}
+	}
+	q.head = 0
+	q.count = 0
 	q.mu.Unlock()
 }
 
 func (q *syncQueue) len() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return len(q.items)
+	return q.count
 }
 
 // targetInputs is the pressed-input state of ONE follower

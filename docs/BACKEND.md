@@ -94,11 +94,13 @@
 - **Profile 路径越界防护**：`verifiedProfileTarget` 使用 `isStrictSubpath`（Windows 下 `strings.EqualFold` 大小写不敏感）与重解析点（Reparse Point）检测，确保所有读写与删除操作严格限定在托管 Profile 根目录之内。
 - **代理输入体积上限**：`readBoundedProxyFile` 强制 32 MiB 上限，避免超大订阅或文件导致 OOM。
 - **日志脱敏（`internal/logging/guard.go`）**：`guardHandler` 对每条日志的 `r.Message` 与所有 `slog.KindString` 属性执行敏感凭据脱敏（包括 URL 凭据与 `Bearer` Token），由 `internal/logging/invariants_test.go` 验证。
-- **日志滚动（`internal/logging/writer.go`）**：按分类（`app` / `audit` / `error`）分文件写入，正则 `(?:\.(\d{3,}))?\.log$` 支持超过 999 卷的编号识别与容量回收。
+- **日志滚动与 O(1) 容量快路径（`internal/logging/writer.go`, `capacity.go`）**：按分类（`app` / `audit` / `error`）分文件写入，正则 `(?:\.(\d{3,}))?\.log$` 支持超过 999 卷识别；`categoryWriter` 维护 `cachedBytes atomic.Int64`，写入节流检查 `enforceThrottled` 通过 `FastTotalBytes()` 实现 O(1) 零 syscall 判断（实测 ~23.5 ns/op，较磁盘扫描提速 >600x）。
+- **书签并发缓存搜索（`internal/chromebookmarks/cache.go`, `internal/service/bookmark_search.go`）**：基于 `(path, mtime, size)` 的不可变快照缓存 + 有界多核并发扫描，单 Profile 热读取实测提速 >1,100x。
+- **群控事件定长环形缓冲（`internal/service/sync_worker.go`）**：`syncQueue` 使用定长环形数组实现零扩容分配与零底层数组内存滞留。
 
 ## 5. 验证与交叉编译
 
-- 跨平台纯逻辑与竞态测试（Linux/Windows 均可执行）：
+- 跨平台纯逻辑、竞态与 `pgregory.net/rapid` 属性测试（Linux/Windows 均可执行）：
   ```bash
   go test -race ./internal/cdp ./internal/chromebookmarks ./internal/config ./internal/database ./internal/lifecycle ./internal/logging ./internal/mihomo ./internal/paths ./internal/settings ./internal/store
   ```

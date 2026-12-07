@@ -46,7 +46,7 @@ func scanRuntime(row interface{ Scan(...any) error }) (model.InstanceRuntime, er
 // GetInstanceRuntime returns the runtime record of one instance,
 // or ErrNotFound when the instance has none.
 func (s *Store) GetInstanceRuntime(ctx context.Context, instanceID string) (model.InstanceRuntime, error) {
-	return scanRuntime(s.q.QueryRowContext(ctx, `SELECT instance_id, pid, process_created_at,
+	return scanRuntime(s.rq.QueryRowContext(ctx, `SELECT instance_id, pid, process_created_at,
 		platform, executable_path, user_data_dir, started_at
 		FROM instance_runtime WHERE instance_id = ?`, instanceID))
 }
@@ -54,7 +54,7 @@ func (s *Store) GetInstanceRuntime(ctx context.Context, instanceID string) (mode
 // ListInstanceRuntimes returns every runtime record (startup
 // reconciliation works from this list).
 func (s *Store) ListInstanceRuntimes(ctx context.Context) ([]model.InstanceRuntime, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT instance_id, pid, process_created_at,
+	rows, err := s.rq.QueryContext(ctx, `SELECT instance_id, pid, process_created_at,
 		platform, executable_path, user_data_dir, started_at FROM instance_runtime`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list instance runtimes: %w", err)
@@ -111,7 +111,7 @@ func (s *Store) NextProfileSeq(ctx context.Context) (int, error) {
 // (the one being edited). Instance names are unique product-wide.
 func (s *Store) CountInstancesByName(ctx context.Context, name, excludeID string) (int, error) {
 	var n int
-	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM browser_instances
+	err := s.rq.QueryRowContext(ctx, `SELECT COUNT(*) FROM browser_instances
 		WHERE name = ? COLLATE NOCASE AND id <> ?`, name, excludeID).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("store: count instances by name: %w", err)
@@ -122,7 +122,7 @@ func (s *Store) CountInstancesByName(ctx context.Context, name, excludeID string
 // ListInstanceUserDataDirs returns the stored user_data_dir of
 // every instance (the binding set for instance files).
 func (s *Store) ListInstanceUserDataDirs(ctx context.Context) ([]string, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT user_data_dir FROM browser_instances`)
+	rows, err := s.rq.QueryContext(ctx, `SELECT user_data_dir FROM browser_instances`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list instance user data dirs: %w", err)
 	}
