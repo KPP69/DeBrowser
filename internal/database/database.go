@@ -43,13 +43,6 @@ type Options struct {
 	BackupDir string
 }
 
-// Open opens (creating when needed) the SQLite database at path and applies
-// the connection pragmas required by AGENTS.md: WAL mode and foreign key
-// enforcement.
-func Open(path string) (*DB, error) {
-	return OpenWithOptions(path, Options{})
-}
-
 // OpenWithOptions is Open with explicit options.
 //
 // Pragmas, and why:

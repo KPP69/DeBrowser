@@ -7,7 +7,6 @@ import {
   visibleRows,
   descendantIds,
   selectionScope,
-  libraryCounts,
   searchVisibleIds,
   siblingIds,
   folderOptions,
@@ -107,9 +106,3 @@ test("checkSelectedSyncInstances only inspects selected target instances", () =>
   });
 });
 
-test("libraryCounts tallies bookmarks and folders separately", () => {
-  const counts = libraryCounts(nodes);
-  assert.equal(counts.bookmarks, 3);
-  assert.equal(counts.folders, 2);
-  assert.deepEqual(libraryCounts([]), { bookmarks: 0, folders: 0 });
-});

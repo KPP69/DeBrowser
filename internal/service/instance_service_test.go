@@ -26,7 +26,7 @@ func testInstanceService(t *testing.T) (*InstanceService, config.Config) {
 	if err != nil {
 		t.Fatalf("config: %v", err)
 	}
-	db, err := database.Open(cfg.Layout.DatabaseFile)
+	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -48,7 +48,7 @@ func testInstanceService(t *testing.T) (*InstanceService, config.Config) {
 // association never check it.
 func testBrowserID(t *testing.T, cfg config.Config) string {
 	t.Helper()
-	db, err := database.Open(cfg.Layout.DatabaseFile)
+	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestDeleteProfileRefusesRunningAndEscapes(t *testing.T) {
 	svc, cfg := testInstanceService(t)
 	// Seed rows directly through the store to create states the
 	// service API itself would not produce.
-	db, err := database.Open(cfg.Layout.DatabaseFile)
+	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -252,7 +252,7 @@ func TestDeleteProfileRefusesRunningAndEscapes(t *testing.T) {
 
 func seedInstance(t *testing.T, cfg config.Config, name, dir string) model.Instance {
 	t.Helper()
-	db, err := database.Open(cfg.Layout.DatabaseFile)
+	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -390,7 +390,7 @@ func TestPurgeRestoresProfileWhenRecordDeleteFails(t *testing.T) {
 
 func TestStartupReconcilesRunningToStopped(t *testing.T) {
 	svc, cfg := testInstanceService(t)
-	db, err := database.Open(cfg.Layout.DatabaseFile)
+	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}

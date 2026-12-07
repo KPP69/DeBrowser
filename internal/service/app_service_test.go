@@ -21,7 +21,7 @@ func testService(t *testing.T) *AppService {
 	if err != nil {
 		t.Fatalf("config: %v", err)
 	}
-	db, err := database.Open(cfg.Layout.DatabaseFile)
+	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}

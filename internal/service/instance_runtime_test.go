@@ -182,7 +182,7 @@ func testRuntimeService(t *testing.T, launcher runner.Launcher) (*InstanceServic
 	if err := cfg.Layout.Ensure(); err != nil {
 		t.Fatalf("layout ensure: %v", err)
 	}
-	db, err := database.Open(cfg.Layout.DatabaseFile)
+	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}

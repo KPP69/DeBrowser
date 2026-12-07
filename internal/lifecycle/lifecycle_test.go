@@ -109,60 +109,6 @@ func TestWaitForeverMultipleLoopsAndWarn(t *testing.T) {
 	}
 }
 
-func TestWaitAllTimeoutDoesNotStopLoop(t *testing.T) {
-	// A timed-out WaitAll reports false; the loop itself keeps its
-	// own lifecycle and a later unbounded wait still completes —
-	// timing out must never be mistaken for the loop having stopped.
-	ctx, cancel := context.WithCancel(context.Background())
-	done := RunTicker(ctx, time.Hour, func() {})
-	short, shortCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer shortCancel()
-	if WaitAll(short, done) {
-		t.Fatal("WaitAll claimed completion while the loop was running")
-	}
-	select {
-	case <-done:
-		t.Fatal("loop exited merely because a WaitAll timed out")
-	default:
-	}
-	cancel()
-	WaitForever(10*time.Millisecond, nil, done)
-}
-
-func TestWaitAll(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	noop := func() {}
-	d1 := RunTicker(ctx, time.Hour, noop)
-	d2 := RunTicker(ctx, time.Hour, noop)
-
-	short, shortCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer shortCancel()
-	if WaitAll(short, d1, d2) {
-		t.Error("WaitAll returned true while loops were still running")
-	}
-	cancel()
-	long, longCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer longCancel()
-	if !WaitAll(long, d1, d2) {
-		t.Error("WaitAll returned false after all loops exited")
-	}
-}
-
-// Regression test for the cancellation race in RunTicker: when a
-// callback is in flight while cancellation lands AND a tick is
-// pending, the loop must not start another callback afterwards.
-// With the previous select-only implementation, both channels
-// being ready meant Go could pick the tick branch (~50% per
-// trial); the context re-check makes the outcome exact. Forty
-// trials make the old behaviour's survival probability ~2^-40.
-//
-// The scenario is fully synchronized — cancellation is delivered
-// while the callback is blocked, and the callback is released
-// only afterwards — so the loop's next decision necessarily
-// OBSERVES the cancellation. The test therefore pins the
-// observed-cancellation contract documented on RunTicker, not a
-// physical-time atomicity claim: a cancellation racing the
-// re-check itself is defined as landing during the callback.
 func TestRunTickerNoCallbackStartsAfterCancel(t *testing.T) {
 	for trial := 0; trial < 40; trial++ {
 		ctx, cancel := context.WithCancel(context.Background())

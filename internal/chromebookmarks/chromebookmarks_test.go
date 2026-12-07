@@ -126,7 +126,7 @@ func TestWalkAndFind(t *testing.T) {
 	if len(folders) != 1 || folders[0].Name != "Folder A" || folders[0].RootKey != "bookmark_bar" {
 		t.Fatalf("folders = %+v", folders)
 	}
-	node, parent, rootKey, ok := f.FindByID("7")
+	node, parent, rootKey, _, ok := f.Locate("7")
 	if !ok || rootKey != "bookmark_bar" || NameOf(node) != "Nested" || NameOf(parent) != "Folder A" {
 		t.Fatalf("FindByID(7) = ok %v root %q", ok, rootKey)
 	}
@@ -295,7 +295,7 @@ func TestFolderReuseAndRemove(t *testing.T) {
 	if got := FindChildFolder(bar, "Missing"); got != nil {
 		t.Fatal("phantom folder found")
 	}
-	node, parent, _, ok := f.FindByID("5")
+	node, parent, _, _, ok := f.Locate("5")
 	if !ok {
 		t.Fatal("node 5 missing")
 	}

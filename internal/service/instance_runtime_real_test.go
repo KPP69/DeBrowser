@@ -27,7 +27,7 @@ import (
 
 func registerExecutable(t *testing.T, cfg config.Config, id, path string) {
 	t.Helper()
-	db, err := database.Open(cfg.Layout.DatabaseFile)
+	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestRealBrowserLaunchGracefulCloseAndExternalKill(t *testing.T) {
 	if err := svc.StartInstance("", inst.ID); err != nil {
 		t.Fatalf("second start: %v", err)
 	}
-	db, err := database.Open(cfg.Layout.DatabaseFile)
+	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func realServiceWithLauncher(t *testing.T, launcher runner.Launcher) (*InstanceS
 	if err != nil {
 		t.Fatalf("config: %v", err)
 	}
-	db, err := database.Open(cfg.Layout.DatabaseFile)
+	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -233,7 +233,7 @@ func heartbeatDead(path string) bool {
 // keeps the test binary locked on Windows).
 func killHeldChild(t *testing.T, cfg config.Config, instanceID string) {
 	t.Helper()
-	db, err := database.Open(cfg.Layout.DatabaseFile)
+	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{})
 	if err != nil {
 		return
 	}
@@ -282,7 +282,7 @@ func TestRealStartAbortGracefulCloseExitsChild(t *testing.T) {
 	if got.Status != model.StatusStopped {
 		t.Fatalf("status = %q, want stopped after a confirmed-exit abort", got.Status)
 	}
-	db, err := database.Open(cfg.Layout.DatabaseFile)
+	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +339,7 @@ func TestRealStartAbortUnconfirmedExitHoldsUnknown(t *testing.T) {
 	if got.Status != model.StatusUnknown {
 		t.Fatalf("status = %q, want unknown while the child's exit is unconfirmed", got.Status)
 	}
-	db, err := database.Open(cfg.Layout.DatabaseFile)
+	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

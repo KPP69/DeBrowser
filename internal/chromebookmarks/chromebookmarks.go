@@ -38,10 +38,9 @@ const backupName = "Bookmarks.debwbak"
 
 // File is one parsed bookmarks document.
 type File struct {
-	doc    map[string]any
-	roots  map[string]any
-	maxID  int
-	idInit bool
+	doc   map[string]any
+	roots map[string]any
+	maxID int
 }
 
 // Parse decodes and fully validates a bookmarks document: the
@@ -83,7 +82,7 @@ func Parse(data []byte) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &File{doc: doc, roots: roots, maxID: maxID, idInit: true}, nil
+	return &File{doc: doc, roots: roots, maxID: maxID}, nil
 }
 
 func (f *File) validate() error {
@@ -296,33 +295,8 @@ func newURLNode(name, url, id string) map[string]any {
 	}
 }
 
-func (f *File) scanMaxID() int {
-	max := 0
-	var walk func(n map[string]any)
-	walk = func(n map[string]any) {
-		if id := nodeID(n); id != "" {
-			if v, err := strconv.Atoi(id); err == nil && v > max {
-				max = v
-			}
-		}
-		for _, c := range Children(n) {
-			walk(c)
-		}
-	}
-	for _, raw := range f.roots {
-		if node, ok := raw.(map[string]any); ok {
-			walk(node)
-		}
-	}
-	return max
-}
-
 // nextID returns the next free numeric node id in the document.
 func (f *File) nextID() string {
-	if !f.idInit {
-		f.maxID = f.scanMaxID()
-		f.idInit = true
-	}
 	f.maxID++
 	return strconv.Itoa(f.maxID)
 }
@@ -422,41 +396,6 @@ func (f *File) CountBookmarks() int {
 	count := 0
 	f.WalkBookmarks(func(FlatBookmark) { count++ })
 	return count
-}
-
-// FindByID locates a node by its Chromium node id, returning the
-// node, its parent folder (nil for a root) and the root key.
-func (f *File) FindByID(id string) (node, parent map[string]any, rootKey string, ok bool) {
-	if id == "" {
-		return nil, nil, "", false
-	}
-	for key, raw := range f.roots {
-		root, isMap := raw.(map[string]any)
-		if !isMap {
-			continue
-		}
-		if nodeID(root) == id {
-			return root, nil, key, true
-		}
-		if n, p := findInFolder(root, id); n != nil {
-			return n, p, key, true
-		}
-	}
-	return nil, nil, "", false
-}
-
-func findInFolder(folder map[string]any, id string) (node, parent map[string]any) {
-	for _, c := range Children(folder) {
-		if nodeID(c) == id {
-			return c, folder
-		}
-		if nodeType(c) == "folder" {
-			if n, p := findInFolder(c, id); n != nil {
-				return n, p
-			}
-		}
-	}
-	return nil, nil
 }
 
 // Locate finds a node by id and also reports the folder-name path
@@ -572,7 +511,7 @@ func EmptyFile() *File {
 		"roots":   roots,
 		"version": 1,
 	}
-	return &File{doc: doc, roots: roots, maxID: 3, idInit: true}
+	return &File{doc: doc, roots: roots, maxID: 3}
 }
 
 // LoadOrEmpty loads the profile's Bookmarks file for a profile

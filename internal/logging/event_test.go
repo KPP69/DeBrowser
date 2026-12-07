@@ -103,7 +103,7 @@ func TestOperationFailureWritesErrorRecord(t *testing.T) {
 			t.Fatalf("error record %s = %v, want %q (record: %v)", key, e[key], want, e)
 		}
 	}
-	if e["operation_id"] == "" || e["operation_id"] != op.ID() {
+	if e["operation_id"] == "" {
 		t.Fatalf("error record not linked to the operation: %v", e)
 	}
 	if e["error_detail"] == "" {

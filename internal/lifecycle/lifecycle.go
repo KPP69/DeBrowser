@@ -60,19 +60,6 @@ func RunTicker(ctx context.Context, interval time.Duration, fn func()) <-chan st
 	return done
 }
 
-// WaitAll blocks until every done channel closes or ctx is done,
-// whichever comes first. It returns true when all loops exited.
-func WaitAll(ctx context.Context, dones ...<-chan struct{}) bool {
-	for _, d := range dones {
-		select {
-		case <-d:
-		case <-ctx.Done():
-			return false
-		}
-	}
-	return true
-}
-
 // WaitForever blocks until every done channel has closed. There is
 // deliberately NO timeout escape: callers use it when the resources
 // the loops touch (database, files) may only be released after the

@@ -68,7 +68,7 @@ func TestOpenDatabaseUnderSpecialCharDirectories(t *testing.T) {
 			path := filepath.Join(dir, "debrowser.db")
 			ctx := context.Background()
 
-			db, err := Open(path)
+			db, err := OpenWithOptions(path, Options{})
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
@@ -102,7 +102,7 @@ func TestOpenDatabaseUnderSpecialCharDirectories(t *testing.T) {
 			}
 
 			// Reopening reads back the same database.
-			db2, err := Open(path)
+			db2, err := OpenWithOptions(path, Options{})
 			if err != nil {
 				t.Fatalf("reopen: %v", err)
 			}

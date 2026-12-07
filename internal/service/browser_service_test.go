@@ -47,7 +47,7 @@ func testBrowserFixture(t *testing.T) *browserFixture {
 	if err := cfg.Layout.Ensure(); err != nil {
 		t.Fatalf("layout ensure: %v", err)
 	}
-	db, err := database.Open(cfg.Layout.DatabaseFile)
+	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -108,10 +108,6 @@ func TestManualAddPersistsAcrossRestart(t *testing.T) {
 	got, err := restarted.ListBrowsers()
 	if err != nil || len(got) != 1 || got[0].ID != added.ID || got[0].ExecutablePath != fx.chromePath {
 		t.Fatalf("after restart ListBrowsers = %+v, %v", got, err)
-	}
-	details, err := restarted.getBrowserDetails(added.ID)
-	if err != nil || details.ExecutablePath != fx.chromePath {
-		t.Fatalf("GetBrowserDetails = %+v, %v", details, err)
 	}
 	// Adding the same path again returns the same registration,
 	// not a duplicate.

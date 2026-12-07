@@ -8,7 +8,7 @@ import (
 
 func openTestDB(t *testing.T) *DB {
 	t.Helper()
-	db, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	db, err := OpenWithOptions(filepath.Join(t.TempDir(), "test.db"), Options{})
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}

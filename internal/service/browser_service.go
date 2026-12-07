@@ -247,19 +247,3 @@ func (s *BrowserService) ListBrowsers() ([]BrowserView, error) {
 	}
 	return out, nil
 }
-
-// GetBrowserDetails returns one manual registration exactly as
-// stored (it is a pure path record — there is nothing to
-// re-verify).
-func (s *BrowserService) getBrowserDetails(id string) (BrowserView, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	b, err := s.store.GetExternalBrowser(ctx, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return BrowserView{}, fmt.Errorf("未找到该浏览器记录")
-		}
-		return BrowserView{}, err
-	}
-	return s.manualView(b), nil
-}

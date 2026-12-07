@@ -28,7 +28,7 @@ func newDiagFixture(t *testing.T) dataFixture {
 		t.Fatal(err)
 	}
 	cfg := config.Config{Layout: layout, LogLevel: "info"}
-	db, err := database.Open(layout.DatabaseFile)
+	db, err := database.OpenWithOptions(layout.DatabaseFile, database.Options{})
 	if err != nil {
 		t.Fatalf("database.Open: %v", err)
 	}

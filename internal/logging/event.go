@@ -244,14 +244,6 @@ type Operation struct {
 	lastStep  atomic.Value // string: event ID of the most recent step
 }
 
-// ID returns the operation's correlation ID.
-func (o *Operation) ID() string {
-	if o == nil {
-		return ""
-	}
-	return o.id
-}
-
 // BeginOperation starts recording a user operation and writes its
 // root event. When operationID is empty the backend generates one;
 // the frontend passes the ID it generated for the user action so

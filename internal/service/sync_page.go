@@ -50,7 +50,6 @@ type pageTracker struct {
 	attaching map[string]*attachCall
 	ready     map[string]bool
 	visible   map[string]bool
-	urls      map[string]string
 
 	// log is the run-category logger (logging.System.Logger),
 	// set by the owning service when one exists; nil in tests
@@ -76,12 +75,10 @@ func newPageTracker(client *cdp.Client, master bool, onEvent func(string, PageEv
 		attaching:  map[string]*attachCall{},
 		ready:      map[string]bool{},
 		visible:    map[string]bool{},
-		urls:       map[string]string{},
 	}
 	if client != nil {
 		client.On("Runtime.bindingCalled", t.onBindingCalled)
 		client.On("Runtime.executionContextCreated", t.onContextCreated)
-		client.On("Page.frameNavigated", t.onFrameNavigated)
 	}
 	return t
 }
@@ -161,14 +158,6 @@ func (t *pageTracker) mainFrameOf(targetID string) string {
 	return t.mainFrames[targetID]
 }
 
-// URL returns the last known main-frame URL of a target
-// (session memory only; never logged).
-func (t *pageTracker) URL(targetID string) string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.urls[targetID]
-}
-
 // Forget drops all bookkeeping for a destroyed target,
 // including its isolated-world context set, so long-running
 // sessions do not accumulate stale entries.
@@ -182,7 +171,6 @@ func (t *pageTracker) Forget(targetID string) {
 	delete(t.mainFrames, targetID)
 	delete(t.ready, targetID)
 	delete(t.visible, targetID)
-	delete(t.urls, targetID)
 }
 
 // Attach attaches to a page target exactly once per target at
@@ -405,27 +393,6 @@ func (t *pageTracker) onContextCreated(ev cdp.Event) {
 		t.isoCtx[ev.SessionID] = map[int]bool{}
 	}
 	t.isoCtx[ev.SessionID][p.Context.ID] = true
-}
-
-func (t *pageTracker) onFrameNavigated(ev cdp.Event) {
-	var p struct {
-		Frame struct {
-			ID       string `json:"id"`
-			LoaderID string `json:"loaderId"`
-			URL      string `json:"url"`
-		} `json:"frame"`
-	}
-	if err := json.Unmarshal(ev.Params, &p); err != nil {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for targetID, frameID := range t.mainFrames {
-		if frameID == p.Frame.ID {
-			t.urls[targetID] = p.Frame.URL
-			return
-		}
-	}
 }
 
 func (t *pageTracker) onBindingCalled(ev cdp.Event) {
