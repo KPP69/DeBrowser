@@ -12,6 +12,7 @@
     "@types/react": "18.3.31",
     "@types/react-dom": "18.3.7",
     "@vitejs/plugin-react": "6.3.0",
+    "fast-check": "^4.11.0",
     "jsdom": "^31.0.1",
     "tailwindcss": "4.3.5",
     "tsx": "^4.23.15",
@@ -26,7 +27,7 @@
     "dev": "vite",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/instancesLogic.test.ts tests/bookmarksLogic.test.ts tests/syncLogic.test.ts tests/notifications.test.ts tests/operationResult.test.ts tests/syncCaptureScript.test.mjs && tsx --test tests/ui/*.test.tsx"
+    "test": "node --test tests/instancesLogic.test.ts tests/bookmarksLogic.test.ts tests/syncLogic.test.ts tests/notifications.test.ts tests/operationResult.test.ts tests/pbt.test.ts tests/syncCaptureScript.test.mjs && tsx --test tests/ui/*.test.tsx"
   },
   "type": "module",
   "version": "0.1.0"
