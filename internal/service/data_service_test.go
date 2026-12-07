@@ -58,8 +58,8 @@ func TestGetDataView(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetDataView: %v", err)
 	}
-	if view.AppVersion == "" || view.SchemaVersion != 1 {
-		t.Fatalf("view = %+v, want version set and schema 1", view)
+	if view.AppVersion == "" || view.SchemaVersion != 2 {
+		t.Fatalf("view = %+v, want version set and schema 2", view)
 	}
 	if len(view.Categories) != 3 {
 		t.Fatalf("categories = %d, want 3", len(view.Categories))

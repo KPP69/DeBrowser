@@ -21,6 +21,9 @@ type refFileLock struct {
 
 func (s *InstanceService) lockInstanceFiles(id string) func() {
 	s.fileMu.Lock()
+	if s.fileLock == nil {
+		s.fileLock = make(map[string]*refFileLock)
+	}
 	entry, ok := s.fileLock[id]
 	if !ok {
 		entry = &refFileLock{}
