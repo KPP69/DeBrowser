@@ -1,6 +1,6 @@
 # DeBrowser——AI Agent 开发规则
 
-本文档是 DeBrowser 项目的工程规则，供 AI Agent 与自动化执行者遵循。人类开发者先读 [README.md](README.md)，开发环境与命令见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
+本文档是 DeBrowser 项目的工程规则，供 AI Agent 与自动化执行者遵循。人类开发者先读 [README.md](README.md)，前后端与数据库细则分别见 [docs/FRONTEND.md](docs/FRONTEND.md)、[docs/BACKEND.md](docs/BACKEND.md) 与 [docs/DATABASE.md](docs/DATABASE.md)。
 
 ## 1. 项目定位与核心原则
 
@@ -12,115 +12,72 @@
 
 ## 2. 技术栈
 
-- Wails v3.0.0、Go 1.26
-- React 18.3.1、TypeScript 5.9.3、Vite 8.3.7、Tailwind CSS 4.3.5、Zustand 5.1.0、lucide-react 0.469.0
-- SQLite（modernc.org/sqlite 1.62.0，纯 Go 驱动）
-- Chrome DevTools Protocol（CDP）
-- Mihomo v1.19.34（运行时从官方发布下载校验，不随应用打包）
+- **后端与外壳**：Wails v3.0.0、Go 1.26、SQLite（`modernc.org/sqlite` 1.62.0，纯 Go 驱动）、CDP、Mihomo v1.19.34（运行时官方下载双阶段 SHA-256 校验，不随应用打包）
+- **前端**：React 18.3.1、TypeScript 5.9.3、Vite 8.3.7、Tailwind CSS 4.3.5、Zustand 5.1.0、lucide-react 0.469.0
 
 使用已锁定版本的依赖。未经项目负责人批准，不升级主要依赖大版本、不更换技术栈、不引入 Electron/Docker/Redis/MongoDB/微服务/GraphQL。
 
 ## 3. 架构约束
 
-- 模块化单体：一个 Go 二进制内嵌 React 前端。
-- Go 负责全部核心业务逻辑；React 只负责渲染、交互、表单和前端状态。
-- 前端调用后端只通过 Wails bindings；异步状态只通过 Wails 事件；前端不执行任意命令。
-- 后端服务共七个：AppService、InstanceService、BrowserService、BookmarkService、SyncService、ProxyService、DataService。
-- 跨服务协作用共享字段或函数字段钩子，不把内部协作方法暴露成前端可调用方法。
-- 分层：`internal/model`（纯类型）→ `internal/store`（全部核心 SQL）→ `internal/service`（业务逻辑）；不使用 ORM，不把裸 SQL 散落到各包。
-- `internal/paths` 是便携数据布局的唯一路径来源，业务代码不自行拼路径。
+- 模块化单体：一个 Go 二进制内嵌 React 前端；Go 负责全部核心业务逻辑，React 只负责渲染、交互、表单和前端状态。
+- 前端调用后端只通过 Wails Bindings；后端服务共 7 个：`AppService`、`InstanceService`、`BrowserService`、`BookmarkService`、`SyncService`、`ProxyService`、`DataService`。
+- 凡持有后台协程或子进程的服务必须实现 `ServiceShutdown() error`（当前：`AppService`、`InstanceService`、`SyncService`、`ProxyService`），确保退出时先排空再关闭数据库与日志。
+- 跨服务协作用包内非导出方法或函数字段钩子（如 `InstanceService.ProxyPortFor`），不把内部协作方法暴露到前端 bindings。
+- 分层：`internal/model`（纯类型）→ `internal/store`（全部核心 SQL）→ `internal/service`（业务逻辑）；不使用 ORM，不把裸 SQL 散落到各包；`internal/version` 保持独立包避免循环依赖；`internal/paths` 是唯一路径来源。
 
 ## 4. 产品规则
 
-- 应用直接启动：没有欢迎页、首次启动选择页。
-- 侧边栏固定七个页面：浏览器实例、代理配置、浏览器内核、书签管理、多开同步、数据管理、系统设置；启动默认进入浏览器实例。
-- 浏览器登记是纯路径登记：只保存用户所选程序的绝对路径与显示名，不做身份、版本、签名、发布者或存在性检查，不自动检测浏览器，不提供独立 Chromium 下载/安装。
-- 未实现的功能不提供入口，不用假数据冒充。
-- 主题三套：浅色（默认）、暖色、深色；颜色只使用统一设计 token（CSS 变量），不硬编码。
-- 通知：一套数据、两种展示。所有操作结果进入通知台（仅内存、最近 80 条）；调用点显式标记的重点结果同时浮窗（最多 3 条，每条 3 秒）。不恢复各页面自己的提示横幅。
-- 明确不做：程序内更新、完整备份/恢复、遥测、诊断包、指纹隔离、代理规则系统。不要为这些功能预留入口或抽象。
+- 应用直接启动：无欢迎页、无首次启动选择页，默认进入「浏览器实例」。
+- 侧边栏固定 7 页：浏览器实例、代理配置、浏览器内核、书签管理、多开同步、数据管理、系统设置。
+- 浏览器登记是纯路径登记：只保存用户所选程序的绝对路径与显示名，不自动检测或下载浏览器。
+- 主题三套：浅色（默认）、暖色、深色；颜色只使用 `frontend/src/index.css` 中在用的 CSS 变量，不硬编码。
+- 通知：一套数据、两种展示（通知台最近 80 条内存保存；显式标记的重点结果同时浮窗，最多 3 条、每条 3 秒）。
+- 明确不做：程序内更新、完整备份/恢复、遥测、诊断包、指纹隔离、代理规则系统。
 
 ## 5. 浏览器实例与 Profile
 
 - 每个实例有唯一 ID、独立 Profile 文件夹和独立管理的浏览器进程；实例与文件夹一对一。
-- 运行中的实例之间永不共享用户数据目录；浏览器使用某个 Profile 时，永不复制该活动 Profile。
-- 进程身份四项核验：PID + 创建时间 + 可执行路径 + 命令行（`--user-data-dir` 完整路径精确相等）。任一信号缺失或不一致即失败，绝不猜测。
-- 身份无法确认时实例进入“无法确认”状态，冻结启动、关闭、删除、重命名/换绑等可能危及数据的操作。
-- 关闭只对已核验的被跟踪进程投递优雅关闭；从不按进程名全局结束，从不强制结束进程树。DeBrowser 退出不关闭用户浏览器。
-- 删除实例默认只删记录、保留 Profile；显式删除实例文件时，目标必须能证明严格位于受管根内（拒绝符号链接与重解析点并解析真实路径），经隔离重命名、数据库删除（失败回滚）后再清理目录；无法证明时拒绝并保留数据。
-- 除非指纹隔离已经实现并通过测试，不得宣称具备指纹隔离能力。
-- CDP 调试端口只绑定回环地址，永不暴露公网。
+- 运行中永不共享或复制活动 Profile；进程身份四项核验（PID + 创建时间 + 可执行路径 + 命令行 `--user-data-dir` 精确相等）任一失配即失败。
+- 身份无法确认时进入 `unknown` 冻结态；进程退出后 `detachWatch` 必须确保清理，绝不永久锁死 `unknown`。
+- 优雅关闭通过 `winProcess.handleMu` 保护 `p.exited` 与 `PostMessageW(WM_CLOSE)`，防止 Windows PID 复用误杀；DeBrowser 退出不关闭用户浏览器。
+- 显式删档流程：`verifiedProfileTarget`（Windows 大小写不敏感 `isStrictSubpath` + 拒绝符号链接/重解析点）→ 隔离重命名 → 删库（失败回滚）→ `RemoveAll`；无法证明严格位于受管根内时拒绝并保留数据。
 
 ## 6. 数据库与数据安全
 
-- SQLite 启用 WAL、`synchronous=FULL`、外键、`busy_timeout`；单连接。
-- ID 为应用生成的 UUID（TEXT）；时间戳为 UTC 文本。
-- Migration 只追加：文件在 `internal/database/migrations/`，命名 `NNNN_description.sql`；已合并的 migration 永不修改、永不删除，修正以新 migration 交付。
-- 当前正式版基线是 `0001_baseline.sql`，只包含当前 8 张表；正式发布后只追加迁移，不再重置。
-- 浏览器 Cookie、Profile 内容永不进入 SQLite。
-- 订阅地址（`proxy_sources.subscription_url`）与节点完整定义（`proxy_nodes.config_json`）以便携明文存于 `data/debrowser.db` 以保证跨电脑直接迁移；Go 模型字段必须保持 `json:"-"`，永不向前端暴露或写入日志。
-- 永不提交用户数据库、Profile、订阅 URL、私有代理配置或构建产物。
-- 永不记录 Cookie、密码、Token、订阅地址、代理节点明文配置、浏览器历史或网页内容；错误文本可能进入日志，拼接外部错误时先剥离 URL 等敏感内容。
-- 统一记录：用户操作、运行事实、错误写入 `internal/logging` 三类记录；一次操作用一个 `operation_id` 贯穿；日志总容量单用户上限（默认 100 MB）；日志写入失败不得使业务操作失败。
+- SQLite 启用 WAL、`synchronous=FULL`、`foreign_keys=1`、`busy_timeout=5000`；当前为单连接（`SetMaxOpenConns(1)`）。`store.UpdateInstance` 严禁写入 `status` 列；内核移除与书签树变更须包入 `Store.WithTx`。
+- Migration 只追加（`internal/database/migrations/NNNN_description.sql`），已合并迁移永不修改或删除；升级前通过 `VACUUM INTO` + `PRAGMA integrity_check` 生成快照备份。
+- 浏览器 Cookie、Profile 内容永不进库；`subscription_url` 与 `config_json` 以便携明文存于 `data/debrowser.db`，Go 模型保持 `json:"-"`。
+- 日志落盘前 `guardHandler` 必须同时清洗 `slog.Record.Message` 与全部 `slog.KindString` 属性（含 URL 凭据、键值密码/Token、`Bearer` Token 与长令牌）；本地代理文件导入须经 `io.LimitReader` 严格限制 32 MiB。
 
-## 7. 前端开发规范
+## 7. 前后端与测试质量规范
 
-- 页面在 `frontend/src/pages/`，公共组件在 `frontend/src/components/`，状态在 `frontend/src/stores/`。
-- 修改导出的 Go 服务方法或类型后，在仓库根目录重新生成 bindings（`wails3 generate bindings -clean=true -ts -i`）并提交；生成后不要再改这些方法与类型的注释。
-- `frontend/bindings` 是生成物，永不手工编辑。
-- 新增前端测试文件必须同步加入 `frontend/package.json` 的 `test` 脚本清单。
-- 视觉值使用既有设计 token；列表内部滚动时标题与工具栏固定，处理好 `min-height: 0` 等收缩条件。
-- 弹窗 Esc 只关闭最上层；Enter 不在 `select`/`textarea`/按钮/链接/`data-no-submit` 输入框中提交；焦点陷阱与关闭后焦点归还必须保留。
-- 加载、空态、错误三态分开，不用空态伪装失败。
+- 修改导出的 Go 服务方法或类型（含注释）后，须在仓库根目录重跑 `wails3 generate bindings -clean=true -ts -i` 并提交；`frontend/bindings` 永不手工编辑。
+- 新增前端测试文件须同步加入 `frontend/package.json` 的 `test` 脚本；跨模块导入保持 `.ts` 后缀以兼容 `node --test`。
+- 并发路径必须复用既有锁层级（引用计数 `fileLock[id]` → `rtMu`、`startStopMu` → `SyncService.mu` → `sess.mu` → `winMu`、`ProxyService.mu`），不新造第二套锁，锁内避免长 I/O。
+- 修改后运行与改动相称的检查：`gofmt`、`go test ./...`、`GOOS=windows go vet ./...`、前端 `npm run typecheck` / `npm test` / `npm run build` 与 CI 全绿；Go 测试统一使用 `t.TempDir()`。CI 全绿不等于 Windows 11 实机验收通过。
 
-## 8. 后端开发规范
+## 8. 分支与 PR 流程
 
-- 代码模块化、可读；显式处理错误；长任务使用 context 取消；保护实例状态并发访问；不阻塞 UI 线程；校验全部外部输入。
-- 只操作 DeBrowser 自己启动并核验过的进程和自己管理的核心进程；Mihomo 子进程使用 Windows Job Object 防止孤儿。
-- 代理模块只使用 Mihomo 原生能力；负责界面、数据、绑定和配置生成，不重新实现代理引擎、规则引擎、DNS 或节点管理；不引入规则组、运行模式。
-- 部分成功必须如实说明（例如“已保存，重启核心后生效”），不得静默吞掉影响用户判断的错误。
-- 新增并发路径必须复用既有锁/状态所有者，不新造第二套锁；锁内避免长 IO。
+- `test`：日常测试分支。日常改动或重构从 `test` 拉取独立分支（如 `refactor/*`、`feature/*`、`fix/*`）。
+- `dev`：集成分支（`test → dev` 需项目负责人批准）。
+- `main`：稳定/发布分支（`dev → main` 需项目负责人决定）。
+- 不得直接向 `main` 或 `dev` 提交；未经批准不得合并、强推、改写历史或删除分支。
 
-## 9. 测试与质量
+## 9. 文档同步规则（全仓仅维护 6 份文档）
 
-- 修改后运行与改动相称的检查：`gofmt`、Go 测试、`GOOS=windows go vet` 与构建、前端类型检查、前端单元测试、前端生产构建、bindings 一致性。完整命令见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
-- Go 测试使用 `t.TempDir()` 的数据库和目录，永不指向真实用户数据库。
-- CI 全绿不等于 Windows 11 实机验收通过；汇报时区分本地结果、CI 结果和实机验收。
-- 涉及 Windows 专项行为（窗口、进程、文件系统）的修改，要注明哪些已实机验证、哪些只能由 CI 或后续验收确认。
-
-## 10. 分支与 PR 流程
-
-- `test`：日常测试分支。日常改动在 test 上，或从 test 拉 `feature/*`、`fix/*`、`chore/*` 分支。
-- `dev`：集成分支。test 合入 dev 需项目负责人批准。
-- `main`：稳定/发布分支。dev 合入 main 由项目负责人决定后再合。
-- 不得直接向 `main` 或 `dev` 提交；一个 PR 只做一件事；未经批准不得合并、强推、改写历史或删除分支。
-- 开工前核对 PR 状态与 base/head、目标分支最新 HEAD、本地工作区是否干净、本地与远程是否同步；基线不一致先报告，不自行调整。
-
-## 11. 文档同步规则
-
-**代码变更必须在同一个 PR/提交里更新对应文档。** 不允许“代码是事实，文档以后再说”。
+**代码变更必须在同一个 PR/提交中更新对应文档。** 本仓库只保留以下 6 份文档：
 
 | 文档 | 负责内容 |
 | --- | --- |
-| `README.md` | 产品定位、功能列表、系统要求、基本使用、数据目录；保持简短 |
-| `docs/ARCHITECTURE.md` | 系统框架、前后端设计规范、运行机制、安全边界 |
-| `docs/DATABASE.md` | 表结构、约束、索引、迁移规则、迁移前备份 |
-| `docs/DEVELOPMENT.md` | 环境、命令、测试、CI、构建、分支流程 |
-| `CHANGELOG.md` | 用户能感知的功能、行为、修复变化 |
-| `AGENTS.md` | 工程规则、产品约束、分支流程、文档同步规则 |
+| `README.md` | 产品定位、功能列表、系统要求、基本使用、便携数据目录与文档导航 |
+| `AGENTS.md` | 工程规则、锁定技术栈、架构与安全红线、分支流程与文档同步规则 |
+| `docs/ARCHITECTURE.md` | 系统概览、目录结构、前后端通信规范、全链路运行机制与安全边界 |
+| `docs/FRONTEND.md` | 前端目录、设计 Token、交互规范、数据流与前端命令/测试 |
+| `docs/BACKEND.md` | 后端分层、7 服务职责、锁层级与并发不变量、Go 测试与 Windows 构建命令 |
+| `docs/DATABASE.md` | SQLite 配置、表结构/索引、迁移规则与迁移前备份、数据安全边界 |
 
-规则：
+## 10. Agent 执行规则
 
-- 改变行为、数据库结构、bindings/API、UI 规范、命令、CI、目录结构或工作流，必须更新对应文档。
-- 新增/删除/重命名文档时，同步更新所有引用链接。
-- PR 描述必须列出文档变更；确实不影响文档时，要说明原因。
-- 发现文档与代码冲突，视为缺陷，在同一变更中修正；不能以“代码为准”留到以后。
-
-## 12. Agent 执行规则
-
-- 范围、设计、任务由项目负责人决定；Agent 按指令执行、核对基线、如实汇报，不自行提出替代方案或扩大范围。
-- 指令缺失、矛盾或无法执行时，停下并报告具体阻塞点。
-- 涉及数据安全、便携架构或迁移兼容性的设计问题，先说明风险并等待决定；不得单方面采用可能造成数据丢失的方案。
-- 每轮以可核查证据收尾：变更文件清单、实际运行的检查及结果、未完成事项与限制。完成一轮后停下等待审查，不自行开启下一阶段。
-- 不未经询问创建或选择 LICENSE。
-- 本文档与仓库其他文档冲突时，报告冲突并在同一变更中修正文档，不以“代码优先”作为保留过期文档的理由。
+- 范围与任务由项目负责人决定；指令缺失、矛盾或环境受限时，先报告具体阻塞点。
+- 涉及数据安全、便携架构或迁移兼容性的设计变更，先说明风险并等待决定。
+- 每轮以可核查证据收尾：变更文件清单、实际运行的检查及结果、未完成事项与限制；完成一轮后停下等待审查。

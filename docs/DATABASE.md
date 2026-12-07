@@ -1,188 +1,147 @@
-# DeBrowser 数据库
+# 数据库文档
 
-本文档记录 DeBrowser 当前实际使用的数据库结构、SQLite 配置、迁移规则与备份机制。系统架构见 [ARCHITECTURE.md](ARCHITECTURE.md)，开发与测试见 [DEVELOPMENT.md](DEVELOPMENT.md)。
+本文档描述 DeBrowser 的 SQLite 数据库配置、迁移与备份机制、当前 Schema（`0001_baseline.sql`）以及仓储层访问约束，严格对应 `refactor/debrowser-100x` 当前代码。
 
-## 1. 概览
+## 1. 引擎与连接配置
 
-- 引擎：SQLite，纯 Go 驱动 `modernc.org/sqlite`，不需要 CGO。
-- 文件：`data/debrowser.db`，路径只来自 `internal/paths`，没有 AppData 回退。
-- 当前产品实际使用 **8 张表**：`browser_instances`、`external_browsers`、`bookmark_nodes`、`instance_runtime`、`profile_counter`、`proxy_sources`、`proxy_nodes`、`instance_proxy_bindings`。
-- 浏览器 Profile 内容（Cookie、历史、书签文件等）永不进入数据库，只保存实例与文件夹的绑定关系。
+实现位于 `internal/database/database.go`，驱动为纯 Go 实现的 `modernc.org/sqlite v1.62.0`（无需 CGO）。
 
-## 2. SQLite 配置
+- **唯一打开入口**：`database.OpenWithOptions(path string, opts OpenOptions)`（历史无参包装已移除）。
+- **连接池配置**：`db.SetMaxOpenConns(1)`，单连接串行化访问以避免 SQLite 写锁竞争与连接级 PRAGMA 漂移。
+- **固定 PRAGMA**：
+  - `PRAGMA journal_mode = WAL;`
+  - `PRAGMA synchronous = FULL;`
+  - `PRAGMA foreign_keys = ON;`
+  - `PRAGMA busy_timeout = 5000;`
 
-在 `internal/database/database.go` 中，每个连接设置：
+## 2. 迁移与安全备份机制
 
-| Pragma | 值 | 原因 |
+- **迁移元数据表**：`schema_migrations`（由 `internal/database` 自动建表并维护已应用版本）。
+- **迁移脚本位置**：`internal/database/migrations/`，通过 `//go:embed` 编入二进制。当前仅包含基线脚本 `0001_baseline.sql`。
+- **升级前强制备份与完整性校验**：
+  - 当检测到存在待执行的迁移脚本且目标数据库非新建时，先使用 `VACUUM INTO` 生成一致性快照备份，再执行 `PRAGMA integrity_check` 校验。
+  - 只有备份与校验通过后才在事务中按版本号顺序执行迁移，确保升级失败可回滚且有可用备份。
+
+## 3. 业务表结构（`0001_baseline.sql`）
+
+当前数据库共包含 **8 张业务表** + **1 张迁移记录表（`schema_migrations`）**。
+
+### 3.1 `browser_instances`（浏览器实例）
+
+| 列名 | 类型与约束 | 说明 |
 | --- | --- | --- |
-| `journal_mode` | `WAL` | 读者不阻塞写者；崩溃安全 |
-| `synchronous` | `FULL` | 低写入率的本地元数据，用少量提交成本换持久性 |
-| `foreign_keys` | `1` | SQLite 默认不执行外键，引用完整性依赖它 |
-| `busy_timeout` | `5000` | 短暂锁竞争等待而不是立即失败 |
+| `id` | `TEXT PRIMARY KEY` | 实例唯一 ID |
+| `name` | `TEXT NOT NULL UNIQUE` | 实例名称（全局唯一） |
+| `kernel_id` | `TEXT NOT NULL DEFAULT ''` | 关联的外部浏览器内核 ID |
+| `kernel_name` | `TEXT NOT NULL DEFAULT ''` | 内核名称冗余快照 |
+| `kernel_version` | `TEXT NOT NULL DEFAULT ''` | 内核版本冗余快照 |
+| `user_data_dir` | `TEXT NOT NULL UNIQUE` | Profile 目录路径（全局唯一） |
+| `status` | `TEXT NOT NULL DEFAULT 'stopped' CHECK (status IN ('stopped', 'running', 'error'))` | 持久化状态（内存过渡态 `starting`/`stopping` 不落库） |
+| `start_url` | `TEXT NOT NULL DEFAULT ''` | 启动时自动打开的 URL |
+| `sort_order` | `INTEGER NOT NULL DEFAULT 0` | 列表展示排序值 |
+| `created_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | 创建时间（UTC） |
+| `updated_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | 更新时间（UTC） |
 
-连接池限制为 **1 个打开连接**：SQLite 只有一个写者，单连接保证 pragma 对每条语句生效。
+- **索引**：`idx_instances_status (status)`
 
-通用约定：
+### 3.2 `instance_runtime`（实例运行态进程快照）
 
-- 主键是应用生成的 UUID（TEXT）。
-- 时间戳是 UTC 文本（`datetime('now')`）；更新时由仓储层刷新 `updated_at`。
-- 不使用 ORM；核心 SQL 全部在 `internal/store`。
-- 多行原子操作通过 `Store.WithTx`，嵌套事务被拒绝。
+| 列名 | 类型与约束 | 说明 |
+| --- | --- | --- |
+| `instance_id` | `TEXT PRIMARY KEY REFERENCES browser_instances (id) ON DELETE CASCADE` | 关联实例 ID（级联删除） |
+| `pid` | `INTEGER NOT NULL` | 浏览器主进程 PID |
+| `process_created_at` | `INTEGER NOT NULL` | 进程创建时间戳（防 PID 复用误杀） |
+| `platform` | `TEXT NOT NULL DEFAULT ''` | 平台标识 |
+| `executable_path` | `TEXT NOT NULL DEFAULT ''` | 启动时使用的内核路径 |
+| `user_data_dir` | `TEXT NOT NULL DEFAULT ''` | 启动时使用的 Profile 目录 |
+| `started_at` | `TEXT NOT NULL DEFAULT ''` | 启动时间字符串 |
 
-## 3. 当前表结构
+### 3.3 `profile_counter`（Profile 序列计数器）
 
-### 3.1 `browser_instances`
+| 列名 | 类型与约束 | 说明 |
+| --- | --- | --- |
+| `id` | `INTEGER PRIMARY KEY CHECK (id = 1)` | 单行约束（固定为 `1`） |
+| `next_seq` | `INTEGER NOT NULL` | 下一个自动分配的 Profile 序号（初始值为 `1`） |
 
-每个浏览器实例一行。
+### 3.4 `external_browsers`（外部浏览器内核注册）
 
-| 列 | 说明 |
-| --- | --- |
-| `id` | 主键，UUID |
-| `name` | 实例名，UNIQUE |
-| `kernel_id` | 关联的 `external_browsers.id`；无关联时为空 |
-| `kernel_name` | 关联时的名称快照，用于显示 |
-| `kernel_version` | 保留的旧版版本文本，当前不写入新值 |
-| `user_data_dir` | 实例文件相对路径，如 `profiles/P-1`；UNIQUE，实例与文件夹一对一 |
-| `status` | `stopped` / `running` / `error`，由运行时按已核验的进程事实写入 |
-| `start_url` | 可选起始页 |
-| `sort_order` | 显示顺序 |
-| `created_at`、`updated_at` | 时间戳 |
+| 列名 | 类型与约束 | 说明 |
+| --- | --- | --- |
+| `id` | `TEXT PRIMARY KEY` | 内核唯一 ID |
+| `name` | `TEXT NOT NULL` | 显示名称 |
+| `executable_path` | `TEXT NOT NULL` | 可执行文件路径 |
+| `created_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | 创建时间 |
+| `updated_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | 更新时间 |
 
-索引：`status`；`name` 与 `user_data_dir` 唯一。
+- **唯一索引**：`idx_external_browsers_path ON external_browsers (executable_path)`
 
-`starting` / `stopping` 只是内存过渡状态，不落库；`unknown`（无法确认）也不落库，由“`running` 行 + 未能通过身份核验的 `instance_runtime` 记录”推导。
+### 3.5 `bookmark_nodes`（集中式书签库节点）
 
-### 3.2 `external_browsers`
+| 列名 | 类型与约束 | 说明 |
+| --- | --- | --- |
+| `id` | `TEXT PRIMARY KEY` | 节点 ID |
+| `kind` | `TEXT NOT NULL CHECK (kind IN ('bookmark', 'folder'))` | 节点类型：书签或文件夹 |
+| `name` | `TEXT NOT NULL` | 标题/名称 |
+| `url` | `TEXT NOT NULL DEFAULT ''` | 书签 URL（文件夹为空） |
+| `parent_id` | `TEXT REFERENCES bookmark_nodes (id)` | 父节点 ID（根节点为 `NULL`） |
+| `sort_order` | `INTEGER NOT NULL DEFAULT 0` | 同级排序值 |
+| `created_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | 创建时间 |
+| `updated_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | 更新时间 |
 
-用户手动登记的浏览器路径。
+- **索引**：`idx_bookmark_nodes_parent_order (parent_id, sort_order, created_at)`
 
-| 列 | 说明 |
-| --- | --- |
-| `id` | 主键，UUID |
-| `name` | 从文件名派生的显示名 |
-| `executable_path` | 用户选择的绝对路径，UNIQUE |
-| `created_at`、`updated_at` | 时间戳 |
+### 3.6 `proxy_sources`（代理源）
 
-同一路径重复登记返回既有记录；移除登记只删除这一行，被实例引用的登记由服务层拒绝移除。
+| 列名 | 类型与约束 | 说明 |
+| --- | --- | --- |
+| `id` | `TEXT PRIMARY KEY` | 代理源 ID |
+| `name` | `TEXT NOT NULL` | 代理源名称 |
+| `kind` | `TEXT NOT NULL CHECK (kind IN ('subscription', 'file'))` | 类型：订阅 URL 或本地文件 |
+| `subscription_url` | `TEXT NOT NULL DEFAULT ''` | 订阅地址（文件源为空） |
+| `file_name` | `TEXT NOT NULL DEFAULT ''` | 导入文件名（订阅源为空） |
+| `created_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | 创建时间 |
+| `updated_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | 更新时间 |
 
-### 3.3 `bookmark_nodes`
+### 3.7 `proxy_nodes`（代理节点）
 
-DeBrowser 书签资源库的树。
+| 列名 | 类型与约束 | 说明 |
+| --- | --- | --- |
+| `id` | `TEXT PRIMARY KEY` | 节点 ID |
+| `source_id` | `TEXT NOT NULL REFERENCES proxy_sources (id) ON DELETE CASCADE` | 所属代理源（删除源时级联删除节点） |
+| `name` | `TEXT NOT NULL` | 节点名称（同源下唯一：`UNIQUE (source_id, name)`） |
+| `config_json` | `TEXT NOT NULL` | 序列化后的 mihomo 节点配置 JSON |
+| `created_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | 创建时间 |
 
-| 列 | 说明 |
-| --- | --- |
-| `id` | 主键，UUID |
-| `kind` | `bookmark` / `folder`，CHECK |
-| `name` | 名称 |
-| `url` | 书签 URL；文件夹为空串 |
-| `parent_id` | 父节点，NULL 表示根级；外键 → 自身 |
-| `sort_order` | 同级顺序 |
-| `created_at`、`updated_at` | 时间戳 |
+- **索引**：`idx_proxy_nodes_source (source_id, name)`
 
-索引：`(parent_id, sort_order, created_at)`。文件夹循环由服务层阻止；删除文件夹时服务层在事务内自底向上删除子树。
+### 3.8 `instance_proxy_bindings`（实例代理绑定）
 
-### 3.4 `instance_runtime`
+| 列名 | 类型与约束 | 说明 |
+| --- | --- | --- |
+| `instance_id` | `TEXT PRIMARY KEY REFERENCES browser_instances (id) ON DELETE CASCADE` | 绑定实例 ID（每实例至多一条绑定，删除实例级联清理） |
+| `node_id` | `TEXT NOT NULL REFERENCES proxy_nodes (id) ON DELETE CASCADE` | 绑定代理节点 ID（删除节点级联清理） |
+| `listen_port` | `INTEGER NOT NULL UNIQUE CHECK (listen_port BETWEEN 1024 AND 65535)` | 独占本地监听端口 |
+| `created_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | 创建时间 |
+| `updated_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | 更新时间 |
 
-每个已启动且尚未观察到退出的实例一行，记录浏览器主进程身份。
+## 4. 关系与级联删除图
 
-| 列 | 说明 |
-| --- | --- |
-| `instance_id` | 主键，外键 → `browser_instances(id)`，`ON DELETE CASCADE` |
-| `pid` | 进程 ID |
-| `process_created_at` | 进程创建时间；PID 会复用，必须与创建时间一起使用 |
-| `platform` | 平台 |
-| `executable_path` | 可执行路径 |
-| `user_data_dir` | 启动时的 Profile 绝对路径 |
-| `started_at` | 启动时间 |
+```text
+browser_instances (id)
+  ├── 1:0..1 ──▶ instance_runtime (instance_id)          [ON DELETE CASCADE]
+  └── 1:0..1 ──▶ instance_proxy_bindings (instance_id)   [ON DELETE CASCADE]
 
-进程退出或启动对账证明记录失效时删除。身份无法确认时记录保留，实例推导为 `unknown`。进程跟踪建立失败且退出无法确认时，`process_created_at` 写 0，永远无法完整核验，只用于保持“无法确认”冻结状态。
+proxy_sources (id)
+  └── 1:N    ──▶ proxy_nodes (source_id)                 [ON DELETE CASCADE]
+                    └── 1:N ──▶ instance_proxy_bindings (node_id) [ON DELETE CASCADE]
 
-### 3.5 `profile_counter`
+bookmark_nodes (id) ── self-ref ──▶ bookmark_nodes (parent_id)
+external_browsers (id)          (逻辑关联 browser_instances.kernel_id，删除时由事务清理)
+profile_counter (id = 1)        (独立单行序列)
+```
 
-默认 Profile 编号的持久计数器，单行。
+## 5. 仓储层（`internal/store`）关键约定
 
-| 列 | 说明 |
-| --- | --- |
-| `id` | 固定为 1，CHECK |
-| `next_seq` | 下一个 P-&lt;n&gt; 编号，只增不减 |
-
-删除实例或文件夹不会回收编号；分配时还会跳过已被绑定或已存在于磁盘的候选名。
-
-### 3.6 `proxy_sources`
-
-导入的代理配置来源。
-
-| 列 | 说明 |
-| --- | --- |
-| `id` | 主键，UUID |
-| `name` | 来源名称 |
-| `kind` | `subscription` / `file`，CHECK |
-| `subscription_url` | 订阅地址（便携明文存储，Go 模型标记 `json:"-"` 不向前端序列化）；本地文件来源为空 |
-| `file_name` | 本地文件来源在 `data/mihomo/sources/` 中副本的文件名；订阅来源为空 |
-| `created_at`、`updated_at` | 时间戳 |
-
-### 3.7 `proxy_nodes`
-
-从来源解析出的节点。
-
-| 列 | 说明 |
-| --- | --- |
-| `id` | 主键，UUID |
-| `source_id` | 外键 → `proxy_sources(id)`，`ON DELETE CASCADE` |
-| `name` | 节点名 |
-| `config_json` | 节点完整定义（便携明文 JSON 存储，Go 模型标记 `json:"-"` 不向前端序列化） |
-| `created_at` | 时间戳 |
-
-`UNIQUE(source_id, name)`；索引 `(source_id, name)`。不同来源的同名节点是不同行。节点身份就是行本身。
-
-### 3.8 `instance_proxy_bindings`
-
-全产品唯一一份实例 → 节点绑定，代理页与实例页共用。
-
-| 列 | 说明 |
-| --- | --- |
-| `instance_id` | 主键，外键 → `browser_instances(id)`，`ON DELETE CASCADE` |
-| `node_id` | 外键 → `proxy_nodes(id)`，`ON DELETE CASCADE` |
-| `listen_port` | UNIQUE，CHECK 1024–65535；创建时从 21001 起分配最低空闲端口，生命周期内不变 |
-| `created_at`、`updated_at` | 时间戳 |
-
-删除实例、节点或来源（经节点级联）时绑定随之删除，不留孤立记录。
-
-### 3.9 内部表 `schema_migrations`
-
-由 `internal/database` 自动创建，记录已应用的迁移：
-
-| 列 | 说明 |
-| --- | --- |
-| `version` | 迁移版本 |
-| `name` | 迁移文件名 |
-| `applied_at` | 应用时间 |
-
-它不属于业务表，不计入上面的 8 张表。
-
-## 4. 迁移机制
-
-- SQL 文件位于 `internal/database/migrations/`，命名 `NNNN_description.sql`，嵌入二进制，启动时按版本顺序应用。
-- 每个迁移在自己的事务中运行，并与 `schema_migrations` 的记录同事务：失败不留半应用 schema，重启不重复应用。
-- 已合并的迁移只追加，不修改、不删除；修正以新迁移交付。
-- 当前只有一份 `0001_baseline.sql`，它就是正式版的初始 schema；之后的新结构按版本追加迁移。
-- 正式发布后，升级只保证已发布版本之间的兼容；内部测试版本不承诺兼容，测试库可直接删除重建。
-
-## 5. 迁移前备份
-
-迁移是本地数据库风险最高的时刻，升级前保护数据：
-
-- 存在待执行迁移且数据库已有已应用迁移时，在第一个待执行迁移前把备份写入 `data/backups/`：`debrowser-pre-migration-<UTC>-from-v<current>-to-v<target>.db`。
-- 备份使用 `VACUUM INTO` 产生事务一致的快照（包含仍在 WAL 中的数据），不直接复制 `.db` 文件。
-- 快照在迁移继续前经 `PRAGMA integrity_check` 验证；备份失败则中止迁移并明确报错，既有数据库不受影响。
-- 全新数据库跳过备份。
-
-迁移前快照是数据层内部的安全设施，不是面向用户的备份/恢复功能。
-
-## 6. 数据约束与安全
-
-- 永不把浏览器 Cookie 或 Profile 内容存入 SQLite；数据库只保存实例与文件夹的绑定关系（相对路径）。
-- 订阅地址（`proxy_sources.subscription_url`）与节点完整定义（`proxy_nodes.config_json`）以便携明文形式保存在本地 `data/debrowser.db` 中，不依赖绑定单机的加密机制，确保整个应用文件夹复制到其他电脑后可直接运行。
-- 上述敏感字段在 Go 模型中均标记 `json:"-"`，不向前端 bindings 序列化，且禁止写入日志或错误文本。
-- 用户数据库、`*.db-wal`、`*.db-shm` 永不提交到 Git。
-- 日志与用户设置不进数据库：日志在 `data/logs/`，设置在 `config/settings.json`（主题、日志容量）。
+1. **状态字段职责隔离**：`store.UpdateInstance` 仅更新实例元信息，**绝不写入 `status`**；实例运行状态变更统一通过专用状态更新接口完成，避免编辑表单与后台进程退出回调相互覆盖。
+2. **多步写操作事务化**：跨表或多步校验写入（如 `BrowserService.RemoveBrowserRegistration`、`BookmarkService.updateLibraryNode`、代理源刷新替换节点等）统一通过 `Store.WithTx` 执行，保证原子性。
+3. **迁移追加原则**：`0001_baseline.sql` 作为基线不可破坏性修改；后续 Schema 或索引演进须按 `0002_*.sql`、`0003_*.sql` 顺序追加新迁移文件，并补充 `internal/database` 与 `internal/store` 测试。
