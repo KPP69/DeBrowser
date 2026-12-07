@@ -30,8 +30,9 @@ type SyncService struct {
 	instances *InstanceService
 	Auditor   *logging.System
 
-	mu   sync.Mutex
-	sess *syncSession
+	startStopMu sync.Mutex
+	mu          sync.Mutex
+	sess        *syncSession
 
 	// Window arrangement state, usable with or without a
 	// session. savedPlacements keeps each arranged window's
@@ -117,6 +118,8 @@ const (
 // failed and does not block the others; a master failure
 // aborts the whole start with everything cleaned up.
 func (s *SyncService) StartSync(operationID string, masterID string, followerIDs []string) (SyncStateView, error) {
+	s.startStopMu.Lock()
+	defer s.startStopMu.Unlock()
 	op := beginOp(s.Auditor, operationID, "多开同步", "start", "instance", masterID)
 	view, err := s.start(masterID, followerIDs)
 	finishOp(op, err)
@@ -332,6 +335,8 @@ func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 
 // StopSync ends the session and releases every resource.
 func (s *SyncService) StopSync(operationID string) (SyncStateView, error) {
+	s.startStopMu.Lock()
+	defer s.startStopMu.Unlock()
 	op := beginOp(s.Auditor, operationID, "多开同步", "stop", "", "")
 	sess := s.current()
 	if sess == nil {
@@ -461,7 +466,7 @@ func (s *SyncService) state() SyncStateView {
 		PhaseCode:    code,
 		MasterID:     sess.masterID,
 		MasterName:   names[sess.masterID],
-		MirrorActive: sess.masterHWND != 0,
+		MirrorActive: sess.hasMasterHWND(),
 		Participants: []SyncParticipantView{},
 	}
 	view.Participants = append(view.Participants, SyncParticipantView{
@@ -482,4 +487,10 @@ func (s *SyncService) state() SyncStateView {
 		view.Participants = append(view.Participants, p)
 	}
 	return view
+}
+
+func (sess *syncSession) hasMasterHWND() bool {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.masterHWND != 0
 }

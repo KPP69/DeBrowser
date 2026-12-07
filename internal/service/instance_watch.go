@@ -98,6 +98,14 @@ type procWatch struct {
 // still verifying its process — is only observed: the start
 // operation owns the outcome until it marks the watch
 // persisted.
+func (s *InstanceService) startWatchProcess(instanceID string, w *procWatch) {
+	s.watchWG.Add(1)
+	go func() {
+		defer s.watchWG.Done()
+		s.watchProcess(instanceID, w)
+	}()
+}
+
 func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 	// A panic in any watcher must not take the whole application
 	// down; record it and let the instance be reconciled later.
@@ -107,7 +115,12 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 				"stack", string(debug.Stack()))
 		}
 	}()
-	<-w.proc.Exited()
+	select {
+	case <-w.proc.Exited():
+	case <-s.shutdownCh:
+		close(w.done)
+		return
+	}
 	s.rtMu.Lock()
 	if s.procs[instanceID] == w {
 		delete(s.procs, instanceID)
@@ -173,10 +186,20 @@ func (s *InstanceService) detachWatch(id string, w *procWatch, persisted bool) {
 	if s.procs[id] == w {
 		delete(s.procs, id)
 	}
+	alreadyExited := w.exited
 	if persisted {
 		w.persisted = true
 	}
 	s.rtMu.Unlock()
+	// INV-01: if the process already exited before persisted was set,
+	// watchProcess skipped cleanup; settle it now so unknown never sticks.
+	if persisted && alreadyExited {
+		c, cancel := ctx()
+		defer cancel()
+		_ = s.store.DeleteInstanceRuntime(c, id)
+		_ = s.store.SetInstanceStatus(c, id, model.StatusStopped)
+		s.clearUnverifiedMark(id)
+	}
 }
 
 // holdUnconfirmedInstance puts an instance whose browser may

@@ -63,9 +63,7 @@ func (s *InstanceService) rollbackCreatedDir(abs string) {
 // (the instance was never started), an empty folder is created at
 // the new name instead — there is no data to move.
 func (s *InstanceService) renameProfileDir(c context.Context, inst model.Instance, newName string) (string, func() error, error) {
-	// The move must not race a bookmark read/write or a launch.
-	unlock := s.lockInstanceFiles(inst.ID)
-	defer unlock()
+	// Caller (updateInstance) already holds lockInstanceFiles(inst.ID).
 	if err := s.validateProfileName(newName); err != nil {
 		return "", nil, err
 	}

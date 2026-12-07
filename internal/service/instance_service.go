@@ -54,10 +54,14 @@ type InstanceService struct {
 	// effective status is "unknown" (a safe hold) while their
 	// persisted status stays "running" with the runtime record
 	// kept, so the next startup reconciles them again.
-	rtMu       sync.Mutex
-	procs      map[string]*procWatch
-	transient  map[string]model.InstanceStatus
-	unverified map[string]unverifiedKind
+	rtMu         sync.Mutex
+	procs        map[string]*procWatch
+	transient    map[string]model.InstanceStatus
+	unverified   map[string]unverifiedKind
+	recovering   map[string]bool
+	watchWG      sync.WaitGroup
+	shutdownCh   chan struct{}
+	shutdownOnce sync.Once
 	// fileMu serializes operations that decide about an instance's
 	// profile folder: starting its browser, deleting/renaming the
 	// folder, and reading or writing its bookmark file. The gate
@@ -65,7 +69,7 @@ type InstanceService struct {
 	// under the same per-instance lock, otherwise a bookmark write
 	// can race a browser launch and the browser overwrites it.
 	fileMu   sync.Mutex
-	fileLock map[string]*sync.Mutex
+	fileLock map[string]*refFileLock
 	// reconcileEvents accumulates the outcomes of the startup
 	// runtime reconciliation (which runs in the constructor,
 	// before the Auditor is wired) so ReportReconciliation can
@@ -104,7 +108,9 @@ func newInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger, 
 		procs:      map[string]*procWatch{},
 		transient:  map[string]model.InstanceStatus{},
 		unverified: map[string]unverifiedKind{},
-		fileLock:   map[string]*sync.Mutex{},
+		recovering: map[string]bool{},
+		shutdownCh: make(chan struct{}),
+		fileLock:   map[string]*refFileLock{},
 	}
 	s.deleteRecord = s.store.DeleteInstance
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -347,6 +353,8 @@ func (s *InstanceService) UpdateInstance(operationID string, input UpdateInstanc
 }
 
 func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.Operation) (model.Instance, error) {
+	unlock := s.lockInstanceFiles(input.ID)
+	defer unlock()
 	name := strings.TrimSpace(input.Name)
 	if name == "" {
 		return model.Instance{}, fmt.Errorf("实例名称不能为空")
@@ -485,4 +493,17 @@ func mapConstraintError(err error) error {
 	default:
 		return err
 	}
+}
+
+// ServiceShutdown drains all active process watcher goroutines before
+// the database and logging system close. DeBrowser never closes user
+// browsers on exit; watchers simply detach cleanly.
+func (s *InstanceService) ServiceShutdown() error {
+	s.shutdownOnce.Do(func() {
+		if s.shutdownCh != nil {
+			close(s.shutdownCh)
+		}
+	})
+	s.watchWG.Wait()
+	return nil
 }

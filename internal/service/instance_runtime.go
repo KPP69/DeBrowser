@@ -224,7 +224,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	s.rtMu.Lock()
 	s.procs[id] = w
 	s.rtMu.Unlock()
-	go s.watchProcess(id, w)
+	s.startWatchProcess(id, w)
 
 	// A process object is not proof of a running browser: the
 	// process must survive the settle window, and its verified
@@ -370,15 +370,30 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 		s.rtMu.Lock()
 	}
 	w, tracked := s.procs[id]
+	alreadyStopping := false
 	if tracked {
 		if s.transient[id] == model.StatusStarting {
 			s.rtMu.Unlock()
 			return fmt.Errorf("实例正在启动中")
 		}
-		s.transient[id] = model.StatusStopping
-		w.stopAsked = true
+		if s.transient[id] == model.StatusStopping {
+			alreadyStopping = true
+		} else {
+			s.transient[id] = model.StatusStopping
+			w.stopAsked = true
+		}
 	}
 	s.rtMu.Unlock()
+	if alreadyStopping {
+		select {
+		case <-w.done:
+			op.Step("关闭浏览器", logging.StatusSuccess, nil)
+			return nil
+		case <-time.After(stopConfirmTimeout):
+			op.Step("关闭浏览器", logging.StatusFailed, nil)
+			return fmt.Errorf("关闭未完成：浏览器未能正常退出，实例仍在运行")
+		}
+	}
 	if !tracked {
 		if s.effectiveStatus(inst) == model.StatusUnknown {
 			return fmt.Errorf("实例运行状态无法确认，不能执行关闭")

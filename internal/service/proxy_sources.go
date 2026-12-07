@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/store"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -126,15 +127,9 @@ func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 	if path == "" {
 		return SourceView{}, fmt.Errorf("未选择文件")
 	}
-	data, err := os.ReadFile(path)
+	data, err := readBoundedProxyFile(path)
 	if err != nil {
-		return SourceView{}, fmt.Errorf("读取文件失败：%w", err)
-	}
-	if len(data) == 0 {
-		return SourceView{}, fmt.Errorf("选择的文件为空")
-	}
-	if len(data) > proxyMaxSourceBytes {
-		return SourceView{}, fmt.Errorf("选择的文件过大（上限 32 MB）")
+		return SourceView{}, err
 	}
 	nodes, err := parseProxyNodes(data)
 	if err != nil {
@@ -214,15 +209,9 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 	if path == "" {
 		return SourceView{}, fmt.Errorf("未选择文件")
 	}
-	data, err := os.ReadFile(path)
+	data, err := readBoundedProxyFile(path)
 	if err != nil {
-		return SourceView{}, fmt.Errorf("读取文件失败：%w", err)
-	}
-	if len(data) == 0 {
-		return SourceView{}, fmt.Errorf("选择的文件为空")
-	}
-	if len(data) > proxyMaxSourceBytes {
-		return SourceView{}, fmt.Errorf("选择的文件过大（上限 32 MB）")
+		return SourceView{}, err
 	}
 	nodes, err := parseProxyNodes(data)
 	if err != nil {
@@ -397,4 +386,23 @@ func (s *ProxyService) ListSources() ([]SourceView, error) {
 		})
 	}
 	return out, nil
+}
+
+func readBoundedProxyFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取文件失败：%w", err)
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, proxyMaxSourceBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("读取文件失败：%w", err)
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("选择的文件为空")
+	}
+	if len(data) > proxyMaxSourceBytes {
+		return nil, fmt.Errorf("选择的文件过大（上限 32 MB）")
+	}
+	return data, nil
 }

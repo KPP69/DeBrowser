@@ -77,7 +77,7 @@ func newCategoryWriterAt(dir, prefix string, policy Policy, now func() time.Time
 		prefix:  prefix,
 		policy:  policy,
 		now:     now,
-		pattern: regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-(\d{4}-\d{2}-\d{2})(?:\.(\d{3}))?\.log$`),
+		pattern: regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-(\d{4}-\d{2}-\d{2})(?:\.(\d{3,}))?\.log$`),
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("logging: create log directory: %w", err)

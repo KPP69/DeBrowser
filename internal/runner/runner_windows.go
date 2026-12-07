@@ -33,12 +33,14 @@ const (
 )
 
 type winProcess struct {
-	pid       int
-	createdAt int64
-	handle    windows.Handle
-	exited    chan struct{}
-	exitCode  int32
-	waitOnce  sync.Once
+	pid          int
+	createdAt    int64
+	handleMu     sync.RWMutex
+	handle       windows.Handle
+	handleClosed bool
+	exited       chan struct{}
+	exitCode     int32
+	waitOnce     sync.Once
 }
 
 func filetimeTicks(ft windows.Filetime) int64 {
@@ -88,7 +90,12 @@ func (p *winProcess) watch(cmd *exec.Cmd) {
 				p.exitCode = -1
 			}
 			close(p.exited)
-			_ = windows.CloseHandle(p.handle)
+			p.handleMu.Lock()
+			if !p.handleClosed && p.handle != 0 {
+				_ = windows.CloseHandle(p.handle)
+				p.handleClosed = true
+			}
+			p.handleMu.Unlock()
 		}()
 	})
 }
@@ -212,8 +219,20 @@ func topLevelWindows(pid int) []uintptr {
 }
 
 func (p *winProcess) CloseGracefully(timeout time.Duration) error {
+	p.handleMu.RLock()
+	select {
+	case <-p.exited:
+		p.handleMu.RUnlock()
+		return nil
+	default:
+	}
+	if p.handleClosed {
+		p.handleMu.RUnlock()
+		return nil
+	}
 	windowsForProcess := topLevelWindows(p.pid)
 	if len(windowsForProcess) == 0 {
+		p.handleMu.RUnlock()
 		return ErrNoWindow
 	}
 	for _, hwnd := range windowsForProcess {
@@ -222,6 +241,7 @@ func (p *winProcess) CloseGracefully(timeout time.Duration) error {
 		// is the user's business, not something to bypass.
 		_, _, _ = procPostMessage.Call(hwnd, wmClose, 0, 0)
 	}
+	p.handleMu.RUnlock()
 	select {
 	case <-p.exited:
 		return nil

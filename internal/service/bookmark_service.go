@@ -123,7 +123,12 @@ func checkParent(byID map[string]model.BookmarkNode, parentID *string, selfID st
 	}
 	// Walk up from the prospective parent: meeting selfID means the
 	// move would create a cycle.
+	visited := map[string]bool{}
 	for cur := parent; ; {
+		if visited[cur.ID] {
+			return fmt.Errorf("检测到书签文件夹循环引用")
+		}
+		visited[cur.ID] = true
 		if selfID != "" && cur.ID == selfID {
 			return fmt.Errorf("不能将文件夹移动到它自身或其子文件夹中")
 		}
@@ -205,33 +210,35 @@ func (s *BookmarkService) updateLibraryNode(input UpdateLibraryNodeInput) (model
 	}
 	c, cancel := ctx()
 	defer cancel()
-	nodes, err := s.store.ListBookmarkNodes(c)
-	if err != nil {
-		return model.BookmarkNode{}, err
-	}
-	byID, _ := libraryIndex(nodes)
-	node, ok := byID[input.ID]
-	if !ok {
-		return model.BookmarkNode{}, fmt.Errorf("书签或文件夹不存在")
-	}
-	if err := checkParent(byID, input.ParentID, input.ID); err != nil {
-		return model.BookmarkNode{}, err
-	}
-	node.Name = name
-	if node.Kind == model.BookmarkKindBookmark {
-		if err := validateLibraryURL(input.URL); err != nil {
-			return model.BookmarkNode{}, err
+	var updated model.BookmarkNode
+	err := s.store.WithTx(c, func(tx *store.Store) error {
+		nodes, err := tx.ListBookmarkNodes(c)
+		if err != nil {
+			return err
 		}
-		node.URL = strings.TrimSpace(input.URL)
-	}
-	// Moving to another level appends at the end of that level;
-	// staying in place keeps the current order.
-	if parentKey(node.ParentID) != parentKey(input.ParentID) {
-		_, children := libraryIndex(nodes)
-		node.SortOrder = nextSortOrder(children[parentKey(input.ParentID)])
-	}
-	node.ParentID = input.ParentID
-	return s.store.UpdateBookmarkNode(c, node)
+		byID, children := libraryIndex(nodes)
+		node, ok := byID[input.ID]
+		if !ok {
+			return fmt.Errorf("书签或文件夹不存在")
+		}
+		if err := checkParent(byID, input.ParentID, input.ID); err != nil {
+			return err
+		}
+		node.Name = name
+		if node.Kind == model.BookmarkKindBookmark {
+			if err := validateLibraryURL(input.URL); err != nil {
+				return err
+			}
+			node.URL = strings.TrimSpace(input.URL)
+		}
+		if parentKey(node.ParentID) != parentKey(input.ParentID) {
+			node.SortOrder = nextSortOrder(children[parentKey(input.ParentID)])
+		}
+		node.ParentID = input.ParentID
+		updated, err = tx.UpdateBookmarkNode(c, node)
+		return err
+	})
+	return updated, err
 }
 
 // DeleteLibraryNodes deletes the selected nodes; folders take

@@ -49,6 +49,7 @@ var deniedAttrKeys = map[string]bool{
 var (
 	urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
 	kvSecretRe    = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[-_ ]?key)\s*[:=]\s*[^\s,;]+`)
+	bearerTokenRe = regexp.MustCompile(`(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+`)
 	longTokenRe   = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
 )
 
@@ -56,6 +57,7 @@ var (
 func ScrubErrorText(s string) string {
 	s = urlUserinfoRe.ReplaceAllString(s, "$1***@")
 	s = kvSecretRe.ReplaceAllString(s, "$1=***")
+	s = bearerTokenRe.ReplaceAllString(s, "$1 ***")
 	s = longTokenRe.ReplaceAllString(s, "***")
 	if len(s) > 512 {
 		s = truncateUTF8(s, 512) + "…"
@@ -101,10 +103,7 @@ func sanitizeAttr(a slog.Attr) (slog.Attr, bool) {
 		}
 		return a, true
 	case slog.KindString:
-		if key == "error" || key == "err" {
-			return slog.Attr{Key: a.Key, Value: slog.StringValue(ScrubErrorText(v.String()))}, true
-		}
-		return a, true
+		return slog.Attr{Key: a.Key, Value: slog.StringValue(ScrubErrorText(v.String()))}, true
 	default:
 		return a, true
 	}
@@ -132,7 +131,7 @@ func (h *guardHandler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h *guardHandler) Handle(ctx context.Context, r slog.Record) error {
-	clean := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
+	clean := slog.NewRecord(r.Time, r.Level, ScrubErrorText(r.Message), r.PC)
 	r.Attrs(func(a slog.Attr) bool {
 		if sa, ok := sanitizeAttr(a); ok {
 			clean.AddAttrs(sa)

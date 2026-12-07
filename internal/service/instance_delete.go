@@ -51,6 +51,8 @@ func (s *InstanceService) DeleteInstance(operationID string, id string) error {
 }
 
 func (s *InstanceService) deleteInstance(id string) error {
+	unlock := s.lockInstanceFiles(id)
+	defer unlock()
 	c, cancel := ctx()
 	defer cancel()
 	inst, err := s.store.GetInstance(c, id)
@@ -203,7 +205,7 @@ func (s *InstanceService) verifiedProfileTarget(stored string) (string, error) {
 	target := filepath.Join(s.layout.Data, filepath.FromSlash(stored))
 	cleanTarget := filepath.Clean(target)
 	cleanProfiles := filepath.Clean(s.layout.Profiles)
-	if cleanTarget == cleanProfiles || !strings.HasPrefix(cleanTarget, cleanProfiles+string(os.PathSeparator)) {
+	if !isStrictSubpath(cleanTarget, cleanProfiles) {
 		return "", fmt.Errorf("拒绝删除：目标路径不在 profiles 目录之内")
 	}
 	info, err := os.Lstat(cleanTarget)
@@ -224,8 +226,18 @@ func (s *InstanceService) verifiedProfileTarget(stored string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("拒绝删除：无法解析目标真实路径：%w", err)
 	}
-	if resolvedTarget == resolvedProfiles || !strings.HasPrefix(resolvedTarget, resolvedProfiles+string(os.PathSeparator)) {
+	if !isStrictSubpath(resolvedTarget, resolvedProfiles) {
 		return "", fmt.Errorf("拒绝删除：目标真实路径不在 profiles 目录之内")
 	}
 	return resolvedTarget, nil
+}
+
+// isStrictSubpath reports whether target is strictly inside root using
+// case-insensitive prefix comparison to match Windows NTFS path semantics.
+func isStrictSubpath(target, root string) bool {
+	if strings.EqualFold(target, root) {
+		return false
+	}
+	prefix := root + string(os.PathSeparator)
+	return len(target) > len(prefix) && strings.EqualFold(target[:len(prefix)], prefix)
 }

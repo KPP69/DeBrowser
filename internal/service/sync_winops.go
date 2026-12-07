@@ -260,8 +260,8 @@ func (s *SyncService) startMirror(sess *syncSession) {
 	sess.mu.Lock()
 	sess.lastMasterPl = &pl
 	sess.lastMasterScr = &scr
-	sess.mu.Unlock()
 	sess.masterHWND = masterHWND
+	sess.mu.Unlock()
 	for id := range sess.followersSnapshot() {
 		if hwnd, _, err := s.resolveWindow(id); err == nil && hwnd != 0 {
 			sess.followerHWNDs[id] = hwnd

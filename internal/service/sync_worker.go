@@ -272,10 +272,11 @@ func (w *followerWorker) dropMapping(masterTarget string) {
 // attached and ready; a creation that fails midway closes the
 // half-created target so no stray tab is left behind.
 func (w *followerWorker) ensureTarget(ctx context.Context, masterTarget, url string) (string, error) {
-	if t, ok := w.mappedTarget(masterTarget); ok {
+	w.mu.Lock()
+	if t, ok := w.mapping[masterTarget]; ok {
+		w.mu.Unlock()
 		return t, nil
 	}
-	w.mu.Lock()
 	if c, ok := w.creating[masterTarget]; ok {
 		w.mu.Unlock()
 		select {
@@ -292,6 +293,9 @@ func (w *followerWorker) ensureTarget(ctx context.Context, masterTarget, url str
 	target, err := w.createTarget(ctx, url)
 
 	w.mu.Lock()
+	if err == nil && target != "" {
+		w.mapping[masterTarget] = target
+	}
 	delete(w.creating, masterTarget)
 	c.target, c.err = target, err
 	close(c.done)

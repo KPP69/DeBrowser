@@ -81,6 +81,7 @@ export function useInstancesData(): InstancesData {
       pollFails.current = 0;
       setPollPaused(false);
     } catch {
+      if (seq !== listSeq.current) return;
       // A failed background refresh keeps the last known list;
       // after three consecutive failures polling pauses, so a
       // dead connection does not keep firing silent errors.
@@ -134,10 +135,12 @@ export function useInstancesData(): InstancesData {
     }
     try {
       const regs = await BrowserService.ListBrowsers();
+      if (seq !== listSeq.current) return;
       setBrowsers(regs ?? []);
       setBrowsersError(null);
       setBrowsersLoaded(true);
     } catch (err) {
+      if (seq !== listSeq.current) return;
       // A failed load is NOT "no registrations": browsersLoaded
       // stays false, editing stays disabled, and nothing about
       // existing associations is inferred or touched.
@@ -148,6 +151,7 @@ export function useInstancesData(): InstancesData {
     // it never touches instance or kernel data.
     try {
       const [nds, bds] = await Promise.all([ProxyService.ListNodes(), ProxyService.ListBindings()]);
+      if (seq !== listSeq.current) return;
       setProxyNodes(nds ?? []);
       const nextBindings = bds ?? [];
       lastBindingsJSON.current = JSON.stringify(nextBindings);

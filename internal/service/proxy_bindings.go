@@ -157,20 +157,22 @@ func WireProxy(inst *InstanceService, proxy *ProxyService) {
 // instance never silently falls back to direct.
 func (s *ProxyService) proxyPortForInstance(instanceID string) (int, error) {
 	ctx := context.Background()
+	s.mu.Lock()
 	b, err := s.store.GetProxyBinding(ctx, instanceID)
 	if errors.Is(err, store.ErrNotFound) {
+		s.mu.Unlock()
 		return 0, nil
 	}
 	if err != nil {
+		s.mu.Unlock()
 		return 0, fmt.Errorf("读取实例代理绑定失败：%w", err)
 	}
 	instName := instanceID
-	if inst, err := s.store.GetInstance(ctx, instanceID); err == nil {
+	if inst, ierr := s.store.GetInstance(ctx, instanceID); ierr == nil {
 		instName = inst.Name
 	}
-	s.mu.Lock()
 	running := false
-	if err := s.initCoreLocked(); err == nil {
+	if cerr := s.initCoreLocked(); cerr == nil {
 		running = s.coreRunningLocked()
 	}
 	s.mu.Unlock()
@@ -179,6 +181,13 @@ func (s *ProxyService) proxyPortForInstance(instanceID string) (int, error) {
 	}
 	if !mihomo.ProbeListener(b.ListenPort) {
 		return 0, fmt.Errorf("实例「%s」的代理监听端口 %d 未就绪，请重启代理核心后重试", instName, b.ListenPort)
+	}
+	// Re-verify binding under s.mu after probe to close TOCTOU window.
+	s.mu.Lock()
+	b2, err2 := s.store.GetProxyBinding(ctx, instanceID)
+	s.mu.Unlock()
+	if err2 != nil || b2.ListenPort != b.ListenPort || b2.NodeID != b.NodeID {
+		return 0, fmt.Errorf("实例「%s」的代理绑定在启动期间已变更，请重试启动", instName)
 	}
 	return b.ListenPort, nil
 }

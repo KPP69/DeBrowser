@@ -188,6 +188,9 @@ func run() error {
 		logSystem.RecordLifecycle("应用正常关闭", logging.StatusSuccess, nil)
 	}
 
+	// Drain instance watchers before closing the database or logging system.
+	_ = instanceService.ServiceShutdown()
+
 	// The app has fully stopped and its background loops are drained:
 	// nothing can touch the database any more, so close it now.
 	dbClosed = true

@@ -89,11 +89,11 @@ func (s *Store) ListInstances(ctx context.Context) ([]model.Instance, error) {
 func (s *Store) UpdateInstance(ctx context.Context, in model.Instance) (model.Instance, error) {
 	res, err := s.q.ExecContext(ctx, `UPDATE browser_instances SET
 		name = ?, kernel_id = ?, kernel_name = ?, kernel_version = ?,
-		user_data_dir = ?, status = ?, start_url = ?,
+		user_data_dir = ?, start_url = ?,
 		sort_order = ?, updated_at = datetime('now')
 		WHERE id = ?`,
 		in.Name, in.KernelID, in.KernelName, in.KernelVersion,
-		in.UserDataDir, string(in.Status), in.StartURL, in.SortOrder, in.ID)
+		in.UserDataDir, in.StartURL, in.SortOrder, in.ID)
 	if err != nil {
 		return model.Instance{}, fmt.Errorf("store: update instance: %w", err)
 	}

@@ -213,19 +213,23 @@ func (s *BrowserService) RemoveBrowserRegistration(operationID string, id string
 	// registration that no longer exists. Refuse with a clear
 	// message and keep both the registration and the instances
 	// untouched — removal never cascades into instance data.
-	if n, cerr := s.store.CountInstancesByKernelID(ctx, id); cerr != nil {
-		err = cerr
-		return err
-	} else if n > 0 {
-		err = fmt.Errorf("该内核正被 %d 个浏览器实例使用，无法移除登记。请先在这些实例中取消内核关联。", n)
-		return err
-	}
-	if derr := s.store.DeleteExternalBrowser(ctx, id); derr != nil {
-		if errors.Is(derr, store.ErrNotFound) {
-			err = fmt.Errorf("未找到该浏览器登记")
-		} else {
-			err = derr
+	err = s.store.WithTx(ctx, func(tx *store.Store) error {
+		n, cerr := tx.CountInstancesByKernelID(ctx, id)
+		if cerr != nil {
+			return cerr
 		}
+		if n > 0 {
+			return fmt.Errorf("该内核正被 %d 个浏览器实例使用，无法移除登记。请先在这些实例中取消内核关联。", n)
+		}
+		if derr := tx.DeleteExternalBrowser(ctx, id); derr != nil {
+			if errors.Is(derr, store.ErrNotFound) {
+				return fmt.Errorf("未找到该浏览器登记")
+			}
+			return derr
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	return nil

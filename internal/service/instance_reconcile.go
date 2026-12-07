@@ -23,9 +23,11 @@ type reconcileEvent struct {
 }
 
 func (s *InstanceService) noteReconcile(instanceID, action, status, detail string) {
+	s.rtMu.Lock()
 	s.reconcileEvents = append(s.reconcileEvents, reconcileEvent{
 		instanceID: instanceID, action: action, status: status, detail: detail,
 	})
+	s.rtMu.Unlock()
 }
 
 // ReportReconciliation flushes the startup runtime reconciliation
@@ -40,14 +42,17 @@ func (s *InstanceService) reportReconciliation() {
 	if s.Auditor == nil {
 		return
 	}
-	for _, ev := range s.reconcileEvents {
+	s.rtMu.Lock()
+	events := append([]reconcileEvent(nil), s.reconcileEvents...)
+	s.reconcileEvents = nil
+	s.rtMu.Unlock()
+	for _, ev := range events {
 		meta := map[string]string{"instance_id": ev.instanceID}
 		if ev.detail != "" {
 			meta["detail"] = ev.detail
 		}
 		s.Auditor.RecordRuntime("浏览器实例", ev.action, ev.status, meta)
 	}
-	s.reconcileEvents = nil
 }
 
 // reconcileRuntimeAtStartup brings persisted state in line with
@@ -197,7 +202,7 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		s.procs[inst.ID] = w
 		s.rtMu.Unlock()
 		_ = s.store.SetInstanceStatus(c, inst.ID, model.StatusRunning)
-		go s.watchProcess(inst.ID, w)
+		s.startWatchProcess(inst.ID, w)
 		s.noteReconcile(inst.ID, "启动时重新识别运行中的实例", logging.StatusSuccess, "")
 		s.log.Info("re-attached to running browser instance", "id", inst.ID, "pid", rt.PID, "cdpPort", cdpPort)
 	case verifyGone, verifyNotOurs:
@@ -230,6 +235,18 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 // has since exited or become verifiable the user can start/stop it
 // without restarting DeBrowser.
 func (s *InstanceService) tryRecoverUnverified(c context.Context, id string) {
+	s.rtMu.Lock()
+	if s.recovering[id] {
+		s.rtMu.Unlock()
+		return
+	}
+	s.recovering[id] = true
+	s.rtMu.Unlock()
+	defer func() {
+		s.rtMu.Lock()
+		delete(s.recovering, id)
+		s.rtMu.Unlock()
+	}()
 	rt, err := s.store.GetInstanceRuntime(c, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
