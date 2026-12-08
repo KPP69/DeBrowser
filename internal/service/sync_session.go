@@ -13,9 +13,10 @@ import (
 
 // syncSession is one running synchronization session.
 type syncSession struct {
-	id       string
-	masterID string
-	master   SyncRuntimeInfo
+	id            string
+	masterID      string
+	master        SyncRuntimeInfo
+	onStateChange func()
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -114,6 +115,9 @@ func (sess *syncSession) setSystemPause(reason string, on bool) {
 		// Resuming from a system pause: re-confirm the active
 		// target before events flow again.
 		sess.refreshActive()
+	}
+	if sess.onStateChange != nil {
+		sess.onStateChange()
 	}
 }
 
@@ -300,11 +304,14 @@ func viewportOf(client *cdp.Client, track *pageTracker, targetID string) (float6
 
 func (sess *syncSession) noteFollowerFailed(id, reason string) {
 	sess.mu.Lock()
-	defer sess.mu.Unlock()
 	if sess.failedFollowers == nil {
 		sess.failedFollowers = map[string]string{}
 	}
 	sess.failedFollowers[id] = reason
+	sess.mu.Unlock()
+	if sess.onStateChange != nil {
+		sess.onStateChange()
+	}
 }
 
 // pauseReasonText describes why the session is not in the

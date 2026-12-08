@@ -57,48 +57,62 @@ func SelectorGroupName(port int) string {
 	return fmt.Sprintf("sel-%d", port)
 }
 
-// Generate renders the complete core configuration. Output is
-// deterministic: nodes sort by core name, listeners by port.
-func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret string) string {
+// GenerateNodes renders the shared proxy-provider file (nodes.yaml)
+// containing all imported proxy nodes in deterministic core-name order.
+// Rewritten only when proxy sources/nodes change — never during hot
+// binding switches.
+func GenerateNodes(nodes []NodeDef) string {
+	var b strings.Builder
+	sortedNodes := append([]NodeDef(nil), nodes...)
+	sort.Slice(sortedNodes, func(i, j int) bool { return sortedNodes[i].CoreName < sortedNodes[j].CoreName })
+	if len(sortedNodes) == 0 {
+		b.WriteString("proxies: []\n")
+		return b.String()
+	}
+	b.WriteString("proxies:\n")
+	for _, n := range sortedNodes {
+		cfg := make(map[string]any, len(n.Config)+1)
+		for k, v := range n.Config {
+			cfg[k] = v
+		}
+		cfg["name"] = n.CoreName
+		b.WriteString("  - ")
+		b.WriteString(yamlFlowMap(cfg))
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// GenerateMain renders the compact main config.yaml referencing the shared
+// ./nodes.yaml proxy-provider plus one 4-line select group (sel-<port>) per
+// active binding. Total config size is strictly O(B) regardless of node count.
+func GenerateMain(bindings []BindingDef, hasNodes bool, controllerPort int, secret string) string {
 	var b strings.Builder
 	b.WriteString("# DeBrowser 生成的 Mihomo 配置：请勿手动编辑，重新生成会覆盖。\n")
 	fmt.Fprintf(&b, "external-controller: 127.0.0.1:%d\n", controllerPort)
 	fmt.Fprintf(&b, "secret: %s\n", yamlScalar(secret))
 	b.WriteString("log-level: warning\n")
 
-	sortedNodes := append([]NodeDef(nil), nodes...)
-	sort.Slice(sortedNodes, func(i, j int) bool { return sortedNodes[i].CoreName < sortedNodes[j].CoreName })
-	if len(sortedNodes) == 0 {
-		b.WriteString("proxies: []\n")
+	if hasNodes {
+		b.WriteString("proxy-providers:\n")
+		b.WriteString("  all-nodes:\n")
+		b.WriteString("    type: file\n")
+		b.WriteString("    path: ./nodes.yaml\n")
 	} else {
-		b.WriteString("proxies:\n")
-		for _, n := range sortedNodes {
-			cfg := make(map[string]any, len(n.Config)+1)
-			for k, v := range n.Config {
-				cfg[k] = v
-			}
-			cfg["name"] = n.CoreName
-			b.WriteString("  - ")
-			b.WriteString(yamlFlowMap(cfg))
-			b.WriteString("\n")
-		}
+		b.WriteString("proxies: []\n")
 	}
 
 	sortedBindings := append([]BindingDef(nil), bindings...)
 	sort.Slice(sortedBindings, func(i, j int) bool { return sortedBindings[i].Port < sortedBindings[j].Port })
-	if len(sortedBindings) > 0 && len(sortedNodes) > 0 {
+	if len(sortedBindings) > 0 && hasNodes {
 		b.WriteString("proxy-groups:\n")
 		for _, bd := range sortedBindings {
 			fmt.Fprintf(&b, "  - name: %s\n", yamlScalar(SelectorGroupName(bd.Port)))
 			b.WriteString("    type: select\n")
 			b.WriteString("    proxies:\n")
 			fmt.Fprintf(&b, "      - %s\n", yamlScalar(bd.NodeCoreName))
-			for _, n := range sortedNodes {
-				if n.CoreName == bd.NodeCoreName {
-					continue
-				}
-				fmt.Fprintf(&b, "      - %s\n", yamlScalar(n.CoreName))
-			}
+			b.WriteString("    use:\n")
+			b.WriteString("      - all-nodes\n")
 		}
 	}
 	if len(sortedBindings) == 0 {
@@ -111,13 +125,22 @@ func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret
 			b.WriteString("    listen: 127.0.0.1\n")
 			fmt.Fprintf(&b, "    port: %d\n", bd.Port)
 			target := bd.NodeCoreName
-			if len(sortedNodes) > 0 {
+			if hasNodes {
 				target = SelectorGroupName(bd.Port)
 			}
 			fmt.Fprintf(&b, "    proxy: %s\n", yamlScalar(target))
 		}
 	}
 	return b.String()
+}
+
+// Generate renders the complete single-file config (used by tests and
+// standalone validation). Production uses GenerateNodes + GenerateMain.
+func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret string) string {
+	if len(nodes) == 0 {
+		return GenerateMain(bindings, false, controllerPort, secret)
+	}
+	return GenerateMain(bindings, true, controllerPort, secret)
 }
 
 // yamlScalar renders a string as a YAML scalar using JSON

@@ -236,16 +236,23 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 // without restarting DeBrowser.
 func (s *InstanceService) tryRecoverUnverified(c context.Context, id string) {
 	s.rtMu.Lock()
-	if s.recovering[id] {
+	if ch, inFlight := s.recovering[id]; inFlight {
 		s.rtMu.Unlock()
+		select {
+		case <-ch:
+		case <-c.Done():
+		}
 		return
 	}
-	s.recovering[id] = true
+	done := make(chan struct{})
+	s.recovering[id] = done
 	s.rtMu.Unlock()
 	defer func() {
 		s.rtMu.Lock()
 		delete(s.recovering, id)
 		s.rtMu.Unlock()
+		close(done)
+		s.notifyChanged()
 	}()
 	rt, err := s.store.GetInstanceRuntime(c, id)
 	if err != nil {

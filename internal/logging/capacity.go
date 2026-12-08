@@ -79,7 +79,7 @@ func (s *System) SetCapacityLimit(bytes int64) (int64, error) {
 		return s.TotalBytes(), fmt.Errorf("日志容量必须在 %d MB 到 %d GB 之间", MinCapacityBytes>>20, MaxCapacityBytes>>30)
 	}
 	atomic.StoreInt64(&s.capacityLimit, bytes)
-	err := s.EnforceCapacity()
+	err := s.enforceCapacity(true)
 	return s.TotalBytes(), err
 }
 
@@ -87,10 +87,16 @@ func (s *System) SetCapacityLimit(bytes int64) (int64, error) {
 // limit by deleting the oldest closed (rotated) files across all
 // categories. Concurrent invocations are coalesced.
 func (s *System) EnforceCapacity() error {
+	return s.enforceCapacity(false)
+}
+
+func (s *System) enforceCapacity(blocking bool) error {
 	if s == nil {
 		return nil
 	}
-	if !s.enforceSem.TryLock() {
+	if blocking {
+		s.enforceSem.Lock()
+	} else if !s.enforceSem.TryLock() {
 		return nil // another enforcement is already running
 	}
 	defer s.enforceSem.Unlock()
@@ -132,7 +138,7 @@ func (s *System) EnforceCapacity() error {
 		if total <= limit {
 			break
 		}
-		if s.writers[cf.cat].deleteClosed(cf.name) {
+		if s.writers[cf.cat].deleteClosed(cf.name, cf.size) {
 			total -= cf.size
 		}
 	}
@@ -166,7 +172,7 @@ func (w *categoryWriter) currentName() string {
 // deleteClosed removes a rotated file of this category. It refuses
 // the file currently being written and reports whether a file was
 // actually removed.
-func (w *categoryWriter) deleteClosed(name string) bool {
+func (w *categoryWriter) deleteClosed(name string, size int64) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed || name == w.curName {
@@ -179,6 +185,11 @@ func (w *categoryWriter) deleteClosed(name string) bool {
 		w.cleanupErr = err
 		w.cleanupErrN++
 		return false
+	}
+	if size > 0 {
+		if cur := w.cachedBytes.Add(-size); cur < 0 {
+			w.cachedBytes.Store(0)
+		}
 	}
 	return true
 }

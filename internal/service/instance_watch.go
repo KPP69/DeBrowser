@@ -171,6 +171,7 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 		s.rtMu.Lock()
 		delete(s.transient, instanceID)
 		s.rtMu.Unlock()
+		s.notifyChanged()
 	}
 	close(w.done)
 }
@@ -199,6 +200,7 @@ func (s *InstanceService) detachWatch(id string, w *procWatch, persisted bool) {
 		_ = s.store.DeleteInstanceRuntime(c, id)
 		_ = s.store.SetInstanceStatus(c, id, model.StatusStopped)
 		s.clearUnverifiedMark(id)
+		s.notifyChanged()
 	}
 }
 
@@ -254,6 +256,7 @@ func (s *InstanceService) holdUnconfirmedInstance(c context.Context, inst model.
 		s.log.Error("hold unconfirmed instance as running failed", "id", inst.ID, "err", err)
 	}
 	s.log.Warn("instance browser exit unconfirmed; held as unknown", "id", inst.ID, "pid", pid)
+	s.notifyChanged()
 	return nil
 }
 

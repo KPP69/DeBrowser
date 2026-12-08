@@ -109,10 +109,12 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	}
 	s.transient[id] = model.StatusStarting
 	s.rtMu.Unlock()
+	s.notifyChanged()
 	fail := func(err error) error {
 		s.rtMu.Lock()
 		delete(s.transient, id)
 		s.rtMu.Unlock()
+		s.notifyChanged()
 		return err
 	}
 
@@ -340,6 +342,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	delete(s.transient, id)
 	s.rtMu.Unlock()
 	s.log.Info("browser instance started", "id", id, "pid", proc.PID(), "dir", inst.UserDataDir)
+	s.notifyChanged()
 	return nil
 }
 
@@ -400,6 +403,7 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 		}
 		return fmt.Errorf("实例未在运行")
 	}
+	s.notifyChanged()
 	// Ask the exact tracked process to close and let the
 	// watcher own the outcome: the close request is not the
 	// cleanup. The watcher stays registered; when the exit is
@@ -454,6 +458,7 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 		delete(s.transient, id)
 	}
 	s.rtMu.Unlock()
+	s.notifyChanged()
 	// Report the failure truthfully, with the instance still
 	// running — never a premature "stopped".
 	op.Step("关闭浏览器", logging.StatusFailed, nil)

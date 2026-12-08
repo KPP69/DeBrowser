@@ -98,7 +98,7 @@ func ExecutableDir() (string, error) {
 // in each key directory. A read-only location is a hard startup error:
 // DeBrowser never silently falls back to %APPDATA% or %LOCALAPPDATA%.
 func (l Layout) Ensure() error {
-	dirs := []string{l.Root, l.Data, l.Backups, l.Logs, l.Profiles, l.WebView2, l.Config}
+	dirs := []string{l.Root, l.Data, l.Backups, l.Logs, l.Profiles, l.WebView2, l.Config, l.Mihomo}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return fmt.Errorf("create directory %s: %w", dir, err)

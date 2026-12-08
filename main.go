@@ -61,54 +61,39 @@ func run() error {
 		return fmt.Errorf("configuration: %w", err)
 	}
 
-	// The logging system (Stage 5B: run/operation/error categories)
-	// is initialized before the database and services, and closed
-	// last — this deferred close runs after the explicit database
-	// close below, preserving the drain → database → log order.
-	logSystem, err := logging.NewSystem(cfg)
-	if err != nil {
-		return err
-	}
-	logger := logSystem.Logger()
-	defer func() { _ = logSystem.Close() }()
-	logSystem.RecordLifecycle("应用启动", logging.StatusStarted, nil)
-	// failStart records a structured startup-failure error event
-	// (in addition to the slog record at each call site) and
-	// returns the error unchanged.
-	failStart := func(action string, err error) error {
-		logSystem.RecordError("应用", action, err, "startup_failed", "startup", err.Error())
-		return err
-	}
-
-	// The startup record deliberately carries no filesystem paths:
-	// log files leave the machine in log exports, and
-	// absolute paths disclose the user's directory layout.
-	logger.Info("starting debrowser")
-
-	// Single-instance protection, scoped to this portable folder.
-	// A second launch never touches the database: it asks the
-	// running instance to focus its window and exits successfully.
+	// Single-instance protection MUST run before opening logs or
+	// database so a second launch never opens, writes, or trims log files.
 	lock, err := singleinstance.Acquire(cfg.Layout.InstanceLock)
 	if err != nil {
 		var already *singleinstance.AlreadyRunningError
 		if errors.As(err, &already) {
-			if serr := singleinstance.SignalActivation(cfg.Layout.ActivationFile); serr != nil {
-				logger.Warn("could not signal the running instance", "error", serr)
-			}
-			logger.Info("another instance is already running; activation signaled",
-				"pid", already.PID)
+			_ = singleinstance.SignalActivation(cfg.Layout.ActivationFile)
 			fmt.Fprintf(os.Stderr, "DeBrowser 已在运行（进程 %d），已尝试唤起现有窗口。\n", already.PID)
 			return nil
 		}
-		_ = failStart("获取单实例锁失败", err)
-		logger.Error("single-instance lock failed", "error", err)
+		return fmt.Errorf("获取单实例锁失败：%w", err)
+	}
+
+	// The logging system (run/operation/error categories) is initialized
+	// after acquiring the single-instance lock, and closed last.
+	logSystem, err := logging.NewSystem(cfg)
+	if err != nil {
+		_ = lock.Release()
 		return err
 	}
+	logger := logSystem.Logger()
+	defer func() { _ = logSystem.Close() }()
 	defer func() {
 		if rerr := lock.Release(); rerr != nil {
 			logger.Warn("release instance lock failed", "error", rerr)
 		}
 	}()
+	logSystem.RecordLifecycle("应用启动", logging.StatusStarted, nil)
+	failStart := func(action string, err error) error {
+		logSystem.RecordError("应用", action, err, "startup_failed", "startup", err.Error())
+		return err
+	}
+	logger.Info("starting debrowser")
 
 	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{
 		BackupDir: cfg.Layout.Backups,

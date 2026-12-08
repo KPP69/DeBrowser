@@ -58,7 +58,7 @@ type InstanceService struct {
 	procs        map[string]*procWatch
 	transient    map[string]model.InstanceStatus
 	unverified   map[string]unverifiedKind
-	recovering   map[string]bool
+	recovering   map[string]chan struct{}
 	watchWG      sync.WaitGroup
 	deleteWG     sync.WaitGroup
 	shutdownCh   chan struct{}
@@ -110,7 +110,7 @@ func newInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger, 
 		procs:      map[string]*procWatch{},
 		transient:  map[string]model.InstanceStatus{},
 		unverified: map[string]unverifiedKind{},
-		recovering: map[string]bool{},
+		recovering: map[string]chan struct{}{},
 		shutdownCh: make(chan struct{}),
 		fileLock:   map[string]*refFileLock{},
 	}
@@ -479,6 +479,7 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 	one := []model.Instance{saved}
 	s.resolveKernelPaths(c, one)
 	s.applyEffectiveStatuses(one)
+	s.notifyChanged()
 	return one[0], nil
 }
 

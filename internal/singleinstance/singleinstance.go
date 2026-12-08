@@ -30,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -125,9 +126,19 @@ func readOwnerPID(lockFile string) int {
 // best-effort signal file consumed by the running instance.
 func SignalActivation(activationFile string) error {
 	content := fmt.Sprintf("%d\n%d\n", os.Getpid(), time.Now().UnixNano())
-	tmp := activationFile + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(activationFile), ".activate-*.tmp")
+	if err != nil {
+		return fmt.Errorf("singleinstance: create activation temp: %w", err)
+	}
+	tmp := f.Name()
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
 		return fmt.Errorf("singleinstance: write activation signal: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("singleinstance: close activation signal: %w", err)
 	}
 	if err := os.Rename(tmp, activationFile); err != nil {
 		_ = os.Remove(tmp)

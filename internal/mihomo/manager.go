@@ -178,6 +178,7 @@ func extractExecutable(artifact []byte, file string) ([]byte, error) {
 // is either the one child this manager started, or nothing.
 type Manager struct {
 	workdir string
+	OnExit  func()
 	opMu    sync.Mutex
 	mu      sync.Mutex
 	child   childProcess
@@ -268,9 +269,13 @@ func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client)
 		err := child.Wait()
 		m.mu.Lock()
 		m.err = err
+		onExit := m.OnExit
 		m.mu.Unlock()
 		_ = logFile.Close()
 		close(done)
+		if onExit != nil {
+			onExit()
+		}
 	}()
 	// Readiness: poll the control API until it answers, the
 	// child exits, or the caller's context ends.

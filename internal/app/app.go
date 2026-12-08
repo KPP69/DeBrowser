@@ -76,12 +76,12 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 		Description: "Local-first multi-profile browser manager",
 		Services: []application.Service{
 			application.NewService(appService),
-			application.NewService(instanceService),
 			application.NewService(dataService),
 			application.NewService(browserService),
 			application.NewService(bookmarkService),
-			application.NewService(syncService),
+			application.NewService(instanceService),
 			application.NewService(proxyService),
+			application.NewService(syncService),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

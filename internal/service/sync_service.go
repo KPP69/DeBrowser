@@ -157,6 +157,7 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	sess := &syncSession{
 		id:            fmt.Sprintf("sync-%d", time.Now().UnixNano()),
 		masterID:      masterID,
+		onStateChange: s.notifyState,
 		phase:         syncStarting,
 		systemPauses:  map[string]bool{},
 		followers:     map[string]*followerWorker{},
@@ -166,6 +167,7 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	}
 	s.sess = sess
 	s.mu.Unlock()
+	s.notifyState()
 
 	fail := func(err error) (SyncStateView, error) {
 		s.teardown(sess, err.Error())
@@ -263,6 +265,7 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	sess.mu.Lock()
 	sess.phase = syncRunning
 	sess.mu.Unlock()
+	s.notifyState()
 	return s.state(), nil
 }
 
@@ -284,6 +287,7 @@ func (s *SyncService) PauseSync(operationID string) (SyncStateView, error) {
 		w.requestPurgeAndRelease()
 	})
 	finishOp(op, nil)
+	s.notifyState()
 	return s.state(), nil
 }
 
@@ -328,9 +332,11 @@ func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 	if reason := sess.pauseReasonText(); reason != "" {
 		err := fmt.Errorf("同步仍处于暂停状态：%s", reason)
 		finishOp(op, err)
+		s.notifyState()
 		return s.state(), err
 	}
 	finishOp(op, nil)
+	s.notifyState()
 	return s.state(), nil
 }
 
@@ -401,6 +407,7 @@ func (s *SyncService) teardown(sess *syncSession, reason string) {
 	sess.mu.Lock()
 	sess.phase = syncStopped
 	sess.mu.Unlock()
+	s.notifyState()
 }
 
 // teardownMasterGone ends a session whose master went away

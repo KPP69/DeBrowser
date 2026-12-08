@@ -56,6 +56,9 @@ func (s *ProxyService) AddSubscriptionSource(operationID, name, rawURL string) (
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_add_subscription", "proxy_source", "")
 	view, err := s.addSubscriptionSource(name, rawURL)
 	finishOp(op, err)
+	if err == nil {
+		s.notifyChanged()
+	}
 	return view, err
 }
 
@@ -109,6 +112,9 @@ func (s *ProxyService) AddFileSource(operationID, name string) (SourceView, erro
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_add_file", "proxy_source", "")
 	view, err := s.addFileSource(name)
 	finishOp(op, err)
+	if err == nil {
+		s.notifyChanged()
+	}
 	return view, err
 }
 
@@ -174,6 +180,9 @@ func (s *ProxyService) RefreshSource(operationID, id string) (SourceView, error)
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_refresh", "proxy_source", id)
 	view, err := s.refreshSource(id)
 	finishOp(op, err)
+	if err == nil {
+		s.notifyChanged()
+	}
 	return view, err
 }
 
@@ -187,6 +196,9 @@ func (s *ProxyService) ReimportFileSource(operationID, id string) (SourceView, e
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_reimport", "proxy_source", id)
 	view, err := s.reimportFileSource(id)
 	finishOp(op, err)
+	if err == nil {
+		s.notifyChanged()
+	}
 	return view, err
 }
 
@@ -336,6 +348,9 @@ func (s *ProxyService) DeleteSource(operationID, id string) error {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_delete", "proxy_source", id)
 	err := s.deleteSource(id)
 	finishOp(op, err)
+	if err == nil {
+		s.notifyChanged()
+	}
 	return err
 }
 

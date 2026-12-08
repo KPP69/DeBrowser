@@ -101,13 +101,13 @@ export default function ProxyConfigPage() {
   // 页面打开期间每 3 秒轮询代理核心运行状态；切离本页时自动停止。
   useEffect(() => {
     if (appPage !== "proxyconfig") return;
-    const offProxy = Events.On("proxy:changed", () => void reloadStatus());
+    const offProxy = Events.On("proxy:changed", () => void reload());
     const timer = setInterval(() => void reloadStatus(), 30000);
     return () => {
       offProxy();
       clearInterval(timer);
     };
-  }, [reloadStatus, appPage]);
+  }, [reload, reloadStatus, appPage]);
 
   const bindingByInstance = useMemo(() => {
     const map = new Map<string, BindingView>();

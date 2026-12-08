@@ -185,6 +185,7 @@ func (s *ProxyService) initCoreLocked() error {
 	}
 	if s.manager == nil {
 		s.manager = mihomo.NewManager(s.layout.Mihomo)
+		s.manager.OnExit = s.notifyChanged
 	}
 	return nil
 }
@@ -268,6 +269,7 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	if err != nil {
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
 	}
+	s.notifyChanged()
 	return view, nil
 }
 
@@ -284,6 +286,7 @@ func (s *ProxyService) StopCore(operationID string) (CoreStatusView, error) {
 	if err != nil {
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
 	}
+	s.notifyChanged()
 	return CoreStatusView{Version: mihomo.CoreVersion}, nil
 }
 
@@ -299,14 +302,48 @@ func (s *ProxyService) sourcesDir() string {
 	return filepath.Join(s.layout.Mihomo, "sources")
 }
 
-// regenerateLocked rewrites the core configuration from the
-// database. Callers hold s.mu.
-func (s *ProxyService) regenerateLocked(ctx context.Context) error {
-	nodes, err := s.store.ListProxyNodes(ctx)
-	if err != nil {
+func (s *ProxyService) nodesPath() string {
+	return filepath.Join(s.layout.Mihomo, "nodes.yaml")
+}
+
+func writePrivateAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// writeMainConfigLocked rewrites only the compact config.yaml (O(B))
+// without touching nodes.yaml or unmarshaling node JSON. Used during
+// zero-disconnect hot binding switches. Callers hold s.mu.
+func (s *ProxyService) writeMainConfigLocked(ctx context.Context, hasNodes bool) error {
+	if err := s.initCoreLocked(); err != nil {
 		return err
 	}
 	bindings, err := s.store.ListProxyBindings(ctx)
+	if err != nil {
+		return err
+	}
+	bdefs := make([]mihomo.BindingDef, 0, len(bindings))
+	for _, b := range bindings {
+		bdefs = append(bdefs, mihomo.BindingDef{Port: b.ListenPort, NodeCoreName: coreNodeName(b.NodeID)})
+	}
+	content := mihomo.GenerateMain(bdefs, hasNodes, proxyControllerPort, s.secret)
+	if err := os.MkdirAll(s.layout.Mihomo, 0o750); err != nil {
+		return err
+	}
+	return writePrivateAtomic(s.configPath(), []byte(content))
+}
+
+// regenerateLocked rewrites both nodes.yaml (O(N)) and config.yaml (O(B))
+// from the database. Callers hold s.mu.
+func (s *ProxyService) regenerateLocked(ctx context.Context) error {
+	nodes, err := s.store.ListProxyNodes(ctx)
 	if err != nil {
 		return err
 	}
@@ -318,23 +355,13 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 		}
 		defs = append(defs, mihomo.NodeDef{CoreName: coreNodeName(n.ID), Config: cfg})
 	}
-	bdefs := make([]mihomo.BindingDef, 0, len(bindings))
-	for _, b := range bindings {
-		bdefs = append(bdefs, mihomo.BindingDef{Port: b.ListenPort, NodeCoreName: coreNodeName(b.NodeID)})
-	}
-	content := mihomo.Generate(defs, bdefs, proxyControllerPort, s.secret)
 	if err := os.MkdirAll(s.layout.Mihomo, 0o750); err != nil {
 		return err
 	}
-	tmp := s.configPath() + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o640); err != nil {
+	if err := writePrivateAtomic(s.nodesPath(), []byte(mihomo.GenerateNodes(defs))); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.configPath()); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return s.writeMainConfigLocked(ctx, len(defs) > 0)
 }
 
 // reloadLocked regenerates the configuration and, when the core

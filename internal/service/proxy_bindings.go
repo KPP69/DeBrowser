@@ -121,7 +121,7 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 		cancel()
 		if err == nil {
 			// Persist updated config for next restart without interrupting live connections.
-			if rerr := s.regenerateLocked(ctx); rerr != nil {
+			if rerr := s.writeMainConfigLocked(ctx, true); rerr != nil {
 				return BindingView{}, rerr
 			}
 			hotSwitched = true

@@ -245,6 +245,9 @@ func (w *categoryWriter) writeInternal(p []byte) (int, error, func()) {
 		w.enforceLocked()
 		return n, err, w.onThreshold
 	}
+	if needRoll {
+		return n, err, w.onThreshold
+	}
 	return n, err, nil
 }
 

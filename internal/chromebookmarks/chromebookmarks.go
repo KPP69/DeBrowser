@@ -627,5 +627,6 @@ func Save(profileDir string, f *File) error {
 	if err := os.Rename(staged, target); err != nil {
 		return fmt.Errorf("chromebookmarks: replace bookmarks file: %w", err)
 	}
+	InvalidateSnapshotCache(profileDir)
 	return nil
 }
