@@ -54,10 +54,59 @@ func parseProxyNodes(data []byte) ([]parsedNode, error) {
 		if seen[name] {
 			return nil, fmt.Errorf("配置中存在同名节点「%s」，同一配置内的节点名称必须唯一", name)
 		}
+		norm, err := normalizeYAMLMap(raw)
+		if err != nil {
+			return nil, fmt.Errorf("节点「%s」包含无效配置：%w", name, err)
+		}
 		seen[name] = true
-		out = append(out, parsedNode{name: name, cfg: raw})
+		out = append(out, parsedNode{name: name, cfg: norm})
 	}
 	return out, nil
+}
+
+func normalizeYAMLMap(m map[string]any) (map[string]any, error) {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		nv, err := normalizeYAMLValue(v)
+		if err != nil {
+			return nil, err
+		}
+		out[k] = nv
+	}
+	return out, nil
+}
+
+func normalizeYAMLValue(v any) (any, error) {
+	switch x := v.(type) {
+	case map[string]any:
+		return normalizeYAMLMap(x)
+	case map[any]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			ks, ok := k.(string)
+			if !ok {
+				return nil, fmt.Errorf("嵌套映射键必须为字符串（遇到 %T）", k)
+			}
+			nv, err := normalizeYAMLValue(val)
+			if err != nil {
+				return nil, err
+			}
+			out[ks] = nv
+		}
+		return out, nil
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			nv, err := normalizeYAMLValue(elem)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = nv
+		}
+		return out, nil
+	default:
+		return v, nil
+	}
 }
 
 func looksLikeURIList(data []byte) bool {
@@ -75,7 +124,8 @@ func looksLikeURIList(data []byte) bool {
 
 // ListNodes returns every imported node across all sources.
 func (s *ProxyService) ListNodes() ([]NodeView, error) {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	sources, err := s.store.ListProxySources(ctx)
 	if err != nil {
 		return nil, err
@@ -139,7 +189,8 @@ func (s *ProxyService) testNodes(nodeIDs []string) ([]NodeTestResultView, error)
 	if !running {
 		return nil, fmt.Errorf("代理核心未启动，无法测速。请先启动代理核心")
 	}
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	valid := make([]int, 0, len(nodeIDs))
 	for i, id := range nodeIDs {
 		if _, err := s.store.GetProxyNode(ctx, id); err == nil {

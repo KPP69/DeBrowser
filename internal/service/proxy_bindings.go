@@ -17,7 +17,8 @@ const (
 )
 
 func (s *ProxyService) ListBindings() ([]BindingView, error) {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	bindings, err := s.store.ListProxyBindings(ctx)
 	if err != nil {
 		return nil, err
@@ -83,7 +84,8 @@ func (s *ProxyService) SetBinding(operationID, instanceID, nodeID string) (Bindi
 }
 
 func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error) {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	if _, err := s.store.GetInstance(ctx, instanceID); err != nil {
 		return BindingView{}, fmt.Errorf("实例不存在")
 	}
@@ -134,7 +136,8 @@ func (s *ProxyService) ClearBinding(operationID, instanceID string) error {
 }
 
 func (s *ProxyService) clearBinding(instanceID string) error {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.store.DeleteProxyBinding(ctx, instanceID); err != nil {
@@ -156,7 +159,8 @@ func WireProxy(inst *InstanceService, proxy *ProxyService) {
 // the core cannot serve the binding right now. A bound
 // instance never silently falls back to direct.
 func (s *ProxyService) proxyPortForInstance(instanceID string) (int, error) {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	b, err := s.store.GetProxyBinding(ctx, instanceID)
 	if errors.Is(err, store.ErrNotFound) {
 		return 0, nil

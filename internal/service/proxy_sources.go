@@ -10,12 +10,39 @@ import (
 	"fmt"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/store"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
+
+func readBoundedSourceFile(path string, maxBytes int64) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取文件失败：%w", err)
+	}
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("选择的文件过大（上限 %d MB）", maxBytes>>20)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取文件失败：%w", err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("读取文件失败：%w", err)
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("选择的文件为空")
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("选择的文件过大（上限 %d MB）", maxBytes>>20)
+	}
+	return data, nil
+}
 
 const (
 	proxyMaxSourceBytes = 32 << 20
@@ -68,7 +95,8 @@ func (s *ProxyService) addSubscriptionSource(name, rawURL string) (SourceView, e
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return SourceView{}, fmt.Errorf("订阅地址无效，请填写完整的 http/https 地址")
 	}
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	dctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	data, err := s.fetchSubscription(dctx, rawURL)
 	cancel()
@@ -126,15 +154,9 @@ func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 	if path == "" {
 		return SourceView{}, fmt.Errorf("未选择文件")
 	}
-	data, err := os.ReadFile(path)
+	data, err := readBoundedSourceFile(path, proxyMaxSourceBytes)
 	if err != nil {
-		return SourceView{}, fmt.Errorf("读取文件失败：%w", err)
-	}
-	if len(data) == 0 {
-		return SourceView{}, fmt.Errorf("选择的文件为空")
-	}
-	if len(data) > proxyMaxSourceBytes {
-		return SourceView{}, fmt.Errorf("选择的文件过大（上限 32 MB）")
+		return SourceView{}, err
 	}
 	nodes, err := parseProxyNodes(data)
 	if err != nil {
@@ -144,7 +166,8 @@ func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 	if err != nil {
 		return SourceView{}, err
 	}
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := os.MkdirAll(s.sourcesDir(), 0o750); err != nil {
@@ -196,7 +219,8 @@ func (s *ProxyService) ReimportFileSource(operationID, id string) (SourceView, e
 }
 
 func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	src, err := s.store.GetProxySource(ctx, id)
 	if err != nil {
 		return SourceView{}, fmt.Errorf("配置不存在")
@@ -214,15 +238,9 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 	if path == "" {
 		return SourceView{}, fmt.Errorf("未选择文件")
 	}
-	data, err := os.ReadFile(path)
+	data, err := readBoundedSourceFile(path, proxyMaxSourceBytes)
 	if err != nil {
-		return SourceView{}, fmt.Errorf("读取文件失败：%w", err)
-	}
-	if len(data) == 0 {
-		return SourceView{}, fmt.Errorf("选择的文件为空")
-	}
-	if len(data) > proxyMaxSourceBytes {
-		return SourceView{}, fmt.Errorf("选择的文件过大（上限 32 MB）")
+		return SourceView{}, err
 	}
 	nodes, err := parseProxyNodes(data)
 	if err != nil {
@@ -252,7 +270,8 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 }
 
 func (s *ProxyService) refreshSource(id string) (SourceView, error) {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	src, err := s.store.GetProxySource(ctx, id)
 	if err != nil {
 		return SourceView{}, fmt.Errorf("配置不存在")
@@ -351,7 +370,8 @@ func (s *ProxyService) DeleteSource(operationID, id string) error {
 }
 
 func (s *ProxyService) deleteSource(id string) error {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	src, err := s.store.GetProxySource(ctx, id)
 	if err != nil {
 		return fmt.Errorf("配置不存在")
@@ -376,7 +396,8 @@ func (s *ProxyService) deleteSource(id string) error {
 
 // ListSources returns all imported sources with node counts.
 func (s *ProxyService) ListSources() ([]SourceView, error) {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	sources, err := s.store.ListProxySources(ctx)
 	if err != nil {
 		return nil, err

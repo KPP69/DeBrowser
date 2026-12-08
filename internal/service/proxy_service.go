@@ -47,7 +47,20 @@ const (
 	// the test answers "can this node connect right now".
 	nodeTestURL       = "http://www.gstatic.com/generate_204"
 	nodeTestTimeoutMs = 5000
+	proxyDBTimeout    = 10 * time.Second
 )
+
+type coreState uint8
+
+const (
+	coreStopped coreState = iota
+	coreStarting
+	coreRunning
+)
+
+func proxyDBCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), proxyDBTimeout)
+}
 
 // ProxyService runs the proxy module. Its exported methods are
 // the Wails-bound API used by the proxy page and the instance
@@ -68,10 +81,13 @@ type ProxyService struct {
 
 	cancelMu    sync.Mutex
 	startCancel context.CancelFunc
+	startDone   chan struct{}
 
-	mu      sync.Mutex
-	manager *mihomo.Manager
-	secret  string
+	mu          sync.Mutex
+	state       coreState
+	manager     *mihomo.Manager
+	secret      string
+	startCoreFn func(ctx context.Context) error
 
 	// fetchSubscription downloads a subscription body; a field
 	// so tests can serve fixtures without a network.
@@ -98,15 +114,25 @@ func NewProxyService(db *database.DB, layout paths.Layout, log *slog.Logger) *Pr
 // ServiceShutdown stops the managed core when DeBrowser exits.
 // Browsers the user started are not touched — only the core
 // process DeBrowser itself started.
-func (s *ProxyService) ServiceShutdown() error {
+func (s *ProxyService) cancelAndWaitStart() {
 	s.cancelMu.Lock()
-	if s.startCancel != nil {
-		s.startCancel()
-	}
+	cancel := s.startCancel
+	done := s.startDone
 	s.cancelMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+func (s *ProxyService) ServiceShutdown() error {
+	s.cancelAndWaitStart()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.state = coreStopped
 	if s.manager == nil {
 		return nil
 	}
@@ -209,12 +235,17 @@ func (s *ProxyService) coreRunningLocked() bool {
 func (s *ProxyService) GetCoreStatus() CoreStatusView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.state == coreStarting {
+		return CoreStatusView{Version: mihomo.CoreVersion, Message: "代理核心正在启动中"}
+	}
 	if err := s.initCoreLocked(); err != nil {
 		return CoreStatusView{Message: err.Error()}
 	}
 	if s.coreRunningLocked() {
+		s.state = coreRunning
 		return CoreStatusView{Running: true, Version: mihomo.CoreVersion}
 	}
+	s.state = coreStopped
 	if s.manager.Running() {
 		msg := "代理核心进程在运行但没有响应"
 		if werr := s.manager.WaitErr(); werr != nil {
@@ -230,51 +261,87 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 }
 
 // StartCore generates the configuration from the current
-// database state and starts the core.
+// database state and starts the core. Network downloads and
+// core startup polling run outside s.mu so GetCoreStatus and
+// StopCore remain responsive.
 func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_start", "proxy_core", "")
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	var view CoreStatusView
-	err := func() error {
-		if err := s.initCoreLocked(); err != nil {
-			return err
+	if s.state == coreStarting {
+		s.mu.Unlock()
+		err := fmt.Errorf("代理核心正在启动中，请稍候")
+		finishOp(op, err)
+		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+	}
+	if err := s.initCoreLocked(); err != nil {
+		s.mu.Unlock()
+		finishOp(op, err)
+		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+	}
+	if s.coreRunningLocked() {
+		s.state = coreRunning
+		s.mu.Unlock()
+		finishOp(op, nil)
+		return CoreStatusView{Running: true, Version: mihomo.CoreVersion}, nil
+	}
+	dbCtx, dbCancel := proxyDBCtx()
+	regenErr := s.regenerateLocked(dbCtx)
+	dbCancel()
+	if regenErr != nil {
+		s.mu.Unlock()
+		finishOp(op, regenErr)
+		return CoreStatusView{Version: mihomo.CoreVersion, Message: regenErr.Error()}, regenErr
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	done := make(chan struct{})
+	s.state = coreStarting
+	startFn := s.startCoreFn
+	mgr := s.manager
+	cl := s.client()
+	s.cancelMu.Lock()
+	s.startCancel = cancel
+	s.startDone = done
+	s.cancelMu.Unlock()
+	s.mu.Unlock()
+
+	var err error
+	if startFn != nil {
+		err = startFn(ctx)
+	} else {
+		err = mgr.Start(ctx, proxyControllerPort, cl)
+	}
+
+	s.mu.Lock()
+	s.cancelMu.Lock()
+	s.startCancel = nil
+	s.startDone = nil
+	s.cancelMu.Unlock()
+	cancel()
+	if err == nil && ctx.Err() == nil {
+		s.state = coreRunning
+	} else {
+		if err == nil {
+			err = ctx.Err()
 		}
-		if s.coreRunningLocked() {
-			view = CoreStatusView{Running: true, Version: mihomo.CoreVersion}
-			return nil
-		}
-		if err := s.regenerateLocked(context.Background()); err != nil {
-			return err
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		s.cancelMu.Lock()
-		s.startCancel = cancel
-		s.cancelMu.Unlock()
-		defer func() {
-			s.cancelMu.Lock()
-			s.startCancel = nil
-			s.cancelMu.Unlock()
-			cancel()
-		}()
-		if err := s.manager.Start(ctx, proxyControllerPort, s.client()); err != nil {
-			return err
-		}
-		view = CoreStatusView{Running: true, Version: mihomo.CoreVersion}
-		return nil
-	}()
+		s.state = coreStopped
+	}
+	s.mu.Unlock()
+	close(done)
+
 	finishOp(op, err)
 	if err != nil {
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
 	}
-	return view, nil
+	return CoreStatusView{Running: true, Version: mihomo.CoreVersion}, nil
 }
 
-// StopCore stops the managed core.
+// StopCore stops the managed core, cancelling any in-flight StartCore first.
 func (s *ProxyService) StopCore(operationID string) (CoreStatusView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_stop", "proxy_core", "")
+	s.cancelAndWaitStart()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.state = coreStopped
 	var err error
 	if s.manager != nil {
 		err = s.manager.Stop()
@@ -301,6 +368,9 @@ func (s *ProxyService) sourcesDir() string {
 // regenerateLocked rewrites the core configuration from the
 // database. Callers hold s.mu.
 func (s *ProxyService) regenerateLocked(ctx context.Context) error {
+	if err := s.initCoreLocked(); err != nil {
+		return err
+	}
 	nodes, err := s.store.ListProxyNodes(ctx)
 	if err != nil {
 		return err

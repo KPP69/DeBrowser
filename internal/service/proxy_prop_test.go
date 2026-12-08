@@ -1,0 +1,141 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KPP69/DeBrowser/internal/mihomo"
+)
+
+// TestProp_ProxyStartStop_NonBlockingCancel verifies that StartCore runs its
+// slow download/startup outside s.mu so GetCoreStatus stays fast and StopCore
+// cancels an in-flight StartCore promptly.
+func TestProp_ProxyStartStop_NonBlockingCancel(t *testing.T) {
+	svc := testProxyFixture(t).svc
+	started := make(chan struct{})
+	svc.startCoreFn = func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+
+	startErrCh := make(chan error, 1)
+	go func() {
+		_, err := svc.StartCore("op-start")
+		startErrCh <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("StartCore did not enter startCoreFn")
+	}
+
+	// GetCoreStatus must not block behind StartCore.
+	t0 := time.Now()
+	st := svc.GetCoreStatus()
+	if elapsed := time.Since(t0); elapsed > 200*time.Millisecond {
+		t.Fatalf("GetCoreStatus blocked for %v during StartCore", elapsed)
+	}
+	if st.Running {
+		t.Fatalf("expected Running=false while starting")
+	}
+
+	// StopCore must cancel StartCore promptly instead of waiting 90s.
+	t1 := time.Now()
+	if _, err := svc.StopCore("op-stop"); err != nil {
+		t.Fatalf("StopCore returned error: %v", err)
+	}
+	if elapsed := time.Since(t1); elapsed > 500*time.Millisecond {
+		t.Fatalf("StopCore took %v to cancel StartCore", elapsed)
+	}
+	select {
+	case err := <-startErrCh:
+		if err == nil {
+			t.Fatalf("expected cancelled StartCore to return error")
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("StartCore did not exit after StopCore")
+	}
+}
+
+// TestProp_ProxyFetch_NoSilentTruncation verifies that HTTP subscription
+// responses exceeding proxyMaxFetchedBytes return an explicit error rather than
+// being silently truncated.
+func TestProp_ProxyFetch_NoSilentTruncation(t *testing.T) {
+	oversized := bytes.Repeat([]byte("a"), proxyMaxFetchedBytes+1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(oversized)
+	}))
+	defer srv.Close()
+
+	_, err := fetchSubscriptionHTTP(context.Background(), srv.URL)
+	if err == nil || !strings.Contains(err.Error(), "上限") {
+		t.Fatalf("expected size-limit error for oversized subscription, got %v", err)
+	}
+}
+
+// TestProxyReadBoundedSourceFile_RejectsOversized verifies that oversized local
+// files are rejected by stat/limit check without reading unbounded bytes.
+func TestProxyReadBoundedSourceFile_RejectsOversized(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "big.yaml")
+	if err := os.WriteFile(p, bytes.Repeat([]byte("x"), 1025), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBoundedSourceFile(p, 1024); err == nil {
+		t.Fatalf("expected error for file exceeding limit")
+	}
+	data, err := readBoundedSourceFile(p, 2048)
+	if err != nil || len(data) != 1025 {
+		t.Fatalf("expected 1025 bytes, got len=%d err=%v", len(data), err)
+	}
+}
+
+// TestProp_ProxyNodes_NormalizeAnyMap verifies nested map[any]any values are
+// normalized to JSON-safe map[string]any and non-string map keys are rejected.
+func TestProp_ProxyNodes_NormalizeAnyMap(t *testing.T) {
+	raw := map[string]any{
+		"name":   "n1",
+		"type":   "vmess",
+		"server": "127.0.0.1",
+		"port":   443,
+		"ws-opts": map[any]any{
+			"path": "/ws",
+			"headers": map[any]any{
+				"Host": "example.com",
+			},
+		},
+	}
+	norm, err := normalizeYAMLMap(raw)
+	if err != nil {
+		t.Fatalf("normalizeYAMLMap failed: %v", err)
+	}
+	if _, err := json.Marshal(norm); err != nil {
+		t.Fatalf("json.Marshal failed after normalization: %v", err)
+	}
+	cfg := mihomo.Generate([]mihomo.NodeDef{{CoreName: "n-1", Config: norm}}, nil, 19097, "secret")
+	if strings.Contains(cfg, "ws-opts: null") {
+		t.Fatalf("expected ws-opts not degraded to null in generated config:\n%s", cfg)
+	}
+
+	bad := map[string]any{
+		"name": "bad",
+		"type": "vmess",
+		"nested": map[any]any{
+			123: "non-string-key",
+		},
+	}
+	if _, err := normalizeYAMLMap(bad); err == nil {
+		t.Fatalf("expected non-string nested map key to be rejected")
+	}
+}
