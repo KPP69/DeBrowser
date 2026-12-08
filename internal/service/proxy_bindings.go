@@ -150,6 +150,18 @@ func (s *ProxyService) clearBinding(instanceID string) error {
 // ProxyService without exporting an internal method on ProxyService.
 func WireProxy(inst *InstanceService, proxy *ProxyService) {
 	inst.ProxyPortFor = proxy.proxyPortForInstance
+	inst.onInstanceDeleted = proxy.onInstanceDeleted
+}
+
+func (s *ProxyService) onInstanceDeleted(ctx context.Context, instanceID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.manager == nil || !s.manager.Running() {
+		return
+	}
+	if err := s.reloadLocked(ctx); err != nil && s.log != nil {
+		s.log.Warn("proxy: reload after instance delete failed", "instance", instanceID, "error", err)
+	}
 }
 
 // proxyPortForInstance is the instance launch hook wired via

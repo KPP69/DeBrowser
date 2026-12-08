@@ -197,7 +197,7 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		s.procs[inst.ID] = w
 		s.rtMu.Unlock()
 		_ = s.store.SetInstanceStatus(c, inst.ID, model.StatusRunning)
-		go s.watchProcess(inst.ID, w)
+		s.startWatch(inst.ID, w)
 		s.noteReconcile(inst.ID, "启动时重新识别运行中的实例", logging.StatusSuccess, "")
 		s.log.Info("re-attached to running browser instance", "id", inst.ID, "pid", rt.PID, "cdpPort", cdpPort)
 	case verifyGone, verifyNotOurs:

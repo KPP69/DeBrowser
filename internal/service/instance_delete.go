@@ -53,6 +53,8 @@ func (s *InstanceService) DeleteInstance(operationID string, id string) error {
 func (s *InstanceService) deleteInstance(id string) error {
 	c, cancel := ctx()
 	defer cancel()
+	unlock := s.lockInstanceFiles(id)
+	defer unlock()
 	inst, err := s.store.GetInstance(c, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -68,6 +70,9 @@ func (s *InstanceService) deleteInstance(id string) error {
 			return fmt.Errorf("实例不存在")
 		}
 		return err
+	}
+	if s.onInstanceDeleted != nil {
+		s.onInstanceDeleted(c, id)
 	}
 	s.log.Info("instance metadata deleted (profile files kept)", "id", id)
 	return nil
@@ -128,6 +133,9 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 			return err
 		}
 		op.Step("删除数据库记录", logging.StatusSuccess, nil)
+		if s.onInstanceDeleted != nil {
+			s.onInstanceDeleted(c, id)
+		}
 		s.log.Info("instance deleted (no profile directory on disk)", "id", id)
 		return nil
 	}
@@ -155,6 +163,9 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 		return err
 	}
 	op.Step("删除数据库记录", logging.StatusSuccess, nil)
+	if s.onInstanceDeleted != nil {
+		s.onInstanceDeleted(c, id)
+	}
 
 	if err := removeAllWritable(quarantinePath); err != nil {
 		op.Step("清理 Profile 数据", logging.StatusFailed, nil)

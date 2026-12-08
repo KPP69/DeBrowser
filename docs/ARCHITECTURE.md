@@ -185,7 +185,7 @@ model ← store ← service ← app / main
 5. 构建服务：AppService（加载设置并应用日志容量）→ InstanceService（对账运行身份记录）→ BrowserService → BookmarkService → DataService → SyncService → ProxyService（经 `service.WireProxy` 接线实例启动的代理端口查询钩子）。
 6. `app` 组装 Wails 并运行。后台循环：状态事件每 10 秒、激活信号监视每 500 毫秒，由 `lifecycle` 治理。
 
-关闭顺序：应用停止并排空后台循环 → 同步服务清理活动会话（释放 CDP 连接与窗口钩子）→ 代理服务停掉自有 Mihomo 核心 → 数据库 → 实例锁 → 日志。DeBrowser 退出不关闭用户浏览器。
+关闭顺序：应用停止并排空后台循环 → 同步服务清理活动会话（释放 CDP 连接与窗口钩子）→ 实例服务排空进程监视协程（不触碰已运行的浏览器）→ 代理服务停掉自有 Mihomo 核心 → 数据库 → 实例锁 → 日志。DeBrowser 退出不关闭用户浏览器。
 
 ### 6.2 浏览器实例与进程
 
@@ -213,7 +213,7 @@ model ← store ← service ← app / main
 - **来源**：订阅下载解析，或本地 Clash/Mihomo YAML 导入（副本保存在 `data/mihomo/sources/`）。订阅地址（`proxy_sources.subscription_url`）与节点完整定义（`proxy_nodes.config_json`）均以便携明文存于 `data/debrowser.db`，支持整个应用文件夹跨电脑直接迁移；Go 模型字段标记 `json:"-"`，不向前端序列化，也不写入日志。
 - **绑定**：绑定关系只有一份（`instance_proxy_bindings`），代理页和实例页共用。每个绑定从 21001 起分配最低空闲本地端口，生命周期内保持不变。核心配置由数据库生成：全部节点 + 每绑定一条 loopback 监听，通过 Mihomo 的 `proxy:` 字段直达节点，不引入规则、规则组或运行模式。
 - **启动门禁**：无绑定直连；有绑定且核心运行、监听可用时追加 `--proxy-server=http://127.0.0.1:<port>`；有绑定但核心未运行或监听不可用则明确拒绝启动，绝不静默直连。
-- **热重载**：核心运行期间修改绑定会重新生成配置并热重载；失败时错误写明“修改已保存，重启核心后生效”，不回滚数据。
+- **热重载**：核心运行期间修改绑定或删除已绑定实例会重新生成配置并热重载，及时释放旧监听端口；失败时错误写明“修改已保存，重启核心后生效”，不回滚数据。
 - **测速**：手动触发，固定测试目标，单节点超时 5 秒，有限并发（8）；结果只显示，不落库。
 
 ### 6.5 书签

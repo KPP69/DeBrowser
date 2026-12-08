@@ -98,7 +98,15 @@ type procWatch struct {
 // still verifying its process — is only observed: the start
 // operation owns the outcome until it marks the watch
 // persisted.
+func (s *InstanceService) startWatch(instanceID string, w *procWatch) {
+	s.watchWG.Add(1)
+	go s.watchProcess(instanceID, w)
+}
+
 func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
+	// LIFO defer order: recover first -> close(w.done) -> watchWG.Done().
+	defer s.watchWG.Done()
+	defer close(w.done)
 	// A panic in any watcher must not take the whole application
 	// down; record it and let the instance be reconciled later.
 	defer func() {
@@ -107,7 +115,15 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 				"stack", string(debug.Stack()))
 		}
 	}()
-	<-w.proc.Exited()
+	if s.shutdownCtx != nil {
+		select {
+		case <-w.proc.Exited():
+		case <-s.shutdownCtx.Done():
+			return
+		}
+	} else {
+		<-w.proc.Exited()
+	}
 	s.rtMu.Lock()
 	if s.procs[instanceID] == w {
 		delete(s.procs, instanceID)
@@ -159,7 +175,6 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 		delete(s.transient, instanceID)
 		s.rtMu.Unlock()
 	}
-	close(w.done)
 }
 
 // detachWatch removes a watch from the tracked map while its

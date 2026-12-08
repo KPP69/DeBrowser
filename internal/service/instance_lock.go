@@ -14,16 +14,33 @@ import (
 // Start, delete, rename and bookmark file access all follow it, so
 // the gate check and the file operation can no longer interleave with
 // a browser launch.
+type keyedMutex struct {
+	mu   sync.Mutex
+	refs int
+}
+
 func (s *InstanceService) lockInstanceFiles(id string) func() {
 	s.fileMu.Lock()
-	mu, ok := s.fileLock[id]
+	entry, ok := s.fileLock[id]
 	if !ok {
-		mu = &sync.Mutex{}
-		s.fileLock[id] = mu
+		entry = &keyedMutex{}
+		s.fileLock[id] = entry
 	}
+	entry.refs++
 	s.fileMu.Unlock()
-	mu.Lock()
-	return mu.Unlock
+	entry.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			s.fileMu.Lock()
+			entry.refs--
+			if entry.refs == 0 && s.fileLock[id] == entry {
+				delete(s.fileLock, id)
+			}
+			s.fileMu.Unlock()
+		})
+	}
 }
 
 // lockBookmarkAccess acquires the instance's file lock and then runs
