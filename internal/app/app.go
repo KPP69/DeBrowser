@@ -108,7 +108,7 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 		Height:           800,
 		MinWidth:         1024,
 		MinHeight:        640,
-		BackgroundColour: application.NewRGB(15, 17, 21),
+		BackgroundColour: application.NewRGB(248, 250, 252),
 		URL:              "/",
 	})
 

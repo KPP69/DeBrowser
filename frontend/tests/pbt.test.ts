@@ -11,6 +11,7 @@ import {
   buildTree,
   selectionScope,
   visibleRows,
+  searchVisibleIds,
   type LibraryNodeLike,
 } from "../src/pages/bookmarksLogic.ts";
 import {
@@ -220,6 +221,28 @@ describe("PBT: EXT-02 out-of-order async sequence guard (INV-11)", () => {
           assert.equal(errors, 0);
         },
       ),
+    );
+  });
+});
+
+describe("PBT: bookmarksLogic cycle guard", () => {
+  it("searchVisibleIds always terminates even on cyclic parent graphs", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 2, max: 10 }), (n) => {
+        const nodes: LibraryNodeLike[] = Array.from({ length: n }, (_, i) => ({
+          id: `n-${i}`,
+          parentId: `n-${(i + 1) % n}`,
+          kind: i === 0 ? "bookmark" : "folder",
+          name: i === 0 ? "target-match" : `folder-${i}`,
+          url: i === 0 ? "https://example.com" : "",
+          sortOrder: i,
+          createdAt: "",
+        }));
+        const vis = searchVisibleIds(nodes, "target-match");
+        assert.ok(vis !== null);
+        assert.equal(vis.size, n);
+      }),
+      { numRuns: 50 },
     );
   });
 });

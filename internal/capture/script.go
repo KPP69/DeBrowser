@@ -43,8 +43,12 @@ const Script = `
     }
   }
   function scheduleFlush() {
-    if (!rafId) {
-      rafId = window.requestAnimationFrame(flushCoalesced);
+    if (typeof window.requestAnimationFrame === "function") {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(flushCoalesced);
+      }
+    } else {
+      flushCoalesced();
     }
   }
   function send(kind, fields) {

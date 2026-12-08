@@ -1,122 +1,40 @@
-# 前端文档
+# DeBrowser 前端设计文档
 
-本文档描述 DeBrowser 前端（`frontend/`）的当前架构、目录组织、状态管理、与后端 Wails v3 的通信方式及测试体系。
+## 1. 技术栈与目录结构
 
-## 1. 技术栈与构建脚本
+- **框架与工具链**：React 18、TypeScript 5（`tsc --noEmit`）、Vite 5、Tailwind CSS 4、Zustand 5。
+- **IPC 通信**：完全通过 Wails v3 生成的强类型绑定 `frontend/bindings/` 调用后端 7 个服务，并经 `@wailsio/runtime` 的 `Events.On` 订阅 4 路实时事件。
+- **主题系统**：支持浅色 `light`（首启默认，与 `index.html`、`app.go` 窗口底色、`useAppStore` 一致）、深色 `dark` 与暖色 `warm`，通过 `document.documentElement.dataset.theme` 即时切换设计令牌。
 
-依赖定义见 `frontend/package.json`：
+## 2. 页面路由与 Keep-Mounted 状态保持（`frontend/src/App.tsx`）
 
-- **框架与语言**：React `18.3.1`、TypeScript `5.9.3`
-- **构建工具**：Vite `8.3.7`、`@vitejs/plugin-react 6.3.0`
-- **样式**：Tailwind CSS `4.3.5`（`@tailwindcss/vite`）+ CSS 变量主题系统（`frontend/src/index.css`）
-- **状态管理**：Zustand `5.1.0`
-- **桌面运行时**：`@wailsio/runtime 3.0.0`
-- **图标**：`lucide-react 0.469.0`
-- **测试工具**：Node 原生 `node:test`、`fast-check 4.11.0`（属性测试 `tests/pbt.test.ts`）、`tsx`、`jsdom`
+- 导航页签由 `useAppStore((state) => state.page)` 驱动（7 个页面：`instances`、`proxyconfig`、`kernels`、`bookmarks`、`sync`、`datamanagement`、`settings`），页面组件通过 `useAppStore((s) => s.page)` 感知自身当前是否可见（**不通过 `active` prop 传递**）。
+- **Keep-Mounted 与滚动位置持久化**：已访问页面保持挂载（非当前页通过 `hidden` 类保留筛选、勾选与表单状态）；`<main onScroll>` 实时将 `scrollTop` 记录到 `scrollPositions.current[activePageRef.current]`，切页后由 `useLayoutEffect` 同步恢复，避免切换短页面时滚动位置归零。
 
-常用命令（在 `frontend/` 目录下执行）：
+## 3. 核心状态与交互基础设施
 
-| 命令 | 作用 |
-| --- | --- |
-| `npm run typecheck` | 运行 `tsc --noEmit` 类型检查 |
-| `npm test` | 运行纯逻辑单元测试（`node --test`）与 UI 组件测试（`tsx --test tests/ui/*.test.tsx`） |
-| `npm run build` | 类型检查并构建生产包（`tsc && vite build --mode production`） |
-| `npm run dev` | 启动 Vite 开发服务器 |
+### 3.1 状态管理（`frontend/src/stores/`）
+- `useAppStore.ts`：维护当前页面 `page`、实时状态快照 `status`（由 `AppService.GetStatus()` 初始化并由 `app:status` 事件持续刷新）与主题 `theme`（默认 `"light"`）。
+- `useNotificationStore.ts`：统一管理通知中心队列（上限 `MAX_NOTIFICATIONS`）与右上角 Toast 队列（上限 `MAX_VISIBLE_TOASTS`）。
 
-## 2. 目录结构
+### 3.2 弹窗与键盘交互（`frontend/src/components/Modal.tsx`）
+- 统一弹窗栈与键盘导航，Enter 提交与搜索框回车均增加中文输入法保护（`!e.isComposing && e.keyCode !== 229`），防止拼音选词确认误触提交或搜索。
+- 代理节点选择器 `ProxyNodePicker.tsx` 供实例表单与代理配置页复用。
 
-```text
-frontend/
-├── bindings/                                   # wails3 generate bindings 生成的 TS 绑定（禁止手改）
-│   ├── events/index.ts
-│   └── github.com/KPP69/DeBrowser/internal/...
-├── src/
-│   ├── main.tsx                                # React 挂载入口
-│   ├── App.tsx                                 # 顶层布局、主题初始化、app:status 订阅、7 页面常驻渲染
-│   ├── index.css                               # Tailwind 入口与 light/dark/warm 三套主题 Token
-│   ├── stores/
-│   │   ├── useAppStore.ts                      # 当前页签、全局状态快照、当前主题
-│   │   └── useNotificationStore.ts             # 通知中心与 Toast 队列
-│   ├── hooks/
-│   │   ├── useInstancesData.ts                 # 实例列表、内核/代理/Profile 数据加载与时序防竞态
-│   │   ├── usePageRefresh.ts                   # 页面可见态下的定时轮询与切页刷新封装
-│   │   └── useProfilePicker.ts                 # 已有 Profile 选择弹窗状态
-│   ├── lib/
-│   │   ├── operations.ts                       # 统一异步操作执行包装
-│   │   ├── operationResult.ts                  # 后端 OperationResult 规范化解析
-│   │   ├── notifications.ts                    # 通知构造辅助
-│   │   ├── batchNotifications.ts               # 批量操作汇总提示
-│   │   └── errors.ts                           # 错误消息提取与本地化兜底
-│   ├── components/
-│   │   ├── Modal.tsx                           # 通用模态框容器
-│   │   ├── ProxyNodePicker.tsx                 # 代理节点选择器
-│   │   ├── layout/                             # Sidebar.tsx, TopBar.tsx, navItems.ts
-│   │   ├── notifications/                      # NotificationCenter.tsx, NotificationToasts.tsx
-│   │   ├── instances/                          # 实例表格、工具栏、表单/批量创建/删除/Profile 选择弹窗
-│   │   ├── bookmarks/                          # 书签树、工具栏、删除栏、编辑与同步门控弹窗
-│   │   └── proxy/                              # 代理源卡片、绑定卡片、新增/删除源弹窗及样式工具
-│   └── pages/
-│       ├── InstancesPage.tsx + instancesLogic.ts
-│       ├── ProxyConfigPage.tsx
-│       ├── KernelsPage.tsx
-│       ├── BookmarksPage.tsx + BookmarksPageSync.tsx + bookmarksLogic.ts
-│       ├── SyncPage.tsx + syncLogic.ts
-│       ├── DataManagementPage.tsx
-│       └── SettingsPage.tsx
-└── tests/                                      # 纯逻辑测试与 tests/ui/*.test.tsx 组件测试
-```
+### 3.3 实时事件与页面数据刷新
+- `InstancesPage` 订阅 `instances:changed`（以及 `proxy:changed`），配合 `InstanceTable` 的 O(1) `Map` 绑定查找实现无轮询实时刷新。
+- `ProxyConfigPage` 订阅 `proxy:changed`，收到推送后触发完整 `reload()` 同时刷新核心状态、代理源、节点与实例绑定。
+- `SyncPage` 订阅 `sync:state`，实时更新同步阶段（`stopped` / `starting` / `running` / `paused` / `stopping`）与各参与者状态。
 
-> 说明：不存在 `components/ui/` 目录，公共弹窗和选择器直接放在 `components/` 根目录，领域组件按 `instances/`、`bookmarks/`、`proxy/`、`layout/`、`notifications/` 分目录维护。
+### 3.4 纯逻辑模块与安全边界
+- `instancesLogic.ts`：实例稳定排序（`sortInstancesByName`）、勾选裁剪（`pruneSelection`）、批量启停计划（`planBatch`）。
+- `bookmarksLogic.ts`：树构建（`buildTree`）、展开行计算（`visibleRows`）与搜索可见祖先集（`searchVisibleIds`，内置 `seen` 集合防父链成环死循环）。
+- `syncLogic.ts`：同步阶段互斥按钮控制（`phaseControls`）与主从选择一致性裁剪（`refreshSelection`）。
+- `operationResult.ts`：统一操作结果计数分类（`classifyCounts`）。
 
-## 3. 导航与常驻页面机制
+## 4. 测试与质量门禁
 
-### 固定一级导航（`src/components/layout/navItems.ts`）
-
-侧边栏 7 个一级入口名称与顺序固定，不得随意增减或重排：
-
-| `PageKey` | 界面名称 | 页面组件 |
-| --- | --- | --- |
-| `instances` | 浏览器实例 | `InstancesPage.tsx` |
-| `proxyconfig` | 代理配置 | `ProxyConfigPage.tsx` |
-| `kernels` | 浏览器内核 | `KernelsPage.tsx` |
-| `bookmarks` | 书签管理 | `BookmarksPage.tsx` |
-| `sync` | 多开同步 | `SyncPage.tsx` |
-| `datamanagement` | 数据管理 | `DataManagementPage.tsx` |
-| `settings` | 系统设置 | `SettingsPage.tsx` |
-
-### Keep-Mounted 切换
-`App.tsx` 同时挂载全部 7 个页面，通过 CSS 控制非当前页隐藏，保留表单输入、筛选词和选中状态。各页面通过传入的 `active` 属性决定是否激活页面级轮询与可见时刷新。
-
-## 4. 状态管理与主题系统
-
-### `useAppStore`（`src/stores/useAppStore.ts`）
-- `page: PageKey`：当前激活页，默认 `"instances"`。
-- `status: Status | null`：后端 `AppService.GetStatus` 与 `app:status` 事件同步的全局运行摘要。
-- `theme: "dark" | "light" | "warm"`：首次启动默认 `"light"`，启动后从 `AppService.GetSettings()` 读取用户持久化主题并调用 `applyTheme(theme)` 写入 `document.documentElement.dataset.theme`。
-
-### `useNotificationStore`（`src/stores/useNotificationStore.ts`）
-- 维护右上角 Toast 队列与可展开通知中心历史记录，供 `operations.ts`、`batchNotifications.ts` 统一写入成功/警告/失败反馈，并可通过 `DataService.RecordClientEvent` 上报客户端关键事件。
-
-### CSS 主题 Token（`src/index.css`）
-- 通过 `[data-theme="light"]`、`[data-theme="dark"]`、`[data-theme="warm"]` 定义语义化颜色变量（背景、表面、文字、边框、主色、状态色）。
-- 历史上未被引用的死变量（`--text-disabled`、`--warn-bg`、`--scrollbar`）已清理，新增样式应复用现有 Token。
-
-## 5. 与后端通信、轮询与防竞态
-
-### Wails v3 绑定与事件
-- 所有后端调用均导入自 `frontend/bindings/github.com/KPP69/DeBrowser/internal/service`（由 `wails3 generate bindings -clean=true -ts -i` 生成，CI 会校验 `git diff --exit-code -- frontend/bindings`）。
-- 全局事件：`App.tsx` 监听后端每 10 秒推送一次的 `app:status` 事件更新顶栏/全局状态。
-
-### Wails 事件驱动与低频兜底
-- **实时推送订阅**：`useInstancesData.ts`、`SyncPage.tsx`、`ProxyConfigPage.tsx` 在页面激活时通过 `@wailsio/runtime` 的 `Events.On` 订阅 `instances:changed`、`proxy:changed`、`sync:state` 实时刷新。
-- **低频兜底对账**：保留 `30s` 低频兜底定时器（应对外部直接关闭浏览器进程等无 RPC 场景），切离页面自动退订并停止定时器；切回页面由 `usePageRefresh.ts` 即时刷新。
-- **批量操作并发**：`InstancesPage.tsx` 对批量启动/停止采用有界并发（concurrency = 4），批量删除保持顺序执行。
-
-### 异步时序防竞态（`useInstancesData.ts`）
-- `useInstancesData.ts` 使用递增请求序号 `listSeq.current` 保护并发刷新；不仅在主响应处校验 `seq !== listSeq.current`，在 `catch` 分支与后续连续 `await` 调用后同样检查序号，避免旧请求晚到覆盖新状态或误弹过期错误。
-
-## 6. UI 语言与测试规范
-
-- **简体中文约束**：面向用户的全部界面文案必须使用简体中文。CI 会对 `frontend/src/` 执行英文禁用词扫描（常见误写英文标签/提示会导致构建失败）。
-- **列表渲染索引化**：`InstanceTable.tsx` 使用 `useMemo` 构建 `Map<string, BindingView>`，将每行代理绑定查找从 O(N²) 降为 O(1)。
-- **纯逻辑、属性测试与组件分离**：复杂筛选、排序、树遍历与状态归并逻辑抽离到 `*Logic.ts`，并配有 `frontend/tests/pbt.test.ts`（`fast-check`）属性测试；组件交互测试放在 `frontend/tests/ui/*.test.tsx`，基于 `jsdom` + `tsx --test` 运行。
+- **类型检查**：`npm run typecheck`（`tsc --noEmit`）。
+- **属性测试（`frontend/tests/pbt.test.ts`）**：基于 `fast-check` 验证实例排序幂等性、勾选裁剪子集性、批量计划基数守恒、书签树遍历与环图终止性、同步按钮互斥性（真实 5 态 `stopped | starting | running | paused | stopping`）、通知队列上限及乱序异步请求序列守卫。
+- **逻辑与组件测试**：`npm test` 通过 Node test runner + `tsx` + `jsdom` 运行全部单元测试、UI 测试与 PBT 测试。
+- **全中文 UI 门禁**：CI 使用 PowerShell 递归扫描 `frontend/src` 下全部 `*.ts`/`*.tsx` 文件，禁止遗留英文占位文案。

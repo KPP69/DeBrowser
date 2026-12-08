@@ -525,7 +525,7 @@ function SearchTab(props: {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !props.busy) doSearch();
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229 && !props.busy) doSearch();
             }}
           />
         </label>

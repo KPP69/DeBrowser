@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Events } from "@wailsio/runtime";
 import { AppService } from "../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { AppStatus } from "../bindings/events";
@@ -27,18 +27,17 @@ export default function App() {
   // 已访问页面保持挂载：切走再切回时筛选、勾选与内部滚动都还在。
   // 每个页面仍占满主区域，隐藏的页面用 display:none 保留状态。
   const mainRef = useRef<HTMLElement | null>(null);
+  const activePageRef = useRef(page);
   const scrollPositions = useRef<Record<string, number>>({});
   const [visited, setVisited] = useState<Set<string>>(() => new Set([page]));
   useEffect(() => {
     setVisited((prev) => (prev.has(page) ? prev : new Set(prev).add(page)));
   }, [page]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    activePageRef.current = page;
     const el = mainRef.current;
     if (!el) return;
     el.scrollTop = scrollPositions.current[page] ?? 0;
-    return () => {
-      scrollPositions.current[page] = el.scrollTop;
-    };
   }, [page]);
 
   // 加载一次后端状态（供系统设置与数据管理页面显示）。
@@ -94,7 +93,7 @@ export default function App() {
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />
-        <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto bg-(--app-bg)">
+        <main ref={mainRef} onScroll={(e) => { scrollPositions.current[activePageRef.current] = e.currentTarget.scrollTop; }} className="min-h-0 flex-1 overflow-y-auto bg-(--app-bg)">
           {(
             ["instances", "proxyconfig", "kernels", "bookmarks", "sync", "datamanagement", "settings"] as const
           )

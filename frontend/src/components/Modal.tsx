@@ -77,7 +77,7 @@ export function useDialogBehavior(
         closeRef.current();
         return;
       }
-      if (e.key === "Enter" && submitRef.current) {
+      if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && submitRef.current) {
         if (!isTopLayer()) return;
         const target = e.target as HTMLElement | null;
         const tag = target?.tagName;

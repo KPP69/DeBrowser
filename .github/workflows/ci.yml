@@ -1,12 +1,12 @@
 name: CI
 
-# AGENTS.md section 8: Go formatting, Go tests, Go vet, frontend TypeScript
-# checks, frontend production build and a Windows x64 application build,
-# with the build artifact uploaded for review. Nothing is published.
+# Go formatting, go mod tidy, Wails bindings verification, full frontend
+# Chinese UI scan, TypeScript checks, unit & PBT tests, Go vet & Go tests,
+# and Windows x64 portable application build.
 
 on:
   push:
-    branches: [main, dev, develop]
+    branches: [main, test, dev]
   pull_request:
 
 permissions:
@@ -43,6 +43,17 @@ jobs:
           }
           Write-Host "gofmt clean"
 
+      - name: Verify go.mod and go.sum are tidy
+        shell: pwsh
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "go.mod / go.sum are not tidy. Run 'go mod tidy' locally and commit."
+            exit 1
+          }
+          Write-Host "go.mod tidy clean"
+
       - name: Install Wails CLI v3.0.0
         shell: pwsh
         run: |
@@ -64,18 +75,24 @@ jobs:
             Write-Error "Generated bindings differ from the committed ones. Run 'wails3 generate bindings' locally and commit the result."
             exit 1
           }
+          $untracked = git status --porcelain -- frontend/bindings
+          if ($untracked) {
+            Write-Error "Untracked files in frontend/bindings: $untracked"
+            exit 1
+          }
 
       - name: Check UI language (Simplified Chinese only)
         shell: pwsh
         run: |
           $forbidden = @('Backend status', 'Coming in later stages', 'PLANNED MODULE', 'LOCAL-FIRST DESKTOP', 'Refresh status', 'Toggle console', 'No messages yet', 'Multi-profile browser manager', 'Project foundation is running', 'What Stage 1 includes', 'Browser Instances', 'Backup & Recovery')
-          $hits = Select-String -Path frontend/src/*.tsx, frontend/src/*.ts, frontend/src/**/*.tsx, frontend/src/**/*.ts -Pattern $forbidden -SimpleMatch
+          $files = Get-ChildItem -Path frontend/src -Recurse -Include *.ts, *.tsx -File
+          $hits = $files | Select-String -Pattern $forbidden -SimpleMatch
           if ($hits) {
             $hits | ForEach-Object { Write-Error "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
             Write-Error "English UI strings found. The UI is Simplified Chinese only."
             exit 1
           }
-          Write-Host "UI language check passed"
+          Write-Host "UI language check passed ($($files.Count) files scanned)"
 
       - name: Frontend type check
         working-directory: frontend
@@ -96,8 +113,6 @@ jobs:
         run: go test ./...
 
       - name: Generate application icon
-        # build/appicon.png is the committed 1024x1024 brand asset; the
-        # Windows .ico is generated from it (macOS output disabled).
         run: wails3 generate icons -input build/appicon.png -macfilename "" -windowsfilename build/windows/icon.ico
 
       - name: Build Windows x64 application (Wails v3)

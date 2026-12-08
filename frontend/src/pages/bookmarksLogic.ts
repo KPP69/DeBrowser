@@ -132,8 +132,10 @@ export function searchVisibleIds(nodes: LibraryNodeLike[], query: string): Set<s
       n.name.toLowerCase().includes(q) || (n.kind === "bookmark" && n.url.toLowerCase().includes(q));
     if (!hit) continue;
     visible.add(n.id);
+    const seen = new Set<string>([n.id]);
     let parentId = n.parentId ?? null;
-    while (parentId) {
+    while (parentId && !seen.has(parentId)) {
+      seen.add(parentId);
       visible.add(parentId);
       parentId = byId.get(parentId)?.parentId ?? null;
     }
