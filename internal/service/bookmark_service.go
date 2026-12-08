@@ -323,12 +323,12 @@ func (s *BookmarkService) ReorderLibrary(operationID string, parentID *string, o
 func (s *BookmarkService) reorderLibrary(parentID *string, orderedIDs []string) error {
 	c, cancel := ctx()
 	defer cancel()
-	nodes, err := s.store.ListBookmarkNodes(c)
-	if err != nil {
-		return err
-	}
-	byID, _ := libraryIndex(nodes)
 	return s.store.WithTx(c, func(tx *store.Store) error {
+		nodes, err := tx.ListBookmarkNodes(c)
+		if err != nil {
+			return err
+		}
+		byID, _ := libraryIndex(nodes)
 		for i, id := range orderedIDs {
 			node, ok := byID[id]
 			if !ok {
@@ -354,10 +354,11 @@ type BookmarkInstanceInfo struct {
 	BookmarkCount int    `json:"bookmarkCount"` // -1 when the count cannot be read
 }
 
-// ListBookmarkInstances lists instances with their real bookmark
-// counts. A count is only read while the instance is confirmed
-// stopped; anything else reports -1 (shown as unknown).
-func (s *BookmarkService) ListBookmarkInstances() ([]BookmarkInstanceInfo, error) {
+// listBookmarkInstances lists instances with their real bookmark
+// counts under the per-instance file lock and stop gate. Unexported
+// because the frontend no longer invokes it via IPC; kept package-private
+// for path-resolution and stop-gate regression tests.
+func (s *BookmarkService) listBookmarkInstances() ([]BookmarkInstanceInfo, error) {
 	c, cancel := ctx()
 	defer cancel()
 	list, err := s.store.ListInstances(c)
@@ -367,7 +368,7 @@ func (s *BookmarkService) ListBookmarkInstances() ([]BookmarkInstanceInfo, error
 	out := make([]BookmarkInstanceInfo, 0, len(list))
 	for _, inst := range list {
 		info := BookmarkInstanceInfo{ID: inst.ID, Name: inst.Name, BookmarkCount: -1}
-		_, dir, gate, gerr := s.instances.instanceBookmarkAccess(inst.ID)
+		unlockInst, _, dir, gate, gerr := s.instances.lockBookmarkAccess(inst.ID)
 		if gerr == nil && gate == BookmarkGateStopped {
 			if pdir, rerr := bookmarkProfileDir(dir); rerr == nil {
 				unlock := chromebookmarks.LockProfile(pdir)
@@ -376,6 +377,7 @@ func (s *BookmarkService) ListBookmarkInstances() ([]BookmarkInstanceInfo, error
 				}
 				unlock()
 			}
+			unlockInst()
 		}
 		out = append(out, info)
 	}

@@ -372,7 +372,7 @@ func TestMissingProfileDirIsNotOperable(t *testing.T) {
 	// there is no profile to resolve, and nothing about the
 	// instance may be treated as operable — and resolution must
 	// not create directories or files to make it so.
-	infos, err := bs.ListBookmarkInstances()
+	infos, err := bs.listBookmarkInstances()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +408,7 @@ func TestEmptyProfileIsFullyOperable(t *testing.T) {
 	inst := makeInstance(t, instSvc, "fresh")
 	dir := freshProfileDir(t, bs, inst)
 
-	infos, err := bs.ListBookmarkInstances()
+	infos, err := bs.listBookmarkInstances()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +482,7 @@ func TestCorruptBookmarksStillFailsEverywhere(t *testing.T) {
 	const corrupt = "{not a bookmarks document"
 	writeProfileBookmarks(t, dir, corrupt)
 
-	infos, err := bs.ListBookmarkInstances()
+	infos, err := bs.listBookmarkInstances()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +533,7 @@ func TestInstancesUseTheirOwnProfiles(t *testing.T) {
 	dirTwo := profileDirOf(t, bs, two)
 	writeProfileBookmarks(t, dirTwo, bookmarkFixture)
 
-	infos, err := bs.ListBookmarkInstances()
+	infos, err := bs.listBookmarkInstances()
 	if err != nil {
 		t.Fatal(err)
 	}

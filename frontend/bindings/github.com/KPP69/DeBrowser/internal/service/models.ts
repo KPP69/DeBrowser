@@ -25,16 +25,6 @@ export interface BindingView {
     "listenPort": number;
 }
 
-export interface BookmarkInstanceInfo {
-    "id": string;
-    "name": string;
-
-    /**
-     * -1 when the count cannot be read
-     */
-    "bookmarkCount": number;
-}
-
 export interface BookmarkSearchGroup {
     "key": string;
     "name": string;

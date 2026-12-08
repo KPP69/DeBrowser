@@ -62,15 +62,6 @@ export function DeleteLibraryNodes(operationID: string, ids: string[] | null): $
 }
 
 /**
- * ListBookmarkInstances lists instances with their real bookmark
- * counts. A count is only read while the instance is confirmed
- * stopped; anything else reports -1 (shown as unknown).
- */
-export function ListBookmarkInstances(): $CancellablePromise<$models.BookmarkInstanceInfo[] | null> {
-    return $Call.ByID(1805297771);
-}
-
-/**
  * ListLibrary returns every library node in stable order; the
  * frontend assembles the tree from the parent pointers.
  */
