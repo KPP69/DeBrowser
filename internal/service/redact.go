@@ -1,11 +1,6 @@
 package service
 
-import (
-	"bytes"
-	"encoding/json"
-	"fmt"
-	"regexp"
-)
+import "regexp"
 
 // Path redaction for the log exports (Stage 5B review fix).
 //
@@ -66,19 +61,4 @@ func redactPaths(data []byte) []byte {
 	out = winRootRe.ReplaceAll(out, []byte("$1"+redactedPath))
 	out = unixPathRe.ReplaceAll(out, []byte("$1"+redactedPath))
 	return out
-}
-
-// validateJSONLines verifies that data is well-formed JSON Lines:
-// every non-empty line must be valid JSON. Exported logs keep
-// their format guarantee — redaction must never corrupt a record.
-func validateJSONLines(data []byte) error {
-	for i, line := range bytes.Split(data, []byte("\n")) {
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		if !json.Valid(line) {
-			return fmt.Errorf("第 %d 行不是合法的 JSON 记录", i+1)
-		}
-	}
-	return nil
 }
