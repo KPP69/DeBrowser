@@ -27,8 +27,9 @@ import (
 // URLs, input text or CDP traffic is logged or persisted; the
 // unified log records session lifecycle facts only.
 type SyncService struct {
-	instances *InstanceService
-	Auditor   *logging.System
+	instances     *InstanceService
+	Auditor       *logging.System
+	OnStateChange func()
 
 	mu   sync.Mutex
 	sess *syncSession
@@ -432,6 +433,13 @@ func (s *SyncService) teardown(sess *syncSession, reason string) {
 	sess.mu.Lock()
 	sess.phase = syncStopped
 	sess.mu.Unlock()
+	s.notifyStateChange()
+}
+
+func (s *SyncService) notifyStateChange() {
+	if s.OnStateChange != nil {
+		s.OnStateChange()
+	}
 }
 
 // teardownMasterGone ends a session whose master went away

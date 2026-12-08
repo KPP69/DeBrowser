@@ -79,6 +79,9 @@ type ProxyService struct {
 	// the service layer stays GUI-free and testable).
 	SourceFilePicker func() (string, error)
 
+	// OnStateChange is invoked when proxy core or binding state changes.
+	OnStateChange func()
+
 	cancelMu    sync.Mutex
 	startCancel context.CancelFunc
 	startDone   chan struct{}
@@ -327,15 +330,23 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	close(done)
 
 	finishOp(op, err)
+	s.notifyStateChange()
 	if err != nil {
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
 	}
 	return CoreStatusView{Running: true, Version: mihomo.CoreVersion}, nil
 }
 
+func (s *ProxyService) notifyStateChange() {
+	if s.OnStateChange != nil {
+		s.OnStateChange()
+	}
+}
+
 // StopCore stops the managed core.
 func (s *ProxyService) StopCore(operationID string) (CoreStatusView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_stop", "proxy_core", "")
+	defer s.notifyStateChange()
 	s.cancelAndWaitStart()
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -88,6 +88,8 @@ type InstanceService struct {
 	// onInstanceDeleted notifies the proxy module after an instance row
 	// is deleted so any cascaded binding listener is reloaded out of Mihomo.
 	onInstanceDeleted func(ctx context.Context, instanceID string)
+	// OnStateChange is invoked after instance runtime or lifecycle state changes.
+	OnStateChange func()
 	// deleteRecord removes an instance row. It is a field so tests
 	// can inject a failure into the middle of
 	// DeleteInstanceAndProfile and verify the profile restore.
@@ -514,5 +516,11 @@ func mapConstraintError(err error) error {
 		return fmt.Errorf("关联数据不存在或已被删除")
 	default:
 		return err
+	}
+}
+
+func (s *InstanceService) notifyStateChange() {
+	if s.OnStateChange != nil {
+		s.OnStateChange()
 	}
 }

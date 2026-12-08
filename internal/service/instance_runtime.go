@@ -341,6 +341,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	delete(s.transient, id)
 	s.rtMu.Unlock()
 	s.log.Info("browser instance started", "id", id, "pid", proc.PID(), "dir", inst.UserDataDir)
+	s.notifyStateChange()
 	return nil
 }
 

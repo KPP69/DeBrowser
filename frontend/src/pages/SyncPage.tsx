@@ -10,6 +10,7 @@ import { runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { notifyError } from "../stores/useNotificationStore";
 import { useAppStore } from "../stores/useAppStore";
+import { AppEvents, subscribeEvent } from "../lib/events";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import {
   canStart,
@@ -132,12 +133,16 @@ export default function SyncPage() {
   // 加载逻辑负责）。轮询仍只刷新同步状态，不碰显示器列表。
   usePageRefresh("sync", loadMonitors);
 
-  // 页面隐藏时停止轮询：保活后所有页面常驻，后台页面不应继续抢 IPC。
+  // 页面可见时监听同步状态推送事件并保留 15 秒低频兜底轮询；隐藏时自动停止。
   useEffect(() => {
     if (appPage !== "sync") return;
     void refresh();
-    const t = setInterval(() => void refresh(), 2500);
-    return () => clearInterval(t);
+    const unsub = subscribeEvent(AppEvents.SyncChanged, () => void refresh());
+    const t = setInterval(() => void refresh(), 15000);
+    return () => {
+      unsub();
+      clearInterval(t);
+    };
   }, [refresh, appPage]);
 
   const run = async (

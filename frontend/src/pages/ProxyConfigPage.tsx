@@ -13,6 +13,7 @@ import type { Instance } from "../../bindings/github.com/KPP69/DeBrowser/interna
 import { notifyError, notifySuccess } from "../stores/useNotificationStore";
 import { newOperationId, recordOperationFeedback, runOperation } from "../lib/operations";
 import { useAppStore } from "../stores/useAppStore";
+import { AppEvents, subscribeEvent } from "../lib/events";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import AddSourceDialog, { type AddSourceTab } from "../components/proxy/AddSourceDialog";
 import SourceCard from "../components/proxy/SourceCard";
@@ -97,11 +98,15 @@ export default function ProxyConfigPage() {
     });
   }, [reload]);
 
-  // 页面打开期间每 3 秒轮询代理核心运行状态；切离本页时自动停止。
+  // 页面打开期间监听代理状态推送事件，并保留 15 秒低频兜底轮询；切离本页时自动停止。
   useEffect(() => {
     if (appPage !== "proxyconfig") return;
-    const timer = setInterval(() => void reloadStatus(), 3000);
-    return () => clearInterval(timer);
+    const unsub = subscribeEvent(AppEvents.ProxyChanged, () => void reloadStatus());
+    const timer = setInterval(() => void reloadStatus(), 15000);
+    return () => {
+      unsub();
+      clearInterval(timer);
+    };
   }, [reloadStatus, appPage]);
 
   const bindingByInstance = useMemo(() => {

@@ -174,6 +174,7 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 		s.rtMu.Lock()
 		delete(s.transient, instanceID)
 		s.rtMu.Unlock()
+		s.notifyStateChange()
 	}
 }
 
