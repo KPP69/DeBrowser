@@ -172,3 +172,10 @@ func (s *Store) CountInstancesByKernelID(ctx context.Context, kernelID string) (
 	}
 	return n, nil
 }
+
+// CountInstances returns the total number of browser instances using COUNT(*).
+func (s *Store) CountInstances(ctx context.Context) (int, error) {
+	var n int
+	err := s.rq.QueryRowContext(ctx, `SELECT COUNT(*) FROM browser_instances`).Scan(&n)
+	return n, err
+}

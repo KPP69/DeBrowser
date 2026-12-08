@@ -160,7 +160,7 @@ func Dial(ctx context.Context, wsURL string) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("连接浏览器调试通道失败：%w", err)
 	}
-	conn.SetReadLimit(64 << 20)
+	conn.SetReadLimit(4 << 20)
 	c := &Client{
 		conn:     conn,
 		pending:  map[int64]*pendingCall{},
@@ -250,6 +250,7 @@ func (c *Client) dispatchLoop() {
 		if r := recover(); r != nil {
 			c.shutdown()
 			<-c.readDone
+			c.drainEvents()
 		}
 	}()
 	for {
@@ -309,7 +310,7 @@ func (c *Client) shutdown() {
 				Message string `json:"message"`
 			}{Code: -1, Message: "连接已关闭"}}
 		}
-		_ = c.conn.Close(websocket.StatusNormalClosure, "")
+		_ = c.conn.CloseNow()
 		close(c.done)
 	})
 }

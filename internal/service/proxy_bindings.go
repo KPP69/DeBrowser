@@ -80,7 +80,9 @@ func (s *ProxyService) SetBinding(operationID, instanceID, nodeID string) (Bindi
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.binding_set", "instance", instanceID)
 	view, err := s.setBinding(instanceID, nodeID)
 	finishOp(op, err)
-	s.notifyChanged()
+	if err == nil {
+		s.notifyChanged()
+	}
 	return view, err
 }
 
@@ -149,7 +151,9 @@ func (s *ProxyService) ClearBinding(operationID, instanceID string) error {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.binding_clear", "instance", instanceID)
 	err := s.clearBinding(instanceID)
 	finishOp(op, err)
-	s.notifyChanged()
+	if err == nil {
+		s.notifyChanged()
+	}
 	return err
 }
 
@@ -167,6 +171,16 @@ func (s *ProxyService) clearBinding(instanceID string) error {
 // ProxyService without exporting an internal method on ProxyService.
 func WireProxy(inst *InstanceService, proxy *ProxyService) {
 	inst.ProxyPortFor = proxy.proxyPortForInstance
+	inst.OnInstanceDeleted = proxy.onInstanceDeleted
+}
+
+func (s *ProxyService) onInstanceDeleted(_ string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.coreRunningLocked() {
+		_ = s.reloadLocked(context.Background())
+	}
+	s.notifyChanged()
 }
 
 // proxyPortForInstance is the instance launch hook wired via

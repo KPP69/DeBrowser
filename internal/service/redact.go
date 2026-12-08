@@ -7,70 +7,81 @@ import (
 	"regexp"
 )
 
-// Path redaction for the log exports (Stage 5B review fix).
-//
-// Log files written before the startup record stopped carrying
-// absolute paths — and error messages generated anywhere in the
-// program — can still contain the user's filesystem layout. Since
-// log ZIPs leave the machine, every log file passes through
-// redactPaths IN MEMORY at export time; the bytes on disk are
-// never modified. The redacted bytes are what get validated,
-// scanned, hashed and archived, so the manifest describes exactly
-// what ships.
-//
-// The patterns are structural rather than tied to specific field
-// names or directories:
-//
-//   - Windows drive paths, with single or JSON-escaped (doubled)
-//     separators and either slash direction: C:\Users\…,
-//     D:/Private/…, and C:\\Users\\… as it appears in raw JSON text.
-//   - UNC paths: \\server\share\… (and its JSON-escaped form).
-//   - Unix-style absolute paths: /home/…, /Users/…, /tmp/…, …
-//
-// A segment may contain spaces (e.g. "Application Support") only
-// when another segment follows it, so trailing prose after a path
-// ("… plus other text") is not swallowed. URLs are safe: a drive
-// or root match must start at a value boundary, so a scheme like
-// "https://" is never mistaken for a path, and dates/times contain
-// neither a leading slash nor a drive prefix.
 const redactedPath = "[REDACTED_PATH]"
 
 var (
-	// pathAtom is one path segment without spaces. The charset
-	// excludes every character that can terminate a path inside
-	// JSON text or an error message, so matches end cleanly.
-	pathAtom = `[^\s"\\/:*?<>|]+`
-	// spaceSeg is a segment containing spaces ("Application
-	// Support"); it is only used in a non-final position.
+	// pathAtom excludes whitespace, quotes, path delimiters, and Chinese punctuation.
+	pathAtom = `[^\s"\\/:*?<>|：；，。（）【】]+`
 	spaceSeg = pathAtom + `(?: ` + pathAtom + `)+`
-	// seg is any non-final segment.
-	seg = `(?:` + pathAtom + `|` + spaceSeg + `)`
-	// boundary is what may precede a path: start of data, JSON
-	// punctuation, whitespace or an opening bracket — never a word
-	// character, so matches cannot start inside a word or a URL.
-	boundary = `(^|[\s"'(=\x60])`
+	seg      = `(?:` + pathAtom + `|` + spaceSeg + `)`
+	boundary = `(^|[\s"'(=\x60：；，。（）【】])`
 
-	uncPathRe = regexp.MustCompile(`\\{2,4}(?:` + seg + `(?:\\{1,2}|/))*` + pathAtom)
-	winPathRe = regexp.MustCompile(boundary + `[A-Za-z]:(?:\\{1,2}|/)(?:` + seg + `(?:\\{1,2}|/))*` + pathAtom)
-	// A bare drive root like "C:\" with nothing after it.
+	// winPathRe runs BEFORE uncPathRe so C:\Users\... is never partially matched as UNC.
+	winPathRe  = regexp.MustCompile(boundary + `[A-Za-z]:(?:\\{1,2}|/)(?:` + seg + `(?:\\{1,2}|/))*` + pathAtom)
 	winRootRe  = regexp.MustCompile(boundary + `[A-Za-z]:(?:\\{1,2}|/)`)
+	uncPathRe  = regexp.MustCompile(`\\{2,4}(?:` + seg + `(?:\\{1,2}|/))*` + pathAtom)
 	unixPathRe = regexp.MustCompile(boundary + `/(?:` + seg + `/)*` + pathAtom)
 )
 
-// redactPaths replaces every absolute-path-shaped substring of
-// data with a stable placeholder. Non-path content — URLs,
-// timestamps, ordinary prose — is preserved.
-func redactPaths(data []byte) []byte {
-	out := uncPathRe.ReplaceAll(data, []byte(redactedPath))
-	out = winPathRe.ReplaceAll(out, []byte("$1"+redactedPath))
-	out = winRootRe.ReplaceAll(out, []byte("$1"+redactedPath))
-	out = unixPathRe.ReplaceAll(out, []byte("$1"+redactedPath))
+func redactString(s string) string {
+	out := winPathRe.ReplaceAllString(s, "$1"+redactedPath)
+	out = winRootRe.ReplaceAllString(out, "$1"+redactedPath)
+	out = uncPathRe.ReplaceAllString(out, redactedPath)
+	out = unixPathRe.ReplaceAllString(out, "$1"+redactedPath)
 	return out
 }
 
+func redactJSONValue(v any) any {
+	switch val := v.(type) {
+	case string:
+		return redactString(val)
+	case map[string]any:
+		for k, child := range val {
+			val[k] = redactJSONValue(child)
+		}
+		return val
+	case []any:
+		for i, child := range val {
+			val[i] = redactJSONValue(child)
+		}
+		return val
+	default:
+		return v
+	}
+}
+
+// redactPaths replaces every absolute-path-shaped substring of data with
+// [REDACTED_PATH]. For JSON Lines records, each line is parsed, redacted
+// recursively across all string values, and re-marshaled so the output is
+// guaranteed to remain valid JSON.
+func redactPaths(data []byte) []byte {
+	lines := bytes.Split(data, []byte("\n"))
+	var out bytes.Buffer
+	out.Grow(len(data))
+	for i, line := range lines {
+		if i > 0 {
+			out.WriteByte('\n')
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			out.Write(line)
+			continue
+		}
+		var parsed any
+		if err := json.Unmarshal(trimmed, &parsed); err == nil {
+			redacted := redactJSONValue(parsed)
+			if enc, merr := json.Marshal(redacted); merr == nil {
+				out.Write(enc)
+				continue
+			}
+		}
+		out.WriteString(redactString(string(line)))
+	}
+	return out.Bytes()
+}
+
 // validateJSONLines verifies that data is well-formed JSON Lines:
-// every non-empty line must be valid JSON. Exported logs keep
-// their format guarantee — redaction must never corrupt a record.
+// every non-empty line must be valid JSON.
 func validateJSONLines(data []byte) error {
 	for i, line := range bytes.Split(data, []byte("\n")) {
 		if len(bytes.TrimSpace(line)) == 0 {

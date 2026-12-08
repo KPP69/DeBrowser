@@ -37,7 +37,13 @@ func (s *InstanceService) instanceBookmarkAccess(id string) (model.Instance, str
 	if err != nil {
 		return model.Instance{}, "", BookmarkGateUnknown, err
 	}
-	dir := filepath.Join(s.layout.Data, filepath.FromSlash(inst.UserDataDir))
+	dir, verr := s.verifiedProfileTarget(inst.UserDataDir)
+	if verr != nil {
+		return inst, "", BookmarkGateUnknown, verr
+	}
+	if dir == "" {
+		dir = filepath.Join(s.layout.Data, filepath.FromSlash(inst.UserDataDir))
+	}
 	switch s.effectiveStatus(inst) {
 	case model.StatusStopped:
 		if profileLocked(dir) {

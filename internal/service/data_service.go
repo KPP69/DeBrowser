@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -123,8 +124,8 @@ func (s *DataService) GetDataView() (DataView, error) {
 			view.DatabaseBytes += fi.Size()
 		}
 	}
-	if instances, err := store.New(s.db).ListInstances(ctx); err == nil {
-		view.InstanceCount = len(instances)
+	if count, err := store.New(s.db).CountInstances(ctx); err == nil {
+		view.InstanceCount = count
 	}
 	for _, st := range s.logs.Stats() {
 		cv := CategoryView{
@@ -164,18 +165,29 @@ type ExportResult struct {
 // export fails closed instead of shipping it.
 var (
 	urlUserinfoScanRe = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s/"']+@`)
-	jsonSecretKeyRe   = regexp.MustCompile(`(?i)"(password|passwd|pwd|secret|token)"\s*:`)
+	jsonSecretKeyRe   = regexp.MustCompile(`(?i)"(password|passwd|pwd|secret|token|api_key|apikey|private_key|authorization|cookie)"\s*:\s*"?(?:[^"\s,}]+)`)
+	authHeaderScanRe  = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
+	queryTokenScanRe  = regexp.MustCompile(`(?i)[?&](token|access_token|api_key|key)=[^&\s"']+`)
 )
 
 // ScanForSecrets reports whether data contains credential-shaped
 // content that must never leave the machine in an export.
 func ScanForSecrets(data []byte) error {
-	switch {
-	case urlUserinfoScanRe.Match(data):
+	if urlUserinfoScanRe.Match(data) {
 		return fmt.Errorf("内容包含带凭据的 URL")
-	case jsonSecretKeyRe.Match(data):
-		return fmt.Errorf("内容包含凭据字段")
-	default:
-		return nil
 	}
+	for _, m := range jsonSecretKeyRe.FindAll(data, -1) {
+		lower := strings.ToLower(string(m))
+		if strings.Contains(lower, "[redacted]") || strings.Contains(lower, "***") {
+			continue
+		}
+		return fmt.Errorf("内容包含凭据字段")
+	}
+	if authHeaderScanRe.Match(data) {
+		return fmt.Errorf("内容包含认证令牌")
+	}
+	if queryTokenScanRe.Match(data) {
+		return fmt.Errorf("内容包含查询参数凭据")
+	}
+	return nil
 }

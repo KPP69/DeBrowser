@@ -43,6 +43,15 @@ func parseProxyNodes(data []byte) ([]parsedNode, error) {
 	if len(doc.Proxies) > proxyMaxNodes {
 		return nil, fmt.Errorf("配置中的节点数量超过上限（%d）", proxyMaxNodes)
 	}
+	allowedTypes := map[string]bool{
+		"ss": true, "ssr": true, "vmess": true, "vless": true, "trojan": true,
+		"http": true, "https": true, "socks5": true, "hysteria": true, "hysteria2": true,
+		"tuic": true, "wireguard": true, "snell": true, "anytls": true, "mieru": true,
+	}
+	strippedKeys := map[string]bool{
+		"ca": true, "ca-str": true, "client-cert": true, "client-cert-key": true,
+		"private-key": true, "dialer-proxy": true, "interface-name": true, "routing-mark": true,
+	}
 	seen := map[string]bool{}
 	out := make([]parsedNode, 0, len(doc.Proxies))
 	for _, raw := range doc.Proxies {
@@ -51,11 +60,22 @@ func parseProxyNodes(data []byte) ([]parsedNode, error) {
 		if strings.TrimSpace(name) == "" || strings.TrimSpace(typ) == "" {
 			return nil, fmt.Errorf("配置中存在缺少名称或类型的节点，无法导入")
 		}
+		lowerType := strings.ToLower(strings.TrimSpace(typ))
+		if !allowedTypes[lowerType] {
+			return nil, fmt.Errorf("节点「%s」的协议类型「%s」不受支持或被安全策略禁止", name, typ)
+		}
 		if seen[name] {
 			return nil, fmt.Errorf("配置中存在同名节点「%s」，同一配置内的节点名称必须唯一", name)
 		}
+		clean := make(map[string]any, len(raw))
+		for k, v := range raw {
+			if strippedKeys[strings.ToLower(strings.TrimSpace(k))] {
+				continue
+			}
+			clean[k] = v
+		}
 		seen[name] = true
-		out = append(out, parsedNode{name: name, cfg: raw})
+		out = append(out, parsedNode{name: name, cfg: clean})
 	}
 	return out, nil
 }

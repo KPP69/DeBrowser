@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/KPP69/DeBrowser/internal/capture"
 	"github.com/KPP69/DeBrowser/internal/cdp"
 )
 
@@ -24,7 +23,7 @@ func TestBindingCallFromMainWorldIsDropped(t *testing.T) {
 	payload := `{"kind":"visibility","visible":true}`
 	call := func(contextID int) cdp.Event {
 		raw, err := json.Marshal(map[string]any{
-			"name":               capture.BindingName,
+			"name":               tracker.bindingName,
 			"executionContextId": contextID,
 			"payload":            payload,
 		})

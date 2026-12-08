@@ -27,7 +27,8 @@ func profileLocked(dir string) bool {
 		nil, syscall.OPEN_EXISTING, syscall.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
 		var errno syscall.Errno
-		if errors.As(err, &errno) && errno == syscall.Errno(32) { // ERROR_SHARING_VIOLATION
+		if errors.As(err, &errno) && (errno == syscall.Errno(32) || errno == syscall.Errno(33) || errno == syscall.Errno(5)) {
+			// ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33), ERROR_ACCESS_DENIED (5)
 			return true
 		}
 		return false

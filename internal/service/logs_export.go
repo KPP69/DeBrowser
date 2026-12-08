@@ -103,17 +103,20 @@ func (s *DataService) SetLogCapacity(operationID string, bytes int64) (LogCapaci
 		finishOp(op, err)
 		return LogCapacityView{}, err
 	}
-	if err := s.app.saveLogCapacity(bytes); err != nil {
-		finishOp(op, err)
-		return LogCapacityView{}, err
-	}
-	op.Step("保存容量设置", logging.StatusSuccess, nil)
+	prevLimit := s.logs.CapacityLimit()
 	if _, err := s.logs.SetCapacityLimit(bytes); err != nil {
 		op.Step("执行容量清理", logging.StatusFailed, nil)
 		finishOp(op, err)
 		return LogCapacityView{}, err
 	}
 	op.Step("执行容量清理", logging.StatusSuccess, nil)
+	if err := s.app.saveLogCapacity(bytes); err != nil {
+		_, _ = s.logs.SetCapacityLimit(prevLimit)
+		op.Step("保存容量设置", logging.StatusFailed, nil)
+		finishOp(op, err)
+		return LogCapacityView{}, err
+	}
+	op.Step("保存容量设置", logging.StatusSuccess, nil)
 	finishOp(op, nil)
 	return s.capacityView(), nil
 }

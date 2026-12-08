@@ -72,6 +72,9 @@ func (s *InstanceService) deleteInstance(id string) error {
 		return err
 	}
 	s.log.Info("instance metadata deleted (profile files kept)", "id", id)
+	if s.OnInstanceDeleted != nil {
+		s.OnInstanceDeleted(id)
+	}
 	s.notifyChanged()
 	return nil
 }
@@ -163,6 +166,9 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 	s.scheduleQuarantineCleanup(quarantinePath)
 	op.Step("异步清理 Profile 数据", logging.StatusSuccess, nil)
 	s.log.Info("instance and profile deleted (quarantined for async cleanup)", "id", id, "dir", in.UserDataDir)
+	if s.OnInstanceDeleted != nil {
+		s.OnInstanceDeleted(id)
+	}
 	s.notifyChanged()
 	return nil
 }

@@ -51,8 +51,38 @@ const defaultProfileName = "Default"
 // bookmarks yet" and is handled by LoadOrEmpty/Save; an existing
 // but corrupt file still fails there. ResolveProfileDir never
 // creates directories or files.
+func isContainedNoSymlink(root, target string) error {
+	info, err := os.Lstat(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("chromebookmarks: path %q is a symlink", filepath.Base(target))
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		realRoot = filepath.Clean(root)
+	}
+	realTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(realRoot, realTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("chromebookmarks: path %q escapes user data directory", filepath.Base(target))
+	}
+	return nil
+}
+
 func ResolveProfileDir(userDataDir string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(userDataDir, LocalStateName))
+	localStatePath := filepath.Join(userDataDir, LocalStateName)
+	if err := isContainedNoSymlink(userDataDir, localStatePath); err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(localStatePath)
 	switch {
 	case err == nil:
 		lastUsed, perr := parseLastUsed(data)
@@ -114,12 +144,21 @@ func checkedProfileDir(userDataDir, name string) (string, error) {
 	if filepath.Dir(dir) != filepath.Clean(userDataDir) {
 		return "", fmt.Errorf("chromebookmarks: profile directory %q escapes the user data directory", name)
 	}
-	info, err := os.Stat(dir)
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return "", fmt.Errorf("chromebookmarks: profile directory %q: %w", name, err)
 	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("chromebookmarks: profile directory %q is a symlink", name)
+	}
 	if !info.IsDir() {
 		return "", fmt.Errorf("chromebookmarks: profile directory %q is not a directory", name)
+	}
+	if err := isContainedNoSymlink(userDataDir, dir); err != nil {
+		return "", err
+	}
+	if err := isContainedNoSymlink(dir, filepath.Join(dir, FileName)); err != nil {
+		return "", err
 	}
 	return dir, nil
 }

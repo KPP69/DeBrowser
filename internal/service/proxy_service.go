@@ -235,6 +235,21 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 // database state and starts the core.
 func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_start", "proxy_core", "")
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	s.cancelMu.Lock()
+	s.startCancel = cancel
+	s.cancelMu.Unlock()
+	defer func() {
+		s.cancelMu.Lock()
+		s.startCancel = nil
+		s.cancelMu.Unlock()
+		cancel()
+	}()
+	// Ensure binary outside s.mu so a long download never blocks instance launches or binding queries.
+	if err := mihomo.EnsureBinary(ctx, s.layout.Mihomo); err != nil {
+		finishOp(op, err)
+		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var view CoreStatusView
@@ -249,16 +264,6 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 		if err := s.regenerateLocked(context.Background()); err != nil {
 			return err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		s.cancelMu.Lock()
-		s.startCancel = cancel
-		s.cancelMu.Unlock()
-		defer func() {
-			s.cancelMu.Lock()
-			s.startCancel = nil
-			s.cancelMu.Unlock()
-			cancel()
-		}()
 		if err := s.manager.Start(ctx, proxyControllerPort, s.client()); err != nil {
 			return err
 		}

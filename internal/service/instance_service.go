@@ -86,7 +86,8 @@ type InstanceService struct {
 	// node but the proxy core cannot serve it. Wired by main to
 	// the proxy service; nil means no proxy module, every
 	// instance connects directly.
-	ProxyPortFor func(instanceID string) (int, error)
+	ProxyPortFor      func(instanceID string) (int, error)
+	OnInstanceDeleted func(instanceID string)
 	// deleteRecord removes an instance row. It is a field so tests
 	// can inject a failure into the middle of
 	// DeleteInstanceAndProfile and verify the profile restore.

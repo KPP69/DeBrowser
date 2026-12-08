@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/KPP69/DeBrowser/internal/capture"
 	"github.com/KPP69/DeBrowser/internal/cdp"
 )
 
@@ -27,9 +26,9 @@ func TestSyncBindingContextSet(t *testing.T) {
 		tracker.sessions["T"] = "S1"
 		return tracker, &got
 	}
-	bindingCall := func(contextID int) cdp.Event {
+	bindingCall := func(tracker *pageTracker, contextID int) cdp.Event {
 		raw, err := json.Marshal(map[string]any{
-			"name":               capture.BindingName,
+			"name":               tracker.bindingName,
 			"executionContextId": contextID,
 			"payload":            `{"kind":"visibility","visible":true}`,
 		})
@@ -58,7 +57,7 @@ func TestSyncBindingContextSet(t *testing.T) {
 	t.Run("registered isolated context is accepted", func(t *testing.T) {
 		tracker, got := newTracker()
 		tracker.onContextCreated(contextCreated(11, true, "F1"))
-		tracker.onBindingCalled(bindingCall(11))
+		tracker.onBindingCalled(bindingCall(tracker, 11))
 		if len(*got) != 1 || (*got)[0].Kind != "visibility" {
 			t.Fatalf("registered context 11 dropped: %+v", *got)
 		}
@@ -66,7 +65,7 @@ func TestSyncBindingContextSet(t *testing.T) {
 
 	t.Run("unregistered context is dropped", func(t *testing.T) {
 		tracker, got := newTracker()
-		tracker.onBindingCalled(bindingCall(99))
+		tracker.onBindingCalled(bindingCall(tracker, 99))
 		if len(*got) != 0 {
 			t.Fatalf("unregistered context 99 reached the session: %+v", *got)
 		}
@@ -75,7 +74,7 @@ func TestSyncBindingContextSet(t *testing.T) {
 	t.Run("main-world context is dropped", func(t *testing.T) {
 		tracker, got := newTracker()
 		tracker.onContextCreated(contextCreated(11, true, "F1"))
-		tracker.onBindingCalled(bindingCall(10)) // main world, never registered
+		tracker.onBindingCalled(bindingCall(tracker, 10)) // main world, never registered
 		if len(*got) != 0 {
 			t.Fatalf("main-world context 10 reached the session: %+v", *got)
 		}
@@ -87,7 +86,7 @@ func TestSyncBindingContextSet(t *testing.T) {
 		// First full navigation: the browser reports a fresh
 		// isolated-world context for the same session.
 		tracker.onContextCreated(contextCreated(12, true, "F1"))
-		tracker.onBindingCalled(bindingCall(12))
+		tracker.onBindingCalled(bindingCall(tracker, 12))
 		if len(*got) != 1 || (*got)[0].Kind != "visibility" {
 			t.Fatalf("post-navigation context 12 dropped: %+v", *got)
 		}
@@ -96,7 +95,7 @@ func TestSyncBindingContextSet(t *testing.T) {
 	t.Run("sub-frame isolated context is accepted", func(t *testing.T) {
 		tracker, got := newTracker()
 		tracker.onContextCreated(contextCreated(13, false, "F2"))
-		tracker.onBindingCalled(bindingCall(13))
+		tracker.onBindingCalled(bindingCall(tracker, 13))
 		if len(*got) != 1 || (*got)[0].Kind != "visibility" {
 			t.Fatalf("sub-frame context 13 dropped: %+v", *got)
 		}
@@ -106,7 +105,7 @@ func TestSyncBindingContextSet(t *testing.T) {
 		tracker, got := newTracker()
 		tracker.onContextCreated(contextCreated(11, true, "F1"))
 		tracker.Forget("T")
-		tracker.onBindingCalled(bindingCall(11))
+		tracker.onBindingCalled(bindingCall(tracker, 11))
 		if len(*got) != 0 {
 			t.Fatalf("report after Forget reached the session: %+v", *got)
 		}

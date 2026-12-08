@@ -131,19 +131,23 @@ func (s *BookmarkService) searchInstanceBookmarks(query string, kind string) (Bo
 				defer wg.Done()
 				for idx := range jobs {
 					inst := instances[idx]
+					unlockInst := s.instances.lockInstanceFiles(inst.ID)
 					_, dir, gate, gerr := s.instances.instanceBookmarkAccess(inst.ID)
 					if gerr != nil || gate != BookmarkGateStopped {
+						unlockInst()
 						scans[idx].unchecked = true
 						continue
 					}
 					pdir, rerr := bookmarkProfileDir(dir)
 					if rerr != nil {
+						unlockInst()
 						scans[idx].unchecked = true
 						continue
 					}
 					unlock := chromebookmarks.LockProfile(pdir)
 					snap, lerr := chromebookmarks.LoadSnapshotCached(pdir)
 					unlock()
+					unlockInst()
 					if lerr != nil {
 						scans[idx].unchecked = true
 						continue

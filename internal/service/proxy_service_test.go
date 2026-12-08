@@ -629,7 +629,7 @@ func TestNodeDefinitionsStoredAndRegenerated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("regenerate: %v", err)
 	}
-	content, err := os.ReadFile(f.svc.configPath())
+	content, err := os.ReadFile(f.svc.nodesPath())
 	if err != nil {
 		t.Fatal(err)
 	}

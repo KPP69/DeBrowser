@@ -686,6 +686,9 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 			"modifiers": ev.Modifiers(),
 		})
 	case "keydown", "keyup":
+		if ev.Composing {
+			return
+		}
 		// The dedicated menu key would open the follower's
 		// native context menu — same reasoning as the right
 		// mouse button above.

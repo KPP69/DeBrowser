@@ -48,7 +48,7 @@ var deniedAttrKeys = map[string]bool{
 
 var (
 	urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
-	kvSecretRe    = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[-_ ]?key)\s*[:=]\s*[^\s,;]+`)
+	kvSecretRe    = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|authorization|cookie|api[-_ ]?key|private[-_ ]?key)"?\s*[:=]\s*"?[^\s,;"]+`)
 	bearerTokenRe = regexp.MustCompile(`(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+`)
 	longTokenRe   = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
 )
@@ -56,8 +56,8 @@ var (
 // ScrubErrorText reduces an error message to a log-safe string.
 func ScrubErrorText(s string) string {
 	s = urlUserinfoRe.ReplaceAllString(s, "$1***@")
-	s = kvSecretRe.ReplaceAllString(s, "$1=***")
 	s = bearerTokenRe.ReplaceAllString(s, "$1 ***")
+	s = kvSecretRe.ReplaceAllString(s, "$1=***")
 	s = longTokenRe.ReplaceAllString(s, "***")
 	if len(s) > 512 {
 		s = truncateUTF8(s, 512) + "…"

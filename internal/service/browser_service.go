@@ -160,9 +160,9 @@ func (s *BrowserService) UpdateBrowserPath(operationID string, id string) (Brows
 		err = fmt.Errorf("文件选择器不可用")
 		return BrowserView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	b, gerr := s.store.GetExternalBrowser(ctx, id)
+	checkCtx, checkCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	b, gerr := s.store.GetExternalBrowser(checkCtx, id)
+	checkCancel()
 	if gerr != nil {
 		if errors.Is(gerr, store.ErrNotFound) {
 			err = fmt.Errorf("未找到该浏览器登记")
@@ -180,6 +180,8 @@ func (s *BrowserService) UpdateBrowserPath(operationID string, id string) (Brows
 		err = fmt.Errorf("未选择文件")
 		return BrowserView{}, err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	if other, oerr := s.store.GetExternalBrowserByPath(ctx, path); oerr == nil && other.ID != id {
 		err = fmt.Errorf("该路径已登记为其他浏览器")
 		return BrowserView{}, err

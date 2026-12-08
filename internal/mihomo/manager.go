@@ -361,12 +361,12 @@ func (m *Manager) clearExited() {
 // ProbePort reports whether something accepts TCP connections
 // on 127.0.0.1:port right now.
 func ProbePort(port int) bool {
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 400*time.Millisecond)
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
-		return false
+		return true
 	}
-	_ = conn.Close()
-	return true
+	_ = ln.Close()
+	return false
 }
 
 // ProbeListener reports whether a SOCKS5 handshake is answered
