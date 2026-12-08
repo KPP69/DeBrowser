@@ -49,13 +49,23 @@ var deniedAttrKeys = map[string]bool{
 var (
 	urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
 	kvSecretRe    = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[-_ ]?key)\s*[:=]\s*[^\s,;]+`)
+	bearerRe      = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
 	longTokenRe   = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
 )
 
-// ScrubErrorText reduces an error message to a log-safe string.
-func ScrubErrorText(s string) string {
+// scrubCredentials removes explicit credential patterns (URL userinfo,
+// key=value secrets, Bearer tokens) from any free-text string without
+// mangling benign long identifiers or truncating normal messages.
+func scrubCredentials(s string) string {
 	s = urlUserinfoRe.ReplaceAllString(s, "$1***@")
 	s = kvSecretRe.ReplaceAllString(s, "$1=***")
+	s = bearerRe.ReplaceAllString(s, "${1}***")
+	return s
+}
+
+// ScrubErrorText reduces an error message to a log-safe string.
+func ScrubErrorText(s string) string {
+	s = scrubCredentials(s)
 	s = longTokenRe.ReplaceAllString(s, "***")
 	if len(s) > 512 {
 		s = truncateUTF8(s, 512) + "…"
@@ -104,7 +114,7 @@ func sanitizeAttr(a slog.Attr) (slog.Attr, bool) {
 		if key == "error" || key == "err" {
 			return slog.Attr{Key: a.Key, Value: slog.StringValue(ScrubErrorText(v.String()))}, true
 		}
-		return a, true
+		return slog.Attr{Key: a.Key, Value: slog.StringValue(scrubCredentials(v.String()))}, true
 	default:
 		return a, true
 	}
@@ -132,7 +142,7 @@ func (h *guardHandler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h *guardHandler) Handle(ctx context.Context, r slog.Record) error {
-	clean := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
+	clean := slog.NewRecord(r.Time, r.Level, scrubCredentials(r.Message), r.PC)
 	r.Attrs(func(a slog.Attr) bool {
 		if sa, ok := sanitizeAttr(a); ok {
 			clean.AddAttrs(sa)
