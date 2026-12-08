@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
@@ -61,34 +60,53 @@ func (q *syncQueue) push(ev PageEvent) (overflow bool) {
 	return false
 }
 
-// pop removes the head event, waiting briefly for one to
-// arrive. ok=false means "nothing right now".
-func (q *syncQueue) pop(wait time.Duration) (PageEvent, bool) {
-	q.mu.Lock()
-	if len(q.items) > 0 {
-		ev := q.items[0]
-		q.items = q.items[1:]
-		q.mu.Unlock()
-		return ev, true
-	}
-	q.mu.Unlock()
-	select {
-	case <-q.notify:
-	case <-time.After(wait):
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
+func (q *syncQueue) popLocked() (PageEvent, bool) {
 	if len(q.items) == 0 {
 		return PageEvent{}, false
 	}
 	ev := q.items[0]
+	q.items[0] = PageEvent{} // release string references immediately
 	q.items = q.items[1:]
+	if len(q.items) == 0 {
+		q.items = q.items[:0]
+	}
 	return ev, true
+}
+
+// tryPop removes the head event without blocking.
+func (q *syncQueue) tryPop() (PageEvent, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.popLocked()
+}
+
+// notifyCh signals whenever an event is pushed into the queue.
+func (q *syncQueue) notifyCh() <-chan struct{} {
+	return q.notify
+}
+
+// pop removes the head event, waiting briefly for one to
+// arrive. ok=false means "nothing right now".
+func (q *syncQueue) pop(wait time.Duration) (PageEvent, bool) {
+	if ev, ok := q.tryPop(); ok {
+		return ev, true
+	}
+	if wait <= 0 {
+		return PageEvent{}, false
+	}
+	select {
+	case <-q.notify:
+	case <-time.After(wait):
+	}
+	return q.tryPop()
 }
 
 func (q *syncQueue) clear() {
 	q.mu.Lock()
-	q.items = nil
+	for i := range q.items {
+		q.items[i] = PageEvent{}
+	}
+	q.items = q.items[:0]
 	q.mu.Unlock()
 }
 
@@ -390,9 +408,21 @@ func (w *followerWorker) dispatchLoop(ctx context.Context) {
 			continue
 		default:
 		}
-		ev, ok := w.queue.pop(50 * time.Millisecond)
+		ev, ok := w.queue.tryPop()
 		if !ok {
-			continue
+			select {
+			case <-w.stopCh:
+				w.drainPendingCloses()
+				return
+			case <-ctx.Done():
+				w.drainPendingCloses()
+				return
+			case <-w.control:
+				w.releaseAllInputs(ctx)
+				continue
+			case <-w.queue.notifyCh():
+				continue
+			}
 		}
 		// A release request that arrived while waiting takes
 		// priority over further queued events.
@@ -445,8 +475,6 @@ func (w *followerWorker) dispatch(ctx context.Context, ev PageEvent) {
 		if _, sid, ok := w.sessionFor(ev.Source); ok {
 			_, _ = w.client.Call(cctx, sid, "Page.reload", nil)
 		}
-	case "historyback", "historyforward":
-		w.navigateHistory(cctx, ev)
 	default:
 		w.dispatchInput(cctx, ev)
 	}
@@ -564,49 +592,41 @@ func (w *followerWorker) initTargets(ctx context.Context, master []pageTargetInf
 	return nil
 }
 
-func (w *followerWorker) navigateHistory(ctx context.Context, ev PageEvent) {
-	_, sid, ok := w.sessionFor(ev.Source)
-	if !ok {
-		return
-	}
-	raw, err := w.client.Call(ctx, sid, "Page.getNavigationHistory", nil)
-	if err != nil {
-		return
-	}
-	var hist struct {
-		CurrentIndex int `json:"currentIndex"`
-		Entries      []struct {
-			ID int `json:"id"`
-		} `json:"entries"`
-	}
-	if err := json.Unmarshal(raw, &hist); err != nil {
-		return
-	}
-	idx := hist.CurrentIndex
-	if ev.Kind == "historyback" {
-		idx--
-	} else {
-		idx++
-	}
-	if idx < 0 || idx >= len(hist.Entries) {
-		return // this follower's own history has no such entry; skip, never guess
-	}
-	_, _ = w.client.Call(ctx, sid, "Page.navigateToHistoryEntry", map[string]any{
-		"entryId": hist.Entries[idx].ID,
-	})
-}
-
-// inputsFor returns (creating if needed) the pressed-state
-// record of one follower target.
-func (w *followerWorker) inputsFor(ft string) *targetInputs {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+func (w *followerWorker) inputsLocked(ft string) *targetInputs {
 	st, ok := w.inputs[ft]
 	if !ok {
 		st = &targetInputs{keys: map[string]bool{}}
 		w.inputs[ft] = st
 	}
 	return st
+}
+
+func (w *followerWorker) recordButtonDown(ft string, button int) {
+	w.mu.Lock()
+	w.inputsLocked(ft).buttons |= 1 << uint(max(0, button))
+	w.mu.Unlock()
+}
+
+func (w *followerWorker) recordButtonUp(ft string, button int) {
+	w.mu.Lock()
+	if st := w.inputs[ft]; st != nil {
+		st.buttons &^= 1 << uint(max(0, button))
+	}
+	w.mu.Unlock()
+}
+
+func (w *followerWorker) recordKeyDown(ft, code string) {
+	w.mu.Lock()
+	w.inputsLocked(ft).keys[code] = true
+	w.mu.Unlock()
+}
+
+func (w *followerWorker) recordKeyUp(ft, code string) {
+	w.mu.Lock()
+	if st := w.inputs[ft]; st != nil {
+		delete(st.keys, code)
+	}
+	w.mu.Unlock()
 }
 
 func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
@@ -645,13 +665,9 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 		}
 		_, _ = w.client.Call(ctx, sid, "Input.dispatchMouseEvent", params)
 		if ev.Kind == "pointerdown" {
-			w.inputsFor(ft).buttons |= 1 << uint(max(0, ev.Button))
+			w.recordButtonDown(ft, ev.Button)
 		} else if ev.Kind == "pointerup" {
-			w.mu.Lock()
-			if st := w.inputs[ft]; st != nil {
-				st.buttons &^= 1 << uint(max(0, ev.Button))
-			}
-			w.mu.Unlock()
+			w.recordButtonUp(ft, ev.Button)
 		}
 	case "wheel":
 		x, y := w.scale(ev.X, ev.Y)
@@ -687,13 +703,9 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 		// clipboard decides what a paste inserts.
 		_, _ = w.client.Call(ctx, sid, "Input.dispatchKeyEvent", params)
 		if ev.Kind == "keydown" {
-			w.inputsFor(ft).keys[ev.Code] = true
+			w.recordKeyDown(ft, ev.Code)
 		} else {
-			w.mu.Lock()
-			if st := w.inputs[ft]; st != nil {
-				delete(st.keys, ev.Code)
-			}
-			w.mu.Unlock()
+			w.recordKeyUp(ft, ev.Code)
 		}
 	case "input", "compositionend":
 		if ev.Text != "" {
@@ -766,7 +778,7 @@ func (w *followerWorker) close() {
 		// exiting (bounded by the drain's own 3s context);
 		// wait long enough for that drain to finish so the
 		// connection is not closed from under it.
-		case <-time.After(5 * time.Second):
+		case <-time.After(7 * time.Second):
 		}
 	}
 	w.client.Close()

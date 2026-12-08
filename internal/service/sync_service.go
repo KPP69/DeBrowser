@@ -150,11 +150,15 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 		s.mu.Unlock()
 		return SyncStateView{}, fmt.Errorf("同步会话已经在运行")
 	}
+	sessCtx, sessCancel := context.WithCancel(context.Background())
 	sess := &syncSession{
 		id:            fmt.Sprintf("sync-%d", time.Now().UnixNano()),
 		masterID:      masterID,
+		ctx:           sessCtx,
+		cancel:        sessCancel,
 		phase:         syncStarting,
 		systemPauses:  map[string]bool{},
+		dialogs:       map[string]struct{}{},
 		followers:     map[string]*followerWorker{},
 		navSeen:       map[string]time.Time{},
 		targetURLs:    map[string]string{},
@@ -177,14 +181,20 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	}
 	sess.master = masterInfo
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(sess.ctx, 30*time.Second)
 	defer cancel()
 	masterClient, err := dialInstance(ctx, masterInfo)
 	if err != nil {
 		return fail(fmt.Errorf("连接主实例调试通道失败：%w", err))
 	}
+	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
+		masterClient.Close()
+		return SyncStateView{}, fmt.Errorf("同步已在启动过程中停止")
+	}
 	sess.masterClient = masterClient
-	sess.ctx, sess.cancel = context.WithCancel(context.Background())
+	sess.mu.Unlock()
 
 	// Discover and attach the master's existing page targets.
 	if _, err := masterClient.Call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}); err != nil {
@@ -217,7 +227,14 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	// a uniquely confirmed active target.
 	deadline := time.Now().Add(2 * time.Second)
 	for sess.masterTrack.VisibleTarget() == "" && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-sess.ctx.Done():
+			return fail(fmt.Errorf("同步已在启动过程中停止"))
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if sess.isTornDown() {
+		return fail(fmt.Errorf("同步已在启动过程中停止"))
 	}
 	active := sess.masterTrack.VisibleTarget()
 	if active == "" {
@@ -232,7 +249,16 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	// per-follower.
 	started := 0
 	for _, fid := range followers {
+		if sess.isTornDown() {
+			return fail(fmt.Errorf("同步已在启动过程中停止"))
+		}
 		w, reason := s.startFollower(sess, fid, masterTargets, active)
+		if sess.isTornDown() {
+			if w != nil {
+				w.close()
+			}
+			return fail(fmt.Errorf("同步已在启动过程中停止"))
+		}
 		if w == nil {
 			sess.addFollower(fid, nil) // remembered as failed below
 			sess.noteFollowerFailed(fid, reason)
@@ -250,15 +276,22 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	// mapping-first and single-flight, so targets that were
 	// mapped during start are not duplicated.
 	s.reconcileMasterTargets(sess)
+	if sess.isTornDown() {
+		return fail(fmt.Errorf("同步已在启动过程中停止"))
+	}
 	sess.refreshViewports(active)
+
+	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
+		return SyncStateView{}, fmt.Errorf("同步已在启动过程中停止")
+	}
+	sess.phase = syncRunning
+	sess.mu.Unlock()
 
 	// Identity watchdog + window mirroring.
 	go s.watchdog(sess)
 	s.startMirror(sess)
-
-	sess.mu.Lock()
-	sess.phase = syncRunning
-	sess.mu.Unlock()
 	return s.state(), nil
 }
 
@@ -386,11 +419,15 @@ func (s *SyncService) teardown(sess *syncSession, reason string) {
 	sess.forEachFollower(func(w *followerWorker) {
 		w.close()
 	})
-	if sess.masterClient != nil {
-		sess.masterClient.Close()
+	sess.mu.Lock()
+	masterClient := sess.masterClient
+	cancel := sess.cancel
+	sess.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	if sess.cancel != nil {
-		sess.cancel()
+	if masterClient != nil {
+		masterClient.Close()
 	}
 	sess.mu.Lock()
 	sess.phase = syncStopped

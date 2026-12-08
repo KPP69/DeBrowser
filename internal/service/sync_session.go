@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,8 +25,11 @@ type syncSession struct {
 	phase        string
 	manualPaused bool
 	systemPauses map[string]bool
+	dialogs      map[string]struct{} // key: scope + "/" + targetID
 	tornDown     bool
 	failReason   string
+
+	viewportRefreshing atomic.Bool
 
 	masterClient *cdp.Client
 	masterTrack  *pageTracker
@@ -67,7 +71,13 @@ type syncSession struct {
 }
 
 func (sess *syncSession) pausedLocked() bool {
-	return sess.manualPaused || len(sess.systemPauses) > 0
+	return sess.manualPaused || len(sess.systemPauses) > 0 || len(sess.dialogs) > 0
+}
+
+func (sess *syncSession) isTornDown() bool {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.tornDown
 }
 
 func (sess *syncSession) live() bool {
@@ -93,16 +103,7 @@ func (sess *syncSession) phaseStatus() (code, label string) {
 	return syncStopped, "已停止"
 }
 
-func (sess *syncSession) setSystemPause(reason string, on bool) {
-	sess.mu.Lock()
-	was := sess.pausedLocked()
-	if on {
-		sess.systemPauses[reason] = true
-	} else {
-		delete(sess.systemPauses, reason)
-	}
-	now := sess.pausedLocked()
-	sess.mu.Unlock()
+func (sess *syncSession) applyPauseTransition(was, now bool) {
 	if was == now {
 		return
 	}
@@ -115,6 +116,78 @@ func (sess *syncSession) setSystemPause(reason string, on bool) {
 		// target before events flow again.
 		sess.refreshActive()
 	}
+}
+
+func (sess *syncSession) setSystemPause(reason string, on bool) {
+	sess.mu.Lock()
+	was := sess.pausedLocked()
+	if on {
+		if sess.systemPauses == nil {
+			sess.systemPauses = map[string]bool{}
+		}
+		sess.systemPauses[reason] = true
+	} else {
+		delete(sess.systemPauses, reason)
+	}
+	now := sess.pausedLocked()
+	sess.mu.Unlock()
+	sess.applyPauseTransition(was, now)
+}
+
+func dialogKey(scope, targetID string) string {
+	if targetID == "" {
+		targetID = "*"
+	}
+	return scope + "/" + targetID
+}
+
+// openDialog records an open JS dialog on one participant's target,
+// pausing dispatch until that specific dialog closes or its target/
+// participant disappears.
+func (sess *syncSession) openDialog(scope, targetID string) {
+	sess.mu.Lock()
+	was := sess.pausedLocked()
+	if sess.dialogs == nil {
+		sess.dialogs = map[string]struct{}{}
+	}
+	sess.dialogs[dialogKey(scope, targetID)] = struct{}{}
+	now := sess.pausedLocked()
+	sess.mu.Unlock()
+	sess.applyPauseTransition(was, now)
+}
+
+// closeDialog clears one participant target's open JS dialog.
+func (sess *syncSession) closeDialog(scope, targetID string) {
+	sess.mu.Lock()
+	was := sess.pausedLocked()
+	delete(sess.dialogs, dialogKey(scope, targetID))
+	now := sess.pausedLocked()
+	sess.mu.Unlock()
+	sess.applyPauseTransition(was, now)
+}
+
+// dropDialogTarget clears any open dialog tied to a destroyed target.
+func (sess *syncSession) dropDialogTarget(scope, targetID string) {
+	if targetID == "" {
+		return
+	}
+	sess.closeDialog(scope, targetID)
+}
+
+// dropDialogScope clears every open dialog belonging to a disconnected
+// or failed participant so it can never freeze the session permanently.
+func (sess *syncSession) dropDialogScope(scope string) {
+	prefix := scope + "/"
+	sess.mu.Lock()
+	was := sess.pausedLocked()
+	for k := range sess.dialogs {
+		if strings.HasPrefix(k, prefix) {
+			delete(sess.dialogs, k)
+		}
+	}
+	now := sess.pausedLocked()
+	sess.mu.Unlock()
+	sess.applyPauseTransition(was, now)
 }
 
 // followersSnapshot copies the follower map under its lock;
@@ -208,6 +281,15 @@ func (sess *syncSession) targetURL(tid string) string {
 	sess.targetMu.Lock()
 	defer sess.targetMu.Unlock()
 	return sess.targetURLs[tid]
+}
+
+// hasTargetURL reports whether tid is still tracked as a live master
+// target (even if its URL is still empty).
+func (sess *syncSession) hasTargetURL(tid string) bool {
+	sess.targetMu.Lock()
+	defer sess.targetMu.Unlock()
+	_, ok := sess.targetURLs[tid]
+	return ok
 }
 
 // offerTarget asks every follower to create its counterpart
@@ -321,9 +403,22 @@ func (sess *syncSession) pauseReasonText() string {
 	if sess.manualPaused {
 		parts = append(parts, "已手动暂停")
 	}
-	keys := make([]string, 0, len(sess.systemPauses))
+	keys := make([]string, 0, len(sess.systemPauses)+2)
+	seen := map[string]bool{}
 	for k := range sess.systemPauses {
 		keys = append(keys, k)
+		seen[k] = true
+	}
+	for k := range sess.dialogs {
+		if strings.HasPrefix(k, "master/") {
+			if !seen["dialog-master"] {
+				keys = append(keys, "dialog-master")
+				seen["dialog-master"] = true
+			}
+		} else if !seen["dialog-follower"] {
+			keys = append(keys, "dialog-follower")
+			seen["dialog-follower"] = true
+		}
 	}
 	sort.Strings(keys)
 	for _, k := range keys {

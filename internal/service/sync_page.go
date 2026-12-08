@@ -36,6 +36,7 @@ type pageTracker struct {
 
 	mu         sync.Mutex
 	sessions   map[string]string // targetID -> sessionID
+	bySession  map[string]string // sessionID -> targetID
 	mainFrames map[string]string // targetID -> main frameID
 	// isoCtx records every isolated-world execution context
 	// seen for a session (keyed by sessionID, not targetID):
@@ -71,6 +72,7 @@ func newPageTracker(client *cdp.Client, master bool, onEvent func(string, PageEv
 		onEvent:    onEvent,
 		onReady:    onReady,
 		sessions:   map[string]string{},
+		bySession:  map[string]string{},
 		mainFrames: map[string]string{},
 		isoCtx:     map[string]map[int]bool{},
 		attaching:  map[string]*attachCall{},
@@ -92,6 +94,14 @@ func (t *pageTracker) Session(targetID string) (string, bool) {
 	defer t.mu.Unlock()
 	s, ok := t.sessions[targetID]
 	return s, ok
+}
+
+// TargetOfSession resolves an attached CDP session ID back to its target ID.
+func (t *pageTracker) TargetOfSession(sessionID string) (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	tid, ok := t.bySession[sessionID]
+	return tid, ok
 }
 
 // IsReady reports whether the target's page is attached and
@@ -177,6 +187,7 @@ func (t *pageTracker) Forget(targetID string) {
 	defer t.mu.Unlock()
 	if sid, ok := t.sessions[targetID]; ok {
 		delete(t.isoCtx, sid)
+		delete(t.bySession, sid)
 	}
 	delete(t.sessions, targetID)
 	delete(t.mainFrames, targetID)
@@ -217,6 +228,9 @@ func (t *pageTracker) Attach(ctx context.Context, targetID string) error {
 	if err != nil {
 		// The attach defer already dropped this target's
 		// isoCtx entry (if any) together with the session.
+		if sid, ok := t.sessions[targetID]; ok {
+			delete(t.bySession, sid)
+		}
 		delete(t.sessions, targetID)
 		delete(t.mainFrames, targetID)
 		delete(t.ready, targetID)
@@ -241,6 +255,7 @@ func (t *pageTracker) attach(ctx context.Context, targetID string) (err error) {
 	sid := attached.SessionID
 	t.mu.Lock()
 	t.sessions[targetID] = sid
+	t.bySession[sid] = targetID
 	t.mu.Unlock()
 	// Any failure from here on must give the session back:
 	// detach it and drop the bookkeeping, so a half-attached
@@ -252,6 +267,7 @@ func (t *pageTracker) attach(ctx context.Context, targetID string) (err error) {
 			dcancel()
 			t.mu.Lock()
 			delete(t.sessions, targetID)
+			delete(t.bySession, sid)
 			delete(t.mainFrames, targetID)
 			delete(t.isoCtx, sid)
 			delete(t.ready, targetID)

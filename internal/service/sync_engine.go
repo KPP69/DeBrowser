@@ -39,6 +39,11 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 			if err := sess.masterTrack.Attach(ctx, tid); err != nil {
 				return
 			}
+			if !sess.hasTargetURL(tid) {
+				// Target was destroyed while Attach was in flight.
+				sess.masterTrack.Forget(tid)
+				return
+			}
 			if !sess.live() {
 				return
 			}
@@ -80,6 +85,7 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 			return
 		}
 		sess.forgetTargetURL(p.TargetID)
+		sess.dropDialogTarget("master", p.TargetID)
 		sess.forEachFollower(func(w *followerWorker) {
 			w.enqueue(PageEvent{Kind: "targetclosed", Source: p.TargetID})
 		})
@@ -97,12 +103,21 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 	})
 
 	// A JavaScript dialog on the master pauses dispatch until
-	// it closes, so no mirrored action can land behind it.
+	// it closes (or its tab closes), so no mirrored action can
+	// land behind it and a destroyed tab never freezes sync.
 	client.On("Page.javascriptDialogOpening", func(ev cdp.Event) {
-		sess.setSystemPause("dialog-master", true)
+		tid, ok := sess.masterTrack.TargetOfSession(ev.SessionID)
+		if !ok {
+			tid = ev.SessionID
+		}
+		sess.openDialog("master", tid)
 	})
 	client.On("Page.javascriptDialogClosed", func(ev cdp.Event) {
-		sess.setSystemPause("dialog-master", false)
+		tid, ok := sess.masterTrack.TargetOfSession(ev.SessionID)
+		if !ok {
+			tid = ev.SessionID
+		}
+		sess.closeDialog("master", tid)
 	})
 
 	go func() {
@@ -248,7 +263,12 @@ func (s *SyncService) watchdog(sess *syncSession) {
 			// coordinate scaling stays correct; refreshViewports is
 			// idempotent and runs off this goroutine.
 			if active := sess.activeTargetID(); active != "" {
-				go sess.refreshViewports(active)
+				if sess.viewportRefreshing.CompareAndSwap(false, true) {
+					go func(target string) {
+						defer sess.viewportRefreshing.Store(false)
+						sess.refreshViewports(target)
+					}(active)
+				}
 			}
 		}
 	}
