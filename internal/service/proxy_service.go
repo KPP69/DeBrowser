@@ -261,9 +261,7 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 }
 
 // StartCore generates the configuration from the current
-// database state and starts the core. Network downloads and
-// core startup polling run outside s.mu so GetCoreStatus and
-// StopCore remain responsive.
+// database state and starts the core.
 func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_start", "proxy_core", "")
 	s.mu.Lock()
@@ -335,7 +333,7 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	return CoreStatusView{Running: true, Version: mihomo.CoreVersion}, nil
 }
 
-// StopCore stops the managed core, cancelling any in-flight StartCore first.
+// StopCore stops the managed core.
 func (s *ProxyService) StopCore(operationID string) (CoreStatusView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_stop", "proxy_core", "")
 	s.cancelAndWaitStart()
