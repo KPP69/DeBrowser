@@ -128,6 +128,9 @@ type pendingCall struct {
 type Client struct {
 	conn *websocket.Conn
 
+	connCtx    context.Context
+	connCancel context.CancelFunc
+
 	nextID  atomic.Int64
 	mu      sync.Mutex
 	pending map[int64]*pendingCall
@@ -149,6 +152,14 @@ type Client struct {
 // the package comment) instead of dropping critical events.
 const eventQueueSize = 1024
 
+// Keepalive ping cadence and pong timeout for detecting hung or
+// half-open browser debugging sockets. Package variables so tests
+// can shorten them deterministically.
+var (
+	pingInterval = 15 * time.Second
+	pingTimeout  = 5 * time.Second
+)
+
 // Dial connects to a previously discovered WebSocket URL. The
 // URL is re-validated here so no caller can dial a remote
 // endpoint by mistake.
@@ -161,16 +172,20 @@ func Dial(ctx context.Context, wsURL string) (*Client, error) {
 		return nil, fmt.Errorf("连接浏览器调试通道失败：%w", err)
 	}
 	conn.SetReadLimit(64 << 20)
+	connCtx, connCancel := context.WithCancel(context.Background())
 	c := &Client{
-		conn:     conn,
-		pending:  map[int64]*pendingCall{},
-		handlers: map[string][]EventHandler{},
-		events:   make(chan Event, eventQueueSize),
-		done:     make(chan struct{}),
-		readDone: make(chan struct{}),
-		drained:  make(chan struct{}),
+		conn:       conn,
+		connCtx:    connCtx,
+		connCancel: connCancel,
+		pending:    map[int64]*pendingCall{},
+		handlers:   map[string][]EventHandler{},
+		events:     make(chan Event, eventQueueSize),
+		done:       make(chan struct{}),
+		readDone:   make(chan struct{}),
+		drained:    make(chan struct{}),
 	}
 	go c.readLoop()
+	go c.keepaliveLoop()
 	go c.dispatchLoop()
 	return c, nil
 }
@@ -209,7 +224,7 @@ func (c *Client) readLoop() {
 	}()
 	for {
 		var msg wireMessage
-		if err := wsjson.Read(context.Background(), c.conn, &msg); err != nil {
+		if err := wsjson.Read(c.connCtx, c.conn, &msg); err != nil {
 			return
 		}
 		if msg.ID != 0 {
@@ -296,6 +311,35 @@ func (c *Client) deliver(ev Event) {
 	}
 }
 
+// keepaliveLoop periodically pings the browser WebSocket so a hung or
+// half-open peer cannot leave readLoop blocked indefinitely.
+func (c *Client) keepaliveLoop() {
+	interval := pingInterval
+	if interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.connCtx.Done():
+			return
+		case <-ticker.C:
+			timeout := pingTimeout
+			if timeout <= 0 {
+				timeout = 5 * time.Second
+			}
+			pctx, cancel := context.WithTimeout(c.connCtx, timeout)
+			err := c.conn.Ping(pctx)
+			cancel()
+			if err != nil && c.connCtx.Err() == nil {
+				c.shutdown()
+				return
+			}
+		}
+	}
+}
+
 func (c *Client) shutdown() {
 	c.doneOnce.Do(func() {
 		c.mu.Lock()
@@ -309,7 +353,10 @@ func (c *Client) shutdown() {
 				Message string `json:"message"`
 			}{Code: -1, Message: "连接已关闭"}}
 		}
-		_ = c.conn.Close(websocket.StatusNormalClosure, "")
+		c.connCancel()
+		// Use CloseNow instead of a blocking close handshake so tearing
+		// down a hung or half-open browser never stalls callers for 5s.
+		_ = c.conn.CloseNow()
 		close(c.done)
 	})
 }
