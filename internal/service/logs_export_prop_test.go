@@ -60,7 +60,7 @@ func TestStreamExportAbortsOnSecretWithoutLeavingFiles(t *testing.T) {
 	}
 	var runFile string
 	for _, e := range logEntries {
-		if strings.HasPrefix(e.Name(), "run-") && strings.HasSuffix(e.Name(), ".jsonl") {
+		if strings.HasPrefix(e.Name(), "run-") && strings.HasSuffix(e.Name(), ".log") {
 			runFile = filepath.Join(f.layout.Logs, e.Name())
 			break
 		}
@@ -74,7 +74,7 @@ func TestStreamExportAbortsOnSecretWithoutLeavingFiles(t *testing.T) {
 		})
 		logEntries, _ = os.ReadDir(f.layout.Logs)
 		for _, e := range logEntries {
-			if strings.HasPrefix(e.Name(), "run-") && strings.HasSuffix(e.Name(), ".jsonl") {
+			if strings.HasPrefix(e.Name(), "run-") && strings.HasSuffix(e.Name(), ".log") {
 				runFile = filepath.Join(f.layout.Logs, e.Name())
 				break
 			}
