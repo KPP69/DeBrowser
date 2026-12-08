@@ -59,7 +59,8 @@ type ProxyService struct {
 
 	// Auditor, when set, receives one operation-audit record
 	// per user-initiated mutation.
-	Auditor *logging.System
+	Auditor   *logging.System
+	emitEvent func(name string, data any)
 
 	// SourceFilePicker supplies the local file for AddFileSource
 	// (wired to the native dialog in internal/app; a field so
@@ -354,3 +355,9 @@ func (s *ProxyService) reloadLocked(ctx context.Context) error {
 }
 
 // --- source import ---
+
+func (s *ProxyService) notifyChanged() {
+	if s.emitEvent != nil {
+		s.emitEvent(EventProxyChanged, nil)
+	}
+}

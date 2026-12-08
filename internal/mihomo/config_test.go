@@ -22,10 +22,14 @@ func TestGenerateShape(t *testing.T) {
 		`secret: "s3cret"`,
 		`"name": "n-aaa"`, // core-side names replace display names
 		`"name": "n-bbb"`,
+		"proxy-groups:",
+		`name: "sel-21001"`,
+		`name: "sel-21002"`,
+		"type: select",
 		"port: 21001",
 		"port: 21002",
-		`proxy: "n-aaa"`,
-		`proxy: "n-bbb"`,
+		`proxy: "sel-21001"`,
+		`proxy: "sel-21002"`,
 		"listen: 127.0.0.1",
 	} {
 		if !strings.Contains(out, want) {
@@ -39,8 +43,8 @@ func TestGenerateShape(t *testing.T) {
 	if strings.Index(out, "port: 21001") > strings.Index(out, "port: 21002") {
 		t.Errorf("listeners not sorted:\n%s", out)
 	}
-	// The forbidden machinery of the old design stays out.
-	for _, banned := range []string{"rules:", "rule-providers", "proxy-groups", "sub-rules", "dns:"} {
+	// Routing rules and DNS hijacking remain strictly forbidden.
+	for _, banned := range []string{"rules:", "rule-providers", "sub-rules", "dns:"} {
 		if strings.Contains(out, banned) {
 			t.Errorf("generated config must not contain %q:\n%s", banned, out)
 		}

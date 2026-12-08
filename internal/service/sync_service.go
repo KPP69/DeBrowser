@@ -29,6 +29,7 @@ import (
 type SyncService struct {
 	instances *InstanceService
 	Auditor   *logging.System
+	emitEvent func(name string, data any)
 
 	startStopMu sync.Mutex
 	mu          sync.Mutex
@@ -493,4 +494,10 @@ func (sess *syncSession) hasMasterHWND() bool {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	return sess.masterHWND != 0
+}
+
+func (s *SyncService) notifyState() {
+	if s.emitEvent != nil {
+		s.emitEvent(EventSyncState, nil)
+	}
 }

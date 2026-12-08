@@ -73,7 +73,7 @@ internal/service/ (7 个领域服务，承载业务规则、并发锁与审计�
 ### 4.2 代理调度（mihomo）
 - 用户导入订阅 URL 或本地 YAML/文本文件（读取上限 32 MiB，防内存耗尽），解析为 `proxy_sources` 与 `proxy_nodes`。
 - 为实例绑定节点时，在 `1024..65535` 范围内分配唯一 `listen_port` 并写入 `instance_proxy_bindings`。
-- `mihomo.Manager` 根据当前所有绑定动态生成 `config.yaml`（每条绑定对应一个本地监听端口与规则映射），启动或热重载本地 `mihomo` 子进程，并支持通过 mihomo 控制器 API 批量测速。
+- `mihomo.Manager` 根据当前所有绑定动态生成 `config.yaml`（每条绑定对应一个本地监听端口与专属 `sel-<port>` `select` 代理组，禁用路由规则与 DNS 劫持）；已有端口切换节点优先通过 `PUT /proxies/sel-<port>` 零断连热切换，必要时回退全量重载，并支持通过控制器 API 批量测速。
 
 ### 4.3 书签库与多实例同步
 - `bookmark_nodes` 维护集中式书签库树（文件夹与书签，支持排序与事务更新）。

@@ -107,11 +107,10 @@ frontend/
 - 所有后端调用均导入自 `frontend/bindings/github.com/KPP69/DeBrowser/internal/service`（由 `wails3 generate bindings -clean=true -ts -i` 生成，CI 会校验 `git diff --exit-code -- frontend/bindings`）。
 - 全局事件：`App.tsx` 监听后端每 10 秒推送一次的 `app:status` 事件更新顶栏/全局状态。
 
-### 页面级轮询（当前实现）
-- **浏览器实例（`InstancesPage`）**：页面激活时每 `2.5s` 轮询刷新实例列表与运行状态。
-- **多开同步（`SyncPage`）**：页面激活时每 `2.5s` 轮询同步状态与候选实例。
-- **代理配置（`ProxyConfigPage`）**：页面激活时每 `3s` 轮询 mihomo 核心状态（仅核心状态，不高频全量重载节点）。
-- 非激活页面自动暂停轮询，切回页面时触发一次即时刷新（由 `usePageRefresh.ts` 协调）。
+### Wails 事件驱动与低频兜底
+- **实时推送订阅**：`useInstancesData.ts`、`SyncPage.tsx`、`ProxyConfigPage.tsx` 在页面激活时通过 `@wailsio/runtime` 的 `Events.On` 订阅 `instances:changed`、`proxy:changed`、`sync:state` 实时刷新。
+- **低频兜底对账**：保留 `30s` 低频兜底定时器（应对外部直接关闭浏览器进程等无 RPC 场景），切离页面自动退订并停止定时器；切回页面由 `usePageRefresh.ts` 即时刷新。
+- **批量操作并发**：`InstancesPage.tsx` 对批量启动/停止采用有界并发（concurrency = 4），批量删除保持顺序执行。
 
 ### 异步时序防竞态（`useInstancesData.ts`）
 - `useInstancesData.ts` 使用递增请求序号 `listSeq.current` 保护并发刷新；不仅在主响应处校验 `seq !== listSeq.current`，在 `catch` 分支与后续连续 `await` 调用后同样检查序号，避免旧请求晚到覆盖新状态或误弹过期错误。

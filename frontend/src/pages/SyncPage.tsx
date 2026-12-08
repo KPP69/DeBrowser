@@ -1,3 +1,4 @@
+import { Events } from "@wailsio/runtime";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppWindow, Pause, Play, RotateCcw, Square } from "lucide-react";
 import {
@@ -136,8 +137,14 @@ export default function SyncPage() {
   useEffect(() => {
     if (appPage !== "sync") return;
     void refresh();
-    const t = setInterval(() => void refresh(), 2500);
-    return () => clearInterval(t);
+    const offSync = Events.On("sync:state", () => void refresh());
+    const offInst = Events.On("instances:changed", () => void refresh());
+    const t = setInterval(() => void refresh(), 30000);
+    return () => {
+      offSync();
+      offInst();
+      clearInterval(t);
+    };
   }, [refresh, appPage]);
 
   const run = async (

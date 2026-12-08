@@ -188,3 +188,38 @@ describe("PBT: syncLogic & notifications & operationResult", () => {
     );
   });
 });
+
+describe("PBT: EXT-02 out-of-order async sequence guard (INV-11)", () => {
+  it("latest request sequence always wins under arbitrary completion interleavings", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.scheduler(),
+        fc.array(fc.string({ minLength: 1, maxLength: 8 }), { minLength: 2, maxLength: 6 }),
+        async (s, payloads) => {
+          let latestSeq = 0;
+          let state = "";
+          let errors = 0;
+
+          const runLoad = async (payload: string, shouldFail: boolean) => {
+            const seq = ++latestSeq;
+            try {
+              const res = await s.schedule(
+                shouldFail ? Promise.reject(new Error("net")) : Promise.resolve(payload),
+              );
+              if (seq !== latestSeq) return;
+              state = res;
+            } catch {
+              if (seq !== latestSeq) return;
+              errors++;
+            }
+          };
+
+          const tasks = payloads.map((p, idx) => runLoad(p, idx < payloads.length - 1 && idx % 2 === 1));
+          await s.waitFor(Promise.all(tasks));
+          assert.equal(state, payloads[payloads.length - 1]);
+          assert.equal(errors, 0);
+        },
+      ),
+    );
+  });
+});

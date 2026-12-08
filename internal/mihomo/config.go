@@ -50,6 +50,13 @@ type BindingDef struct {
 	NodeCoreName string
 }
 
+// SelectorGroupName returns the deterministic per-listener select
+// proxy-group name used for zero-disconnect hot switching via
+// PUT /proxies/<group>.
+func SelectorGroupName(port int) string {
+	return fmt.Sprintf("sel-%d", port)
+}
+
 // Generate renders the complete core configuration. Output is
 // deterministic: nodes sort by core name, listeners by port.
 func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret string) string {
@@ -79,6 +86,21 @@ func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret
 
 	sortedBindings := append([]BindingDef(nil), bindings...)
 	sort.Slice(sortedBindings, func(i, j int) bool { return sortedBindings[i].Port < sortedBindings[j].Port })
+	if len(sortedBindings) > 0 && len(sortedNodes) > 0 {
+		b.WriteString("proxy-groups:\n")
+		for _, bd := range sortedBindings {
+			fmt.Fprintf(&b, "  - name: %s\n", yamlScalar(SelectorGroupName(bd.Port)))
+			b.WriteString("    type: select\n")
+			b.WriteString("    proxies:\n")
+			fmt.Fprintf(&b, "      - %s\n", yamlScalar(bd.NodeCoreName))
+			for _, n := range sortedNodes {
+				if n.CoreName == bd.NodeCoreName {
+					continue
+				}
+				fmt.Fprintf(&b, "      - %s\n", yamlScalar(n.CoreName))
+			}
+		}
+	}
 	if len(sortedBindings) == 0 {
 		b.WriteString("listeners: []\n")
 	} else {
@@ -88,7 +110,11 @@ func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret
 			b.WriteString("    type: mixed\n")
 			b.WriteString("    listen: 127.0.0.1\n")
 			fmt.Fprintf(&b, "    port: %d\n", bd.Port)
-			fmt.Fprintf(&b, "    proxy: %s\n", yamlScalar(bd.NodeCoreName))
+			target := bd.NodeCoreName
+			if len(sortedNodes) > 0 {
+				target = SelectorGroupName(bd.Port)
+			}
+			fmt.Fprintf(&b, "    proxy: %s\n", yamlScalar(target))
 		}
 	}
 	return b.String()

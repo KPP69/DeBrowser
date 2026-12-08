@@ -9,6 +9,7 @@ import (
 	"github.com/KPP69/DeBrowser/internal/mihomo"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/store"
+	"time"
 )
 
 const (
@@ -79,6 +80,7 @@ func (s *ProxyService) SetBinding(operationID, instanceID, nodeID string) (Bindi
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.binding_set", "instance", instanceID)
 	view, err := s.setBinding(instanceID, nodeID)
 	finishOp(op, err)
+	s.notifyChanged()
 	return view, err
 }
 
@@ -94,8 +96,10 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	port := 0
+	existingPort := false
 	if existing, err := s.store.GetProxyBinding(ctx, instanceID); err == nil {
 		port = existing.ListenPort
+		existingPort = true
 	} else if errors.Is(err, store.ErrNotFound) {
 		p, err := s.allocatePortLocked(ctx)
 		if err != nil {
@@ -110,8 +114,23 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 	}); err != nil {
 		return BindingView{}, err
 	}
-	if err := s.reloadLocked(ctx); err != nil {
-		return BindingView{}, err
+	hotSwitched := false
+	if existingPort && s.coreRunningLocked() {
+		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := s.client().SelectProxy(hctx, mihomo.SelectorGroupName(port), coreNodeName(nodeID))
+		cancel()
+		if err == nil {
+			// Persist updated config for next restart without interrupting live connections.
+			if rerr := s.regenerateLocked(ctx); rerr != nil {
+				return BindingView{}, rerr
+			}
+			hotSwitched = true
+		}
+	}
+	if !hotSwitched {
+		if err := s.reloadLocked(ctx); err != nil {
+			return BindingView{}, err
+		}
 	}
 	srcName := ""
 	if src, err := s.store.GetProxySource(ctx, node.SourceID); err == nil {
@@ -130,6 +149,7 @@ func (s *ProxyService) ClearBinding(operationID, instanceID string) error {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.binding_clear", "instance", instanceID)
 	err := s.clearBinding(instanceID)
 	finishOp(op, err)
+	s.notifyChanged()
 	return err
 }
 

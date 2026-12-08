@@ -9,8 +9,9 @@ import (
 )
 
 // BUG-17 / BUG-23: Generate always emits valid YAML for arbitrary node names
-// and bindings without allowing YAML syntax injection, and maps each listener
-// port 1-to-1 to its bound proxy.
+// and bindings without allowing YAML syntax injection, creates one select
+// proxy-group per bound port with the bound node selected first, and wires
+// each listener to its SelectorGroupName(port).
 func TestPBT_GenerateProducesValidYAML(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		n := rapid.IntRange(1, 10).Draw(rt, "n")
@@ -51,6 +52,21 @@ func TestPBT_GenerateProducesValidYAML(t *testing.T) {
 		listeners, ok := parsed["listeners"].([]any)
 		if !ok || len(listeners) != n {
 			rt.Fatalf("expected %d listeners, got %v", n, parsed["listeners"])
+		}
+		groups, ok := parsed["proxy-groups"].([]any)
+		if !ok || len(groups) != n {
+			rt.Fatalf("expected %d proxy-groups, got %v", n, parsed["proxy-groups"])
+		}
+		for i, raw := range groups {
+			g := raw.(map[string]any)
+			wantGroup := SelectorGroupName(21001 + i)
+			if g["name"] != wantGroup || g["type"] != "select" {
+				rt.Fatalf("group %d mismatch: got %+v want %s/select", i, g, wantGroup)
+			}
+			ps := g["proxies"].([]any)
+			if len(ps) != n || ps[0] != bindings[i].NodeCoreName {
+				rt.Fatalf("group %s default proxy mismatch: got %v want first=%q", wantGroup, ps, bindings[i].NodeCoreName)
+			}
 		}
 	})
 }

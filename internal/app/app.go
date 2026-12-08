@@ -98,6 +98,10 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 		},
 	})
 
+	service.WireEventEmitter(instanceService, proxyService, syncService, func(name string, data any) {
+		a.wails.Event.Emit(name, data)
+	})
+
 	a.window = a.wails.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            version.Name,
 		Width:            1280,

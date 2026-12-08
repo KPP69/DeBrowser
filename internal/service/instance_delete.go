@@ -72,6 +72,7 @@ func (s *InstanceService) deleteInstance(id string) error {
 		return err
 	}
 	s.log.Info("instance metadata deleted (profile files kept)", "id", id)
+	s.notifyChanged()
 	return nil
 }
 
@@ -131,6 +132,7 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 		}
 		op.Step("删除数据库记录", logging.StatusSuccess, nil)
 		s.log.Info("instance deleted (no profile directory on disk)", "id", id)
+		s.notifyChanged()
 		return nil
 	}
 
@@ -158,12 +160,10 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 	}
 	op.Step("删除数据库记录", logging.StatusSuccess, nil)
 
-	if err := removeAllWritable(quarantinePath); err != nil {
-		op.Step("清理 Profile 数据", logging.StatusFailed, nil)
-		return fmt.Errorf("实例记录已删除，但 Profile 数据清理不完全（残留在隔离目录 %s）：%w", quarantinePath, err)
-	}
-	op.Step("清理 Profile 数据", logging.StatusSuccess, nil)
-	s.log.Info("instance and profile deleted", "id", id, "dir", in.UserDataDir)
+	s.scheduleQuarantineCleanup(quarantinePath)
+	op.Step("异步清理 Profile 数据", logging.StatusSuccess, nil)
+	s.log.Info("instance and profile deleted (quarantined for async cleanup)", "id", id, "dir", in.UserDataDir)
+	s.notifyChanged()
 	return nil
 }
 
@@ -240,4 +240,33 @@ func isStrictSubpath(target, root string) bool {
 	}
 	prefix := root + string(os.PathSeparator)
 	return len(target) > len(prefix) && strings.EqualFold(target[:len(prefix)], prefix)
+}
+
+const quarantinePrefix = ".debrowser-quarantine-"
+
+func (s *InstanceService) scheduleQuarantineCleanup(path string) {
+	s.deleteWG.Add(1)
+	go func() {
+		defer s.deleteWG.Done()
+		if err := removeAllWritable(path); err != nil && s.log != nil {
+			s.log.Warn("async quarantine cleanup incomplete", "path", path, "error", err)
+		}
+	}()
+}
+
+// sweepOrphanQuarantines removes leftover quarantine directories left behind
+// by a previous crash or forced exit, running asynchronously under deleteWG.
+func (s *InstanceService) sweepOrphanQuarantines() {
+	if s.layout.Profiles == "" {
+		return
+	}
+	entries, err := os.ReadDir(s.layout.Profiles)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), quarantinePrefix) {
+			s.scheduleQuarantineCleanup(filepath.Join(s.layout.Profiles, e.Name()))
+		}
+	}
 }

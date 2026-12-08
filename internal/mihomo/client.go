@@ -136,3 +136,22 @@ func (c *Client) ReloadConfig(ctx context.Context, configPath string) error {
 	}
 	return nil
 }
+
+// SelectProxy hot-switches a listener's Selector proxy group to nodeName
+// via PUT /proxies/<group> without reloading the core or dropping
+// unrelated browser connections.
+func (c *Client) SelectProxy(ctx context.Context, groupName, nodeName string) error {
+	body, err := json.Marshal(map[string]string{"name": nodeName})
+	if err != nil {
+		return err
+	}
+	path := "/proxies/" + url.PathEscape(groupName)
+	status, err := c.doBody(ctx, http.MethodPut, path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNoContent && status != http.StatusOK {
+		return fmt.Errorf("PUT %s: status %d", path, status)
+	}
+	return nil
+}

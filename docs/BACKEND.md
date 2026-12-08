@@ -97,6 +97,9 @@
 - **日志滚动与 O(1) 容量快路径（`internal/logging/writer.go`, `capacity.go`）**：按分类（`app` / `audit` / `error`）分文件写入，正则 `(?:\.(\d{3,}))?\.log$` 支持超过 999 卷识别；`categoryWriter` 维护 `cachedBytes atomic.Int64`，写入节流检查 `enforceThrottled` 通过 `FastTotalBytes()` 实现 O(1) 零 syscall 判断（实测 ~23.5 ns/op，较磁盘扫描提速 >600x）。
 - **书签并发缓存搜索（`internal/chromebookmarks/cache.go`, `internal/service/bookmark_search.go`）**：基于 `(path, mtime, size)` 的不可变快照缓存 + 有界多核并发扫描，单 Profile 热读取实测提速 >1,100x。
 - **群控事件定长环形缓冲（`internal/service/sync_worker.go`）**：`syncQueue` 使用定长环形数组实现零扩容分配与零底层数组内存滞留。
+- **Mihomo `Selector` 组零断连热切换（`internal/mihomo/config.go`, `client.go`, `internal/service/proxy_bindings.go`）**：每个已绑定监听端口生成专属 `sel-<port>` `select` 组，已有端口切换节点优先调用 `PUT /proxies/sel-<port>` 热切（实测 ~35.5 µs/op，零断连），失败自动回退全量重载；路由规则与 DNS 仍严格禁用。
+- **实例删档异步隔离目录（`internal/service/instance_delete.go`）**：`DeleteInstanceAndProfile` 原子 `os.Rename` 至 `.debrowser-quarantine-<uuid>` 后立即返回并由受管后台协程清理（`ServiceShutdown` 排空，启动时自动清扫孤儿隔离目录）。
+- **Wails 主动事件推送（`internal/service/events.go`, `internal/app/app.go`）**：实例、代理与多开同步状态变更时主动推送 `instances:changed`、`proxy:changed`、`sync:state` 事件。
 
 ## 5. 验证与交叉编译
 

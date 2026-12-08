@@ -6,6 +6,7 @@
 // list-request sequence, the consecutive-failure poll pause, and
 // the load / refresh functions.
 // /** @jsxRuntime automatic */
+import { Events } from "@wailsio/runtime";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BrowserService,
@@ -186,11 +187,18 @@ export function useInstancesData(): InstancesData {
 
   // Keep run states fresh while the page is open (a browser the
   // user closed directly must flip to 已关闭 without a reload).
+  // Push-driven updates via Wails events with a low-frequency 30s safety fallback.
   useEffect(() => {
-    if (pollPaused || appPage !== "instances") return;
-    const timer = setInterval(() => void refreshInstances(), 2500);
-    return () => clearInterval(timer);
-  }, [refreshInstances, pollPaused, appPage]);
+    if (appPage !== "instances") return;
+    const offInst = Events.On("instances:changed", () => void refreshInstances());
+    const offProxy = Events.On("proxy:changed", () => void refresh());
+    const timer = pollPaused ? null : setInterval(() => void refreshInstances(), 30000);
+    return () => {
+      offInst();
+      offProxy();
+      if (timer) clearInterval(timer);
+    };
+  }, [refreshInstances, refresh, pollPaused, appPage]);
 
   return {
     instances,

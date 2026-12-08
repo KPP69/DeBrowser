@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/KPP69/DeBrowser/internal/model"
 	"pgregory.net/rapid"
@@ -139,6 +140,55 @@ func TestPBT_BookmarkCheckParentPreventsCycles(t *testing.T) {
 		targetParent := "folder-" + string(rune('a'+descIdx))
 		if err := checkParent(byID, &targetParent, "folder-a"); err == nil {
 			rt.Fatalf("INV-08 violated: checkParent allowed cycle folder-a -> %s", targetParent)
+		}
+	})
+}
+
+// EXT-03: syncQueue fixed-capacity ring buffer preserves FIFO order across
+// wrap-around, coalesces consecutive tail pointermove/wheel events from the
+// same source, and never loses critical events while below capacity.
+func TestPBT_SyncQueueRingBufferAndCoalescing(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		capN := rapid.IntRange(4, 16).Draw(rt, "cap")
+		q := newSyncQueue(capN)
+
+		rounds := rapid.IntRange(1, 5).Draw(rt, "rounds")
+		for r := 0; r < rounds; r++ {
+			// Push a burst of pointermove events for the same source: must coalesce to 1 slot.
+			moves := rapid.IntRange(2, 10).Draw(rt, "moves")
+			for i := 0; i < moves; i++ {
+				if q.push(PageEvent{Kind: "pointermove", Source: "t1", X: float64(i), Y: float64(i)}) {
+					rt.Fatalf("non-critical pointermove reported overflow")
+				}
+			}
+			if q.len() != 1 {
+				rt.Fatalf("consecutive pointermove did not coalesce: len=%d", q.len())
+			}
+			ev, ok := q.pop(time.Millisecond)
+			if !ok || ev.X != float64(moves-1) {
+				rt.Fatalf("coalesced move lost latest coord: ok=%v ev=%+v", ok, ev)
+			}
+
+			// Push a burst of wheel events: deltas must sum accurately.
+			wheels := rapid.IntRange(2, 8).Draw(rt, "wheels")
+			var sumDX, sumDY float64
+			for i := 0; i < wheels; i++ {
+				dx := float64(i + 1)
+				dy := float64((i + 1) * 2)
+				sumDX += dx
+				sumDY += dy
+				q.push(PageEvent{Kind: "wheel", Source: "t1", DeltaX: dx, DeltaY: dy})
+			}
+			if q.len() != 1 {
+				rt.Fatalf("consecutive wheel did not coalesce: len=%d", q.len())
+			}
+			wev, ok := q.pop(time.Millisecond)
+			if !ok || wev.DeltaX != sumDX || wev.DeltaY != sumDY {
+				rt.Fatalf("wheel delta sum mismatch: got (%v,%v) want (%v,%v)", wev.DeltaX, wev.DeltaY, sumDX, sumDY)
+			}
+		}
+		if q.len() != 0 {
+			rt.Fatalf("expected empty queue after draining, got len=%d", q.len())
 		}
 	})
 }

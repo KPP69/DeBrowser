@@ -60,8 +60,10 @@ type InstanceService struct {
 	unverified   map[string]unverifiedKind
 	recovering   map[string]bool
 	watchWG      sync.WaitGroup
+	deleteWG     sync.WaitGroup
 	shutdownCh   chan struct{}
 	shutdownOnce sync.Once
+	emitEvent    func(name string, data any)
 	// fileMu serializes operations that decide about an instance's
 	// profile folder: starting its browser, deleting/renaming the
 	// folder, and reading or writing its bookmark file. The gate
@@ -118,6 +120,7 @@ func newInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger, 
 	if err := s.reconcileRuntimeAtStartup(ctx); err != nil {
 		return nil, fmt.Errorf("instance service: %w", err)
 	}
+	s.sweepOrphanQuarantines()
 	return s, nil
 }
 
@@ -505,5 +508,12 @@ func (s *InstanceService) ServiceShutdown() error {
 		}
 	})
 	s.watchWG.Wait()
+	s.deleteWG.Wait()
 	return nil
+}
+
+func (s *InstanceService) notifyChanged() {
+	if s.emitEvent != nil {
+		s.emitEvent(EventInstancesChanged, nil)
+	}
 }

@@ -1,3 +1,4 @@
+import { Events } from "@wailsio/runtime";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, Play, Plus, Square } from "lucide-react";
 import {
@@ -100,8 +101,12 @@ export default function ProxyConfigPage() {
   // 页面打开期间每 3 秒轮询代理核心运行状态；切离本页时自动停止。
   useEffect(() => {
     if (appPage !== "proxyconfig") return;
-    const timer = setInterval(() => void reloadStatus(), 3000);
-    return () => clearInterval(timer);
+    const offProxy = Events.On("proxy:changed", () => void reloadStatus());
+    const timer = setInterval(() => void reloadStatus(), 30000);
+    return () => {
+      offProxy();
+      clearInterval(timer);
+    };
   }, [reloadStatus, appPage]);
 
   const bindingByInstance = useMemo(() => {

@@ -279,24 +279,33 @@ export default function InstancesPage() {
       .filter((p) => !p.run)
       .map((p) => ({ name: p.name, reason: p.reason }));
     const items = plan.filter((p) => p.run);
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      setBatchProgress({ verb, done: i, total: items.length, current: item.name });
-      const opId = newOperationId();
-      try {
-        if (action === "start") await InstanceService.StartInstance(opId, item.id);
-        else if (action === "stop") await InstanceService.StopInstance(opId, item.id);
-        else await InstanceService.DeleteInstance(opId, item.id);
-        okNames.push(item.name);
-        const doneMessage =
-          action === "delete" ? `实例已删除（实例文件保留）：${item.name}` : `实例已${verb}：${item.name}`;
-        recordOperationFeedback(opId, true, doneMessage, "浏览器实例", BATCH_OP_ACTION[action]);
-      } catch (err) {
-        const message = errText(err);
-        failed.push({ name: item.name, reason: message });
-        recordOperationFeedback(opId, false, `${verb}实例失败：${message}`, "浏览器实例", BATCH_OP_ACTION[action]);
+    const concurrency = action === "delete" ? 1 : Math.min(4, items.length);
+    let nextIdx = 0;
+    let doneCount = 0;
+    const runWorker = async () => {
+      while (nextIdx < items.length) {
+        const item = items[nextIdx++];
+        setBatchProgress({ verb, done: doneCount, total: items.length, current: item.name });
+        const opId = newOperationId();
+        try {
+          if (action === "start") await InstanceService.StartInstance(opId, item.id);
+          else if (action === "stop") await InstanceService.StopInstance(opId, item.id);
+          else await InstanceService.DeleteInstance(opId, item.id);
+          okNames.push(item.name);
+          const doneMessage =
+            action === "delete" ? `实例已删除（实例文件保留）：${item.name}` : `实例已${verb}：${item.name}`;
+          recordOperationFeedback(opId, true, doneMessage, "浏览器实例", BATCH_OP_ACTION[action]);
+        } catch (err) {
+          const message = errText(err);
+          failed.push({ name: item.name, reason: message });
+          recordOperationFeedback(opId, false, `${verb}实例失败：${message}`, "浏览器实例", BATCH_OP_ACTION[action]);
+        } finally {
+          doneCount++;
+          setBatchProgress({ verb, done: doneCount, total: items.length, current: item.name });
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
     await refreshInstances();
     setSelectedIds(new Set());
     notifyBatchResult(`批量${verb}完成`, okNames, skipped, failed);
