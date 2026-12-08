@@ -96,6 +96,12 @@ func TestPBT_ReadBoundedProxyFileWithinLimit(t *testing.T) {
 		defer os.Remove(path)
 
 		got, err := readBoundedProxyFile(path)
+		if size == 0 {
+			if err == nil {
+				rt.Fatalf("expected empty file to be rejected")
+			}
+			return
+		}
 		if err != nil {
 			rt.Fatalf("readBoundedProxyFile(size=%d): %v", size, err)
 		}
