@@ -122,11 +122,17 @@ func checkParent(byID map[string]model.BookmarkNode, parentID *string, selfID st
 		return fmt.Errorf("所选上级不是文件夹")
 	}
 	// Walk up from the prospective parent: meeting selfID means the
-	// move would create a cycle.
+	// move would create a cycle. Guard with visited so an existing
+	// corrupt cycle in storage cannot hang the traversal.
+	visited := make(map[string]bool)
 	for cur := parent; ; {
 		if selfID != "" && cur.ID == selfID {
 			return fmt.Errorf("不能将文件夹移动到它自身或其子文件夹中")
 		}
+		if visited[cur.ID] {
+			return fmt.Errorf("不能将文件夹移动到它自身或其子文件夹中")
+		}
+		visited[cur.ID] = true
 		if cur.ParentID == nil {
 			return nil
 		}
@@ -173,21 +179,26 @@ func (s *BookmarkService) createLibraryNode(input CreateLibraryNodeInput) (model
 	}
 	c, cancel := ctx()
 	defer cancel()
-	nodes, err := s.store.ListBookmarkNodes(c)
-	if err != nil {
-		return model.BookmarkNode{}, err
-	}
-	byID, children := libraryIndex(nodes)
-	if err := checkParent(byID, input.ParentID, ""); err != nil {
-		return model.BookmarkNode{}, err
-	}
-	return s.store.CreateBookmarkNode(c, model.BookmarkNode{
-		Kind:      input.Kind,
-		Name:      name,
-		URL:       nodeURL,
-		ParentID:  input.ParentID,
-		SortOrder: nextSortOrder(children[parentKey(input.ParentID)]),
+	var created model.BookmarkNode
+	err := s.store.WithTx(c, func(tx *store.Store) error {
+		nodes, err := tx.ListBookmarkNodes(c)
+		if err != nil {
+			return err
+		}
+		byID, children := libraryIndex(nodes)
+		if err := checkParent(byID, input.ParentID, ""); err != nil {
+			return err
+		}
+		created, err = tx.CreateBookmarkNode(c, model.BookmarkNode{
+			Kind:      input.Kind,
+			Name:      name,
+			URL:       nodeURL,
+			ParentID:  input.ParentID,
+			SortOrder: nextSortOrder(children[parentKey(input.ParentID)]),
+		})
+		return err
 	})
+	return created, err
 }
 
 // UpdateLibraryNode renames, retargets or moves a library node.
@@ -205,33 +216,37 @@ func (s *BookmarkService) updateLibraryNode(input UpdateLibraryNodeInput) (model
 	}
 	c, cancel := ctx()
 	defer cancel()
-	nodes, err := s.store.ListBookmarkNodes(c)
-	if err != nil {
-		return model.BookmarkNode{}, err
-	}
-	byID, _ := libraryIndex(nodes)
-	node, ok := byID[input.ID]
-	if !ok {
-		return model.BookmarkNode{}, fmt.Errorf("书签或文件夹不存在")
-	}
-	if err := checkParent(byID, input.ParentID, input.ID); err != nil {
-		return model.BookmarkNode{}, err
-	}
-	node.Name = name
-	if node.Kind == model.BookmarkKindBookmark {
-		if err := validateLibraryURL(input.URL); err != nil {
-			return model.BookmarkNode{}, err
+	var updated model.BookmarkNode
+	err := s.store.WithTx(c, func(tx *store.Store) error {
+		nodes, err := tx.ListBookmarkNodes(c)
+		if err != nil {
+			return err
 		}
-		node.URL = strings.TrimSpace(input.URL)
-	}
-	// Moving to another level appends at the end of that level;
-	// staying in place keeps the current order.
-	if parentKey(node.ParentID) != parentKey(input.ParentID) {
-		_, children := libraryIndex(nodes)
-		node.SortOrder = nextSortOrder(children[parentKey(input.ParentID)])
-	}
-	node.ParentID = input.ParentID
-	return s.store.UpdateBookmarkNode(c, node)
+		byID, children := libraryIndex(nodes)
+		node, ok := byID[input.ID]
+		if !ok {
+			return fmt.Errorf("书签或文件夹不存在")
+		}
+		if err := checkParent(byID, input.ParentID, input.ID); err != nil {
+			return err
+		}
+		node.Name = name
+		if node.Kind == model.BookmarkKindBookmark {
+			if err := validateLibraryURL(input.URL); err != nil {
+				return err
+			}
+			node.URL = strings.TrimSpace(input.URL)
+		}
+		// Moving to another level appends at the end of that level;
+		// staying in place keeps the current order.
+		if parentKey(node.ParentID) != parentKey(input.ParentID) {
+			node.SortOrder = nextSortOrder(children[parentKey(input.ParentID)])
+		}
+		node.ParentID = input.ParentID
+		updated, err = tx.UpdateBookmarkNode(c, node)
+		return err
+	})
+	return updated, err
 }
 
 // DeleteLibraryNodes deletes the selected nodes; folders take
@@ -433,7 +448,12 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 			continue
 		}
 		covered := false
+		visited := map[string]bool{n.ID: true}
 		for p := n.ParentID; p != nil; {
+			if visited[*p] {
+				break
+			}
+			visited[*p] = true
 			if selected[*p] {
 				covered = true
 				break

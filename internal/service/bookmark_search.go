@@ -213,23 +213,28 @@ type ApplySearchResult struct {
 // is never touched.
 func (s *BookmarkService) ApplySearchEdit(operationID string, token string, groupKeys []string, newName string, newURL string) (ApplySearchResult, error) {
 	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.search_edit", "browser_instance", "")
+	trimmedName := strings.TrimSpace(newName)
+	trimmedURL := strings.TrimSpace(newURL)
+	if trimmedURL != "" {
+		if err := validateLibraryURL(trimmedURL); err != nil {
+			finishOp(op, err)
+			return ApplySearchResult{}, err
+		}
+	}
 	result, err := s.applySearch(token, groupKeys, func(node map[string]any, kind string) error {
 		if kind == model.BookmarkKindBookmark {
-			if strings.TrimSpace(newName) != "" {
-				chromebookmarks.SetName(node, strings.TrimSpace(newName))
+			if trimmedName != "" {
+				chromebookmarks.SetName(node, trimmedName)
 			}
-			if strings.TrimSpace(newURL) != "" {
-				if err := validateLibraryURL(newURL); err != nil {
-					return err
-				}
-				chromebookmarks.SetURL(node, strings.TrimSpace(newURL))
+			if trimmedURL != "" {
+				chromebookmarks.SetURL(node, trimmedURL)
 			}
 			return nil
 		}
-		if strings.TrimSpace(newName) == "" {
+		if trimmedName == "" {
 			return fmt.Errorf("文件夹名称不能为空")
 		}
-		chromebookmarks.SetName(node, strings.TrimSpace(newName))
+		chromebookmarks.SetName(node, trimmedName)
 		return nil
 	})
 	finishOp(op, err)
