@@ -63,6 +63,9 @@ type syncSession struct {
 	compPending bool
 	compText    string
 
+	// onChange notifies the frontend when session pause state transitions.
+	onChange func()
+
 	// window mirroring
 	masterHWND    uintptr
 	followerHWNDs map[string]uintptr
@@ -115,6 +118,9 @@ func (sess *syncSession) applyPauseTransition(was, now bool) {
 		// Resuming from a system pause: re-confirm the active
 		// target before events flow again.
 		sess.refreshActive()
+	}
+	if sess.onChange != nil {
+		sess.onChange()
 	}
 }
 

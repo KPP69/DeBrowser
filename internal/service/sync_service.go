@@ -164,6 +164,7 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 		navSeen:       map[string]time.Time{},
 		targetURLs:    map[string]string{},
 		followerHWNDs: map[string]uintptr{},
+		onChange:      s.notifyStateChange,
 	}
 	s.sess = sess
 	s.mu.Unlock()
@@ -293,6 +294,7 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	// Identity watchdog + window mirroring.
 	go s.watchdog(sess)
 	s.startMirror(sess)
+	s.notifyStateChange()
 	return s.state(), nil
 }
 
@@ -314,6 +316,7 @@ func (s *SyncService) PauseSync(operationID string) (SyncStateView, error) {
 		w.requestPurgeAndRelease()
 	})
 	finishOp(op, nil)
+	s.notifyStateChange()
 	return s.state(), nil
 }
 
@@ -361,6 +364,7 @@ func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 		return s.state(), err
 	}
 	finishOp(op, nil)
+	s.notifyStateChange()
 	return s.state(), nil
 }
 
@@ -400,7 +404,14 @@ func (s *SyncService) teardown(sess *syncSession, reason string) {
 	sess.tornDown = true
 	sess.phase = syncStopping
 	sess.failReason = reason
+	cancel := sess.cancel
 	sess.mu.Unlock()
+
+	// Cancel the session context first so any in-flight StartSync dial
+	// aborts immediately instead of waiting behind follower closes.
+	if cancel != nil {
+		cancel()
+	}
 
 	// Wait out a window-mirror tick that already passed its
 	// live check: mirrorOnce holds winMu for its whole apply
@@ -422,11 +433,7 @@ func (s *SyncService) teardown(sess *syncSession, reason string) {
 	})
 	sess.mu.Lock()
 	masterClient := sess.masterClient
-	cancel := sess.cancel
 	sess.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
 	if masterClient != nil {
 		masterClient.Close()
 	}

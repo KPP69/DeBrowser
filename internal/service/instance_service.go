@@ -288,6 +288,7 @@ func (s *InstanceService) CreateInstance(operationID string, input CreateInstanc
 		return inst, err
 	}
 	op.Succeed(map[string]string{"created_id": inst.ID})
+	s.notifyStateChange()
 	return inst, nil
 }
 
@@ -373,6 +374,9 @@ func (s *InstanceService) UpdateInstance(operationID string, input UpdateInstanc
 	op := beginOp(s.Auditor, operationID, "浏览器实例", "instance.update", "instance", input.ID)
 	inst, err := s.updateInstance(input, op)
 	finishOp(op, err)
+	if err == nil {
+		s.notifyStateChange()
+	}
 	return inst, err
 }
 

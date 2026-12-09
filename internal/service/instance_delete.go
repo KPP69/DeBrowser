@@ -47,6 +47,9 @@ func (s *InstanceService) DeleteInstance(operationID string, id string) error {
 	op := beginOp(s.Auditor, operationID, "浏览器实例", "instance.delete", "instance", id)
 	err := s.deleteInstance(id)
 	finishOp(op, err)
+	if err == nil {
+		s.notifyStateChange()
+	}
 	return err
 }
 
@@ -98,6 +101,9 @@ func (s *InstanceService) DeleteInstanceAndProfile(operationID string, id string
 	op := beginOp(s.Auditor, operationID, "浏览器实例", "instance.delete_with_profile", "instance", id)
 	err := s.deleteInstanceAndProfile(id, op)
 	finishOp(op, err)
+	if err == nil {
+		s.notifyStateChange()
+	}
 	return err
 }
 

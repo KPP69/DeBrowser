@@ -139,3 +139,22 @@ func TestProp_ProxyNodes_NormalizeAnyMap(t *testing.T) {
 		t.Fatalf("expected non-string nested map key to be rejected")
 	}
 }
+
+func TestAddSubscriptionDownloadDeadlineNotTruncatedByDBTimeout(t *testing.T) {
+	fx := testProxyFixture(t)
+	var gotRemaining time.Duration
+	fx.svc.fetchSubscription = func(ctx context.Context, _ string) ([]byte, error) {
+		dl, ok := ctx.Deadline()
+		if !ok {
+			t.Fatal("expected download context deadline")
+		}
+		gotRemaining = time.Until(dl)
+		return []byte("proxies:\n  - {name: n1, type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p}\n"), nil
+	}
+	if _, err := fx.svc.AddSubscriptionSource("", "sub-dl", "https://example.com/sub.yaml"); err != nil {
+		t.Fatalf("AddSubscriptionSource: %v", err)
+	}
+	if gotRemaining < 20*time.Second {
+		t.Fatalf("download context deadline remaining = %v, want >= 20s (must not be truncated by 10s proxyDBCtx)", gotRemaining)
+	}
+}

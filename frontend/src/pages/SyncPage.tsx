@@ -34,6 +34,8 @@ export default function SyncPage() {
   // 在途请求保护：任一同步操作执行期间禁用全部操作入口，
   // 防止连续点击造成重复请求；请求结束（成功或失败）后恢复。
   const [busy, setBusy] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const inFlightRef = useRef(0);
   const refreshFailedRef = useRef(false);
   const refreshSeqRef = useRef(0);
   const lastCandidatesJSONRef = useRef("");
@@ -150,15 +152,22 @@ export default function SyncPage() {
     fn: (op: string) => Promise<unknown>,
     okMessage: string,
   ) => {
-    if (busy) return;
+    const canCancelStart = action === "stop" && starting;
+    if (busy && !canCancelStart) return;
     await runOperation(
       {
         module: "sync",
         action,
         successMessage: okMessage,
-        onStart: () => setBusy(true),
+        onStart: () => {
+          inFlightRef.current += 1;
+          setBusy(true);
+          if (action === "start") setStarting(true);
+        },
         onFinally: () => {
-          setBusy(false);
+          inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+          if (action === "start") setStarting(false);
+          setBusy(inFlightRef.current > 0);
           void refresh();
         },
       },
@@ -217,7 +226,7 @@ export default function SyncPage() {
           </button>
           <button
             className="flex h-9 items-center gap-1.5 rounded-md border border-(--border-strong) px-3 text-sm text-(--text-main) hover:bg-(--hover-bg) disabled:opacity-50"
-            disabled={busy || !controls.stop}
+            disabled={(busy && !starting) || (!controls.stop && !starting)}
             onClick={() => void run("stop", (op) => SyncService.StopSync(op), "同步已停止")}
           >
             <Square size={14} /> 停止

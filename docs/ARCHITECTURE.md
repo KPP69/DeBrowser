@@ -65,8 +65,8 @@ DeBrowser 是模块化单体：一个 Go 二进制内嵌 React 前端，通过 W
 
 ## 3. 前后端通信规范
 
-- **Bindings**：Go 服务导出方法经 `wails3 generate bindings` 生成 TypeScript；当前 7 个服务、53 个方法。内部跨服务协作方法不导出到前端 bindings（通过包内非导出方法或包级接线函数协作，如 `service.WireProxy`）。前端只能调用明确注册的方法。
-- **事件**：目前只有 `app:status`，每 10 秒推送一次应用状态；前端也可调用 `AppService.GetStatus()` 按需获取。
+- **Bindings**：Go 服务导出方法经 `wails3 generate bindings` 生成 TypeScript；当前 7 个服务、52 个方法。内部跨服务协作方法不导出到前端 bindings（通过包内非导出方法或包级接线函数协作，如 `service.WireProxy`）。前端只能调用明确注册的方法。
+- **事件**：`app:status` 每 10 秒推送一次应用状态（前端也可调用 `AppService.GetStatus()` 按需获取）；另由后端在状态变更时推送轻量信号 `instances:changed`、`proxy:changed`、`sync:changed`，驱动对应页面即时刷新。
 - **operation_id**：用户发起的变更操作由前端生成唯一 ID，作为 bindings 调用的第一个参数传入，贯穿该操作的全部日志记录；只读同步状态查询（`GetSyncCandidates`、`GetSyncState`、`ListSyncMonitors`）不传 `operationID`。
 - **状态码**：`SyncStateView` 同时提供中文展示文本 `phase` 与稳定状态码 `phaseCode`（`stopped` / `starting` / `running` / `paused` / `stopping`），前端逻辑以 `phaseCode` 为准。
 - **原生对话框**：选择浏览器程序、导入代理配置、日志导出保存位置由 `internal/app` 接线；服务层不依赖 GUI。

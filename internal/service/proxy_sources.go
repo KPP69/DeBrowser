@@ -95,11 +95,9 @@ func (s *ProxyService) addSubscriptionSource(name, rawURL string) (SourceView, e
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return SourceView{}, fmt.Errorf("订阅地址无效，请填写完整的 http/https 地址")
 	}
-	ctx, cancel := proxyDBCtx()
-	defer cancel()
-	dctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	dctx, dcancel := context.WithTimeout(context.Background(), 45*time.Second)
 	data, err := s.fetchSubscription(dctx, rawURL)
-	cancel()
+	dcancel()
 	if err != nil {
 		return SourceView{}, fmt.Errorf("下载订阅失败：%w", err)
 	}
@@ -112,6 +110,8 @@ func (s *ProxyService) addSubscriptionSource(name, rawURL string) (SourceView, e
 		return SourceView{}, err
 	}
 	src := model.ProxySource{ID: id, Name: name, Kind: model.ProxySourceKindSubscription, SubscriptionURL: rawURL}
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	s.mu.Lock()
 	err = s.insertSourceLocked(ctx, src, nodes)
 	if err != nil {
@@ -120,6 +120,7 @@ func (s *ProxyService) addSubscriptionSource(name, rawURL string) (SourceView, e
 	}
 	err = s.reloadLocked(ctx)
 	s.mu.Unlock()
+	s.notifyStateChange()
 	if err != nil {
 		// The source is recorded and valid; only the running
 		// core did not pick it up yet (reloadLocked's message
@@ -168,6 +169,12 @@ func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 	}
 	ctx, cancel := proxyDBCtx()
 	defer cancel()
+	changed := false
+	defer func() {
+		if changed {
+			s.notifyStateChange()
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := os.MkdirAll(s.sourcesDir(), 0o750); err != nil {
@@ -187,6 +194,7 @@ func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 		_ = os.Remove(filepath.Join(s.sourcesDir(), fileName))
 		return SourceView{}, err
 	}
+	changed = true
 	if err := s.reloadLocked(ctx); err != nil {
 		return SourceView{}, err
 	}
@@ -219,9 +227,9 @@ func (s *ProxyService) ReimportFileSource(operationID, id string) (SourceView, e
 }
 
 func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
-	ctx, cancel := proxyDBCtx()
-	defer cancel()
-	src, err := s.store.GetProxySource(ctx, id)
+	readCtx, readCancel := proxyDBCtx()
+	src, err := s.store.GetProxySource(readCtx, id)
+	readCancel()
 	if err != nil {
 		return SourceView{}, fmt.Errorf("配置不存在")
 	}
@@ -246,11 +254,20 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 	if err != nil {
 		return SourceView{}, fmt.Errorf("解析配置文件失败（已保留原有节点）：%w", err)
 	}
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
+	changed := false
+	defer func() {
+		if changed {
+			s.notifyStateChange()
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.replaceNodesLocked(ctx, id, nodes); err != nil {
 		return SourceView{}, err
 	}
+	changed = true
 	// Refresh the stored copy so it matches the nodes now in
 	// use. The database is the runtime truth; a copy that
 	// cannot be rewritten is logged, not fatal.
@@ -270,9 +287,9 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 }
 
 func (s *ProxyService) refreshSource(id string) (SourceView, error) {
-	ctx, cancel := proxyDBCtx()
-	defer cancel()
-	src, err := s.store.GetProxySource(ctx, id)
+	readCtx, readCancel := proxyDBCtx()
+	src, err := s.store.GetProxySource(readCtx, id)
+	readCancel()
 	if err != nil {
 		return SourceView{}, fmt.Errorf("配置不存在")
 	}
@@ -282,9 +299,9 @@ func (s *ProxyService) refreshSource(id string) (SourceView, error) {
 	if src.SubscriptionURL == "" {
 		return SourceView{}, fmt.Errorf("订阅地址缺失，无法刷新")
 	}
-	dctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	dctx, dcancel := context.WithTimeout(context.Background(), 45*time.Second)
 	data, err := s.fetchSubscription(dctx, src.SubscriptionURL)
-	cancel()
+	dcancel()
 	if err != nil {
 		return SourceView{}, fmt.Errorf("下载订阅失败（已保留原有节点）：%w", err)
 	}
@@ -292,11 +309,20 @@ func (s *ProxyService) refreshSource(id string) (SourceView, error) {
 	if err != nil {
 		return SourceView{}, fmt.Errorf("解析订阅失败（已保留原有节点）：%w", err)
 	}
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
+	changed := false
+	defer func() {
+		if changed {
+			s.notifyStateChange()
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.replaceNodesLocked(ctx, id, nodes); err != nil {
 		return SourceView{}, err
 	}
+	changed = true
 	if err := s.reloadLocked(ctx); err != nil {
 		return SourceView{}, err
 	}
@@ -366,6 +392,9 @@ func (s *ProxyService) DeleteSource(operationID, id string) error {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_delete", "proxy_source", id)
 	err := s.deleteSource(id)
 	finishOp(op, err)
+	if err == nil {
+		s.notifyStateChange()
+	}
 	return err
 }
 

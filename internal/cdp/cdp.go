@@ -392,6 +392,10 @@ func (c *Client) Call(ctx context.Context, sessionID, method string, params any)
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
+		// A failed or context-cancelled Write leaves the coder/websocket
+		// connection unusable; tear it down immediately so callers observe
+		// Done and no in-flight requests hang.
+		c.shutdown()
 		return nil, err
 	}
 	select {

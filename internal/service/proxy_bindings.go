@@ -80,6 +80,7 @@ func (s *ProxyService) SetBinding(operationID, instanceID, nodeID string) (Bindi
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.binding_set", "instance", instanceID)
 	view, err := s.setBinding(instanceID, nodeID)
 	finishOp(op, err)
+	s.notifyStateChange()
 	return view, err
 }
 
@@ -132,6 +133,7 @@ func (s *ProxyService) ClearBinding(operationID, instanceID string) error {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.binding_clear", "instance", instanceID)
 	err := s.clearBinding(instanceID)
 	finishOp(op, err)
+	s.notifyStateChange()
 	return err
 }
 
@@ -154,6 +156,7 @@ func WireProxy(inst *InstanceService, proxy *ProxyService) {
 }
 
 func (s *ProxyService) onInstanceDeleted(ctx context.Context, instanceID string) {
+	defer s.notifyStateChange()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.manager == nil || !s.manager.Running() {
