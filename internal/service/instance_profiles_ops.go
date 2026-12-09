@@ -62,10 +62,7 @@ func (s *InstanceService) rollbackCreatedDir(abs string) {
 // data loss. When the bound folder does not exist on disk yet
 // (the instance was never started), an empty folder is created at
 // the new name instead — there is no data to move.
-func (s *InstanceService) renameProfileDir(c context.Context, inst model.Instance, newName string) (string, func() error, error) {
-	// The move must not race a bookmark read/write or a launch.
-	unlock := s.lockInstanceFiles(inst.ID)
-	defer unlock()
+func (s *InstanceService) renameProfileDirLocked(c context.Context, inst model.Instance, newName string) (string, func() error, error) {
 	if err := s.validateProfileName(newName); err != nil {
 		return "", nil, err
 	}

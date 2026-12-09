@@ -10,12 +10,39 @@ import (
 	"fmt"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/store"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
+
+func readBoundedSourceFile(path string, maxBytes int64) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取文件失败：%w", err)
+	}
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("选择的文件过大（上限 %d MB）", maxBytes>>20)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取文件失败：%w", err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("读取文件失败：%w", err)
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("选择的文件为空")
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("选择的文件过大（上限 %d MB）", maxBytes>>20)
+	}
+	return data, nil
+}
 
 const (
 	proxyMaxSourceBytes = 32 << 20
@@ -68,10 +95,9 @@ func (s *ProxyService) addSubscriptionSource(name, rawURL string) (SourceView, e
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return SourceView{}, fmt.Errorf("订阅地址无效，请填写完整的 http/https 地址")
 	}
-	ctx := context.Background()
-	dctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	dctx, dcancel := context.WithTimeout(context.Background(), 45*time.Second)
 	data, err := s.fetchSubscription(dctx, rawURL)
-	cancel()
+	dcancel()
 	if err != nil {
 		return SourceView{}, fmt.Errorf("下载订阅失败：%w", err)
 	}
@@ -84,6 +110,8 @@ func (s *ProxyService) addSubscriptionSource(name, rawURL string) (SourceView, e
 		return SourceView{}, err
 	}
 	src := model.ProxySource{ID: id, Name: name, Kind: model.ProxySourceKindSubscription, SubscriptionURL: rawURL}
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	s.mu.Lock()
 	err = s.insertSourceLocked(ctx, src, nodes)
 	if err != nil {
@@ -92,6 +120,7 @@ func (s *ProxyService) addSubscriptionSource(name, rawURL string) (SourceView, e
 	}
 	err = s.reloadLocked(ctx)
 	s.mu.Unlock()
+	s.notifyStateChange()
 	if err != nil {
 		// The source is recorded and valid; only the running
 		// core did not pick it up yet (reloadLocked's message
@@ -126,15 +155,9 @@ func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 	if path == "" {
 		return SourceView{}, fmt.Errorf("未选择文件")
 	}
-	data, err := os.ReadFile(path)
+	data, err := readBoundedSourceFile(path, proxyMaxSourceBytes)
 	if err != nil {
-		return SourceView{}, fmt.Errorf("读取文件失败：%w", err)
-	}
-	if len(data) == 0 {
-		return SourceView{}, fmt.Errorf("选择的文件为空")
-	}
-	if len(data) > proxyMaxSourceBytes {
-		return SourceView{}, fmt.Errorf("选择的文件过大（上限 32 MB）")
+		return SourceView{}, err
 	}
 	nodes, err := parseProxyNodes(data)
 	if err != nil {
@@ -144,7 +167,14 @@ func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 	if err != nil {
 		return SourceView{}, err
 	}
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
+	changed := false
+	defer func() {
+		if changed {
+			s.notifyStateChange()
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := os.MkdirAll(s.sourcesDir(), 0o750); err != nil {
@@ -164,6 +194,7 @@ func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 		_ = os.Remove(filepath.Join(s.sourcesDir(), fileName))
 		return SourceView{}, err
 	}
+	changed = true
 	if err := s.reloadLocked(ctx); err != nil {
 		return SourceView{}, err
 	}
@@ -196,8 +227,9 @@ func (s *ProxyService) ReimportFileSource(operationID, id string) (SourceView, e
 }
 
 func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
-	ctx := context.Background()
-	src, err := s.store.GetProxySource(ctx, id)
+	readCtx, readCancel := proxyDBCtx()
+	src, err := s.store.GetProxySource(readCtx, id)
+	readCancel()
 	if err != nil {
 		return SourceView{}, fmt.Errorf("配置不存在")
 	}
@@ -214,25 +246,28 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 	if path == "" {
 		return SourceView{}, fmt.Errorf("未选择文件")
 	}
-	data, err := os.ReadFile(path)
+	data, err := readBoundedSourceFile(path, proxyMaxSourceBytes)
 	if err != nil {
-		return SourceView{}, fmt.Errorf("读取文件失败：%w", err)
-	}
-	if len(data) == 0 {
-		return SourceView{}, fmt.Errorf("选择的文件为空")
-	}
-	if len(data) > proxyMaxSourceBytes {
-		return SourceView{}, fmt.Errorf("选择的文件过大（上限 32 MB）")
+		return SourceView{}, err
 	}
 	nodes, err := parseProxyNodes(data)
 	if err != nil {
 		return SourceView{}, fmt.Errorf("解析配置文件失败（已保留原有节点）：%w", err)
 	}
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
+	changed := false
+	defer func() {
+		if changed {
+			s.notifyStateChange()
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.replaceNodesLocked(ctx, id, nodes); err != nil {
 		return SourceView{}, err
 	}
+	changed = true
 	// Refresh the stored copy so it matches the nodes now in
 	// use. The database is the runtime truth; a copy that
 	// cannot be rewritten is logged, not fatal.
@@ -252,8 +287,9 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 }
 
 func (s *ProxyService) refreshSource(id string) (SourceView, error) {
-	ctx := context.Background()
-	src, err := s.store.GetProxySource(ctx, id)
+	readCtx, readCancel := proxyDBCtx()
+	src, err := s.store.GetProxySource(readCtx, id)
+	readCancel()
 	if err != nil {
 		return SourceView{}, fmt.Errorf("配置不存在")
 	}
@@ -263,9 +299,9 @@ func (s *ProxyService) refreshSource(id string) (SourceView, error) {
 	if src.SubscriptionURL == "" {
 		return SourceView{}, fmt.Errorf("订阅地址缺失，无法刷新")
 	}
-	dctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	dctx, dcancel := context.WithTimeout(context.Background(), 45*time.Second)
 	data, err := s.fetchSubscription(dctx, src.SubscriptionURL)
-	cancel()
+	dcancel()
 	if err != nil {
 		return SourceView{}, fmt.Errorf("下载订阅失败（已保留原有节点）：%w", err)
 	}
@@ -273,11 +309,20 @@ func (s *ProxyService) refreshSource(id string) (SourceView, error) {
 	if err != nil {
 		return SourceView{}, fmt.Errorf("解析订阅失败（已保留原有节点）：%w", err)
 	}
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
+	changed := false
+	defer func() {
+		if changed {
+			s.notifyStateChange()
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.replaceNodesLocked(ctx, id, nodes); err != nil {
 		return SourceView{}, err
 	}
+	changed = true
 	if err := s.reloadLocked(ctx); err != nil {
 		return SourceView{}, err
 	}
@@ -351,16 +396,24 @@ func (s *ProxyService) DeleteSource(operationID, id string) error {
 }
 
 func (s *ProxyService) deleteSource(id string) error {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	src, err := s.store.GetProxySource(ctx, id)
 	if err != nil {
 		return fmt.Errorf("配置不存在")
 	}
+	deleted := false
+	defer func() {
+		if deleted {
+			s.notifyStateChange()
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.store.DeleteProxySource(ctx, id); err != nil {
 		return err
 	}
+	deleted = true
 	if src.Kind == model.ProxySourceKindFile && src.FileName != "" {
 		if err := os.Remove(filepath.Join(s.sourcesDir(), src.FileName)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			s.log.Warn("proxy: source file copy cleanup failed after deletion", "source", id, "error", err)
@@ -376,7 +429,8 @@ func (s *ProxyService) deleteSource(id string) error {
 
 // ListSources returns all imported sources with node counts.
 func (s *ProxyService) ListSources() ([]SourceView, error) {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	sources, err := s.store.ListProxySources(ctx)
 	if err != nil {
 		return nil, err

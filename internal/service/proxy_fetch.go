@@ -42,5 +42,12 @@ func fetchSubscriptionHTTP(ctx context.Context, rawURL string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("服务器返回 %d", resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, proxyMaxFetchedBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, proxyMaxFetchedBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > proxyMaxFetchedBytes {
+		return nil, fmt.Errorf("订阅内容超过上限（%d MB）", proxyMaxFetchedBytes>>20)
+	}
+	return body, nil
 }

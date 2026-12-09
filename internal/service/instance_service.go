@@ -65,7 +65,11 @@ type InstanceService struct {
 	// under the same per-instance lock, otherwise a bookmark write
 	// can race a browser launch and the browser overwrites it.
 	fileMu   sync.Mutex
-	fileLock map[string]*sync.Mutex
+	fileLock map[string]*keyedMutex
+
+	shutdownCtx    context.Context
+	shutdownCancel context.CancelFunc
+	watchWG        sync.WaitGroup
 	// reconcileEvents accumulates the outcomes of the startup
 	// runtime reconciliation (which runs in the constructor,
 	// before the Auditor is wired) so ReportReconciliation can
@@ -81,6 +85,11 @@ type InstanceService struct {
 	// the proxy service; nil means no proxy module, every
 	// instance connects directly.
 	ProxyPortFor func(instanceID string) (int, error)
+	// onInstanceDeleted notifies the proxy module after an instance row
+	// is deleted so any cascaded binding listener is reloaded out of Mihomo.
+	onInstanceDeleted func(ctx context.Context, instanceID string)
+	// OnStateChange is invoked after instance runtime or lifecycle state changes.
+	OnStateChange func()
 	// deleteRecord removes an instance row. It is a field so tests
 	// can inject a failure into the middle of
 	// DeleteInstanceAndProfile and verify the profile restore.
@@ -96,15 +105,18 @@ func NewInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger) 
 }
 
 func newInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger, launcher runner.Launcher) (*InstanceService, error) {
+	shutCtx, shutCancel := context.WithCancel(context.Background())
 	s := &InstanceService{
-		store:      store.New(db),
-		layout:     layout,
-		log:        log,
-		launcher:   launcher,
-		procs:      map[string]*procWatch{},
-		transient:  map[string]model.InstanceStatus{},
-		unverified: map[string]unverifiedKind{},
-		fileLock:   map[string]*sync.Mutex{},
+		store:          store.New(db),
+		layout:         layout,
+		log:            log,
+		launcher:       launcher,
+		procs:          map[string]*procWatch{},
+		transient:      map[string]model.InstanceStatus{},
+		unverified:     map[string]unverifiedKind{},
+		fileLock:       map[string]*keyedMutex{},
+		shutdownCtx:    shutCtx,
+		shutdownCancel: shutCancel,
 	}
 	s.deleteRecord = s.store.DeleteInstance
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -113,6 +125,24 @@ func newInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger, 
 		return nil, fmt.Errorf("instance service: %w", err)
 	}
 	return s, nil
+}
+
+// ServiceShutdown stops all background process-watcher goroutines cleanly
+// before main closes SQLite and logging. Running user browsers are never closed.
+func (s *InstanceService) ServiceShutdown() error {
+	if s.shutdownCancel != nil {
+		s.shutdownCancel()
+	}
+	done := make(chan struct{})
+	go func() {
+		s.watchWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+	}
+	return nil
 }
 
 // CreateInstanceInput carries the user-editable fields for creation
@@ -258,6 +288,7 @@ func (s *InstanceService) CreateInstance(operationID string, input CreateInstanc
 		return inst, err
 	}
 	op.Succeed(map[string]string{"created_id": inst.ID})
+	s.notifyStateChange()
 	return inst, nil
 }
 
@@ -343,6 +374,9 @@ func (s *InstanceService) UpdateInstance(operationID string, input UpdateInstanc
 	op := beginOp(s.Auditor, operationID, "浏览器实例", "instance.update", "instance", input.ID)
 	inst, err := s.updateInstance(input, op)
 	finishOp(op, err)
+	if err == nil {
+		s.notifyStateChange()
+	}
 	return inst, err
 }
 
@@ -379,6 +413,8 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 	// Only operations that can endanger the profile folder are
 	// gated this way.
 	if profileAction != ProfileActionNone {
+		unlock := s.lockInstanceFiles(current.ID)
+		defer unlock()
 		switch s.effectiveStatus(current) {
 		case model.StatusStopped, model.StatusError:
 		case model.StatusUnknown:
@@ -432,7 +468,7 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 	var rollback func() error
 	switch profileAction {
 	case ProfileActionRename:
-		newDir, rb, rerr := s.renameProfileDir(c, current, input.ProfileName)
+		newDir, rb, rerr := s.renameProfileDirLocked(c, current, input.ProfileName)
 		if rerr != nil {
 			return model.Instance{}, rerr
 		}
@@ -484,5 +520,11 @@ func mapConstraintError(err error) error {
 		return fmt.Errorf("关联数据不存在或已被删除")
 	default:
 		return err
+	}
+}
+
+func (s *InstanceService) notifyStateChange() {
+	if s.OnStateChange != nil {
+		s.OnStateChange()
 	}
 }

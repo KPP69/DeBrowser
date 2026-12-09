@@ -37,7 +37,7 @@ type PageEvent struct {
 func (e PageEvent) IsCritical() bool {
 	switch e.Kind {
 	case "keyup", "pointerup", "input", "compositionend",
-		"navigate", "reload", "historyback", "historyforward",
+		"navigate", "reload",
 		"targetcreated", "targetclosed", "targetactivated":
 		return true
 	}

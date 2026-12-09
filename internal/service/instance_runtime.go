@@ -28,6 +28,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -191,8 +192,8 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 			"--remote-debugging-address=127.0.0.1",
 			"--remote-debugging-port="+strconv.Itoa(cdpPort))
 	}
-	if strings.TrimSpace(inst.StartURL) != "" {
-		args = append(args, strings.TrimSpace(inst.StartURL))
+	if u := safeStartURL(inst.StartURL); u != "" {
+		args = append(args, u)
 	}
 	proc, err := s.launcher.Launch(exe, args...)
 	if err != nil {
@@ -224,7 +225,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	s.rtMu.Lock()
 	s.procs[id] = w
 	s.rtMu.Unlock()
-	go s.watchProcess(id, w)
+	s.startWatch(id, w)
 
 	// A process object is not proof of a running browser: the
 	// process must survive the settle window, and its verified
@@ -340,6 +341,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	delete(s.transient, id)
 	s.rtMu.Unlock()
 	s.log.Info("browser instance started", "id", id, "pid", proc.PID(), "dir", inst.UserDataDir)
+	s.notifyStateChange()
 	return nil
 }
 
@@ -374,6 +376,10 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 		if s.transient[id] == model.StatusStarting {
 			s.rtMu.Unlock()
 			return fmt.Errorf("实例正在启动中")
+		}
+		if s.transient[id] == model.StatusStopping {
+			s.rtMu.Unlock()
+			return fmt.Errorf("实例正在关闭中")
 		}
 		s.transient[id] = model.StatusStopping
 		w.stopAsked = true
@@ -443,4 +449,24 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	// running — never a premature "stopped".
 	op.Step("关闭浏览器", logging.StatusFailed, nil)
 	return fmt.Errorf("关闭未完成：浏览器未能正常退出，实例仍在运行")
+}
+
+// safeStartURL validates a stored startup URL before appending it to the
+// browser command line, preventing CLI flag injection (leading '-') and
+// non-HTTP(S) scheme execution while keeping legacy database values intact.
+func safeStartURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" || strings.HasPrefix(u, "-") {
+		return ""
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return u
+	default:
+		return ""
+	}
 }

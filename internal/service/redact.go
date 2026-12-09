@@ -1,11 +1,6 @@
 package service
 
-import (
-	"bytes"
-	"encoding/json"
-	"fmt"
-	"regexp"
-)
+import "regexp"
 
 // Path redaction for the log exports (Stage 5B review fix).
 //
@@ -50,35 +45,25 @@ var (
 	// character, so matches cannot start inside a word or a URL.
 	boundary = `(^|[\s"'(=\x60])`
 
-	uncPathRe = regexp.MustCompile(`\\{2,4}(?:` + seg + `(?:\\{1,2}|/))*` + pathAtom)
+	// UNC paths require a preceding boundary and at least two segments
+	// (\\server\share) so JSON-escaped relative paths like "data\\logs"
+	// are never mistaken for UNC paths.
+	uncPathRe = regexp.MustCompile(boundary + `\\{2,4}` + pathAtom + `(?:\\{1,2}|/)(?:` + seg + `(?:\\{1,2}|/))*` + pathAtom)
 	winPathRe = regexp.MustCompile(boundary + `[A-Za-z]:(?:\\{1,2}|/)(?:` + seg + `(?:\\{1,2}|/))*` + pathAtom)
 	// A bare drive root like "C:\" with nothing after it.
-	winRootRe  = regexp.MustCompile(boundary + `[A-Za-z]:(?:\\{1,2}|/)`)
-	unixPathRe = regexp.MustCompile(boundary + `/(?:` + seg + `/)*` + pathAtom)
+	winRootRe = regexp.MustCompile(boundary + `[A-Za-z]:(?:\\{1,2}|/)`)
+	// Unix absolute paths require at least two segments (/dir/file) so
+	// single-segment HTTP routes like "GET /version" are preserved.
+	unixPathRe = regexp.MustCompile(boundary + `/` + seg + `/(?:` + seg + `/)*` + pathAtom)
 )
 
 // redactPaths replaces every absolute-path-shaped substring of
 // data with a stable placeholder. Non-path content — URLs,
 // timestamps, ordinary prose — is preserved.
 func redactPaths(data []byte) []byte {
-	out := uncPathRe.ReplaceAll(data, []byte(redactedPath))
+	out := uncPathRe.ReplaceAll(data, []byte("$1"+redactedPath))
 	out = winPathRe.ReplaceAll(out, []byte("$1"+redactedPath))
 	out = winRootRe.ReplaceAll(out, []byte("$1"+redactedPath))
 	out = unixPathRe.ReplaceAll(out, []byte("$1"+redactedPath))
 	return out
-}
-
-// validateJSONLines verifies that data is well-formed JSON Lines:
-// every non-empty line must be valid JSON. Exported logs keep
-// their format guarantee — redaction must never corrupt a record.
-func validateJSONLines(data []byte) error {
-	for i, line := range bytes.Split(data, []byte("\n")) {
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		if !json.Valid(line) {
-			return fmt.Errorf("第 %d 行不是合法的 JSON 记录", i+1)
-		}
-	}
-	return nil
 }

@@ -21,7 +21,6 @@ export {
 export type {
     ApplySearchResult,
     BindingView,
-    BookmarkInstanceInfo,
     BookmarkSearchGroup,
     BookmarkSearchResult,
     BrowserView,

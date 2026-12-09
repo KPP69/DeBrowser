@@ -663,6 +663,9 @@ func Save(profileDir string, f *File) error {
 	if err := f.validate(); err != nil {
 		return fmt.Errorf("chromebookmarks: refusing to write invalid document: %w", err)
 	}
+	// Clear any stale Chromium checksum on disk writes so Chromium
+	// recomputes a fresh checksum instead of treating the file as tampered.
+	delete(f.doc, "checksum")
 	data, err := f.Serialize()
 	if err != nil {
 		return err

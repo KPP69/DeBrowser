@@ -47,12 +47,17 @@ func (s *InstanceService) DeleteInstance(operationID string, id string) error {
 	op := beginOp(s.Auditor, operationID, "浏览器实例", "instance.delete", "instance", id)
 	err := s.deleteInstance(id)
 	finishOp(op, err)
+	if err == nil {
+		s.notifyStateChange()
+	}
 	return err
 }
 
 func (s *InstanceService) deleteInstance(id string) error {
 	c, cancel := ctx()
 	defer cancel()
+	unlock := s.lockInstanceFiles(id)
+	defer unlock()
 	inst, err := s.store.GetInstance(c, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -68,6 +73,9 @@ func (s *InstanceService) deleteInstance(id string) error {
 			return fmt.Errorf("实例不存在")
 		}
 		return err
+	}
+	if s.onInstanceDeleted != nil {
+		s.onInstanceDeleted(c, id)
 	}
 	s.log.Info("instance metadata deleted (profile files kept)", "id", id)
 	return nil
@@ -99,6 +107,12 @@ func (s *InstanceService) DeleteInstanceAndProfile(operationID string, id string
 func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operation) error {
 	c, cancel := ctx()
 	defer cancel()
+	deleted := false
+	defer func() {
+		if deleted {
+			s.notifyStateChange()
+		}
+	}()
 	// Hold the instance's file lock for the whole destruction: a
 	// bookmark write must never run against a folder being deleted.
 	unlock := s.lockInstanceFiles(id)
@@ -127,7 +141,11 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 			}
 			return err
 		}
+		deleted = true
 		op.Step("删除数据库记录", logging.StatusSuccess, nil)
+		if s.onInstanceDeleted != nil {
+			s.onInstanceDeleted(c, id)
+		}
 		s.log.Info("instance deleted (no profile directory on disk)", "id", id)
 		return nil
 	}
@@ -154,7 +172,11 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 		}
 		return err
 	}
+	deleted = true
 	op.Step("删除数据库记录", logging.StatusSuccess, nil)
+	if s.onInstanceDeleted != nil {
+		s.onInstanceDeleted(c, id)
+	}
 
 	if err := removeAllWritable(quarantinePath); err != nil {
 		op.Step("清理 Profile 数据", logging.StatusFailed, nil)

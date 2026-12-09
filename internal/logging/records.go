@@ -112,6 +112,31 @@ func (s *System) CollectLines(category string, from, to time.Time) (lines [][]by
 	return lines, refs, damaged
 }
 
+// StreamLines visits each raw line of one unified category whose record
+// timestamp falls inside [from, to] (inclusive; a zero bound is open),
+// oldest first, without buffering the whole stream in memory. Returning
+// a non-nil error from fn stops scanning immediately and returns it.
+func (s *System) StreamLines(category string, from, to time.Time, fn func(line []byte, ref RecordRef) error) (damaged int, err error) {
+	stream, valid := streamFor(category)
+	if !valid || s == nil {
+		return 0, nil
+	}
+	damaged = s.scanStream(stream, func(line []byte, ref RecordRef) bool {
+		if !from.IsZero() && ref.Timestamp.Before(from) {
+			return true
+		}
+		if !to.IsZero() && ref.Timestamp.After(to) {
+			return true
+		}
+		if cbErr := fn(line, ref); cbErr != nil {
+			err = cbErr
+			return false
+		}
+		return true
+	})
+	return damaged, err
+}
+
 // parseRecordTimestamp extracts a record's timestamp from either
 // the unified "timestamp" field or the legacy slog "time" field.
 func parseRecordTimestamp(line []byte) (time.Time, bool) {

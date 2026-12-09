@@ -10,9 +10,12 @@ import { runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { notifyError } from "../stores/useNotificationStore";
 import { useAppStore } from "../stores/useAppStore";
+import { AppEvents, subscribeEvent } from "../lib/events";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import {
+  canRunSyncAction,
   canStart,
+  isSyncStopDisabled,
   phaseControls,
   refreshSelection,
   type SyncSelection,
@@ -33,6 +36,9 @@ export default function SyncPage() {
   // 在途请求保护：任一同步操作执行期间禁用全部操作入口，
   // 防止连续点击造成重复请求；请求结束（成功或失败）后恢复。
   const [busy, setBusy] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const inFlightRef = useRef(0);
   const refreshFailedRef = useRef(false);
   const refreshSeqRef = useRef(0);
   const lastCandidatesJSONRef = useRef("");
@@ -132,12 +138,16 @@ export default function SyncPage() {
   // 加载逻辑负责）。轮询仍只刷新同步状态，不碰显示器列表。
   usePageRefresh("sync", loadMonitors);
 
-  // 页面隐藏时停止轮询：保活后所有页面常驻，后台页面不应继续抢 IPC。
+  // 页面可见时监听同步状态推送事件并保留 15 秒低频兜底轮询；隐藏时自动停止。
   useEffect(() => {
     if (appPage !== "sync") return;
     void refresh();
-    const t = setInterval(() => void refresh(), 2500);
-    return () => clearInterval(t);
+    const unsub = subscribeEvent(AppEvents.SyncChanged, () => void refresh());
+    const t = setInterval(() => void refresh(), 15000);
+    return () => {
+      unsub();
+      clearInterval(t);
+    };
   }, [refresh, appPage]);
 
   const run = async (
@@ -145,15 +155,23 @@ export default function SyncPage() {
     fn: (op: string) => Promise<unknown>,
     okMessage: string,
   ) => {
-    if (busy) return;
+    if (!canRunSyncAction(action, busy, starting, stopping)) return;
     await runOperation(
       {
         module: "sync",
         action,
         successMessage: okMessage,
-        onStart: () => setBusy(true),
+        onStart: () => {
+          inFlightRef.current += 1;
+          setBusy(true);
+          if (action === "start") setStarting(true);
+          if (action === "stop") setStopping(true);
+        },
         onFinally: () => {
-          setBusy(false);
+          inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+          if (action === "start") setStarting(false);
+          if (action === "stop") setStopping(false);
+          setBusy(inFlightRef.current > 0);
           void refresh();
         },
       },
@@ -212,7 +230,7 @@ export default function SyncPage() {
           </button>
           <button
             className="flex h-9 items-center gap-1.5 rounded-md border border-(--border-strong) px-3 text-sm text-(--text-main) hover:bg-(--hover-bg) disabled:opacity-50"
-            disabled={busy || !controls.stop}
+            disabled={isSyncStopDisabled(busy, starting, stopping, controls.stop)}
             onClick={() => void run("stop", (op) => SyncService.StopSync(op), "同步已停止")}
           >
             <Square size={14} /> 停止

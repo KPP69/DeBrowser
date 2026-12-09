@@ -2,11 +2,11 @@ package service
 
 import (
 	"archive/zip"
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -236,115 +236,129 @@ func parseExportRange(startDate, endDate string) (time.Time, time.Time, error) {
 	return from, to, nil
 }
 
-type exportFileData struct {
-	arcName string
-	data    []byte
-	sha256  string
-	records int
-	kind    string // "primary" | "context" | "meta"
-}
-
-func joinLines(lines [][]byte) []byte {
-	var buf bytes.Buffer
-	for _, ln := range lines {
-		buf.Write(ln)
-		buf.WriteByte('\n')
-	}
-	return buf.Bytes()
-}
-
-// exportRecordsTo builds the records ZIP at dest (temp file +
-// atomic replace, exactly like the log export).
+// exportRecordsTo streams the selected records directly into a
+// same-directory temp ZIP, validating JSON and scanning for secrets
+// line by line so memory stays O(single line). On any validation or
+// secret-scan failure, the temp file is removed and dest is never touched.
 func (s *DataService) exportRecordsTo(dest string, category string, cats []string, from, to time.Time) (ExportSummary, error) {
 	exportedAt := time.Now()
-	var files []exportFileData
+	tmp, err := os.CreateTemp(filepath.Dir(dest), ".logs-export-*.tmp")
+	if err != nil {
+		return ExportSummary{}, fmt.Errorf("创建导出文件失败：%w", err)
+	}
+	tmpName := tmp.Name()
+	tmpClosed := false
+	defer func() {
+		if !tmpClosed {
+			_ = tmp.Close()
+		}
+		_ = os.Remove(tmpName)
+	}()
+	zw := zip.NewWriter(tmp)
+
+	manifestFiles := make([]map[string]any, 0, len(cats)+1)
 	primaryCounts := map[string]int{}
-	var damagedTotal int
+	contextCounts := map[string]int{}
+	var damagedTotal, totalRecords int
 	var actualEarliest, actualLatest time.Time
-	noteRange := func(refs []logging.RecordRef) {
-		for _, r := range refs {
-			if actualEarliest.IsZero() || r.Timestamp.Before(actualEarliest) {
-				actualEarliest = r.Timestamp
-			}
-			if actualLatest.IsZero() || r.Timestamp.After(actualLatest) {
-				actualLatest = r.Timestamp
-			}
+	noteRef := func(r logging.RecordRef) {
+		if actualEarliest.IsZero() || r.Timestamp.Before(actualEarliest) {
+			actualEarliest = r.Timestamp
+		}
+		if actualLatest.IsZero() || r.Timestamp.After(actualLatest) {
+			actualLatest = r.Timestamp
 		}
 	}
+
+	streamToZIP := func(arcName, label, kind, cat string, sFrom, sTo time.Time, match func(logging.RecordRef) bool, onRef func(logging.RecordRef)) (int, error) {
+		var (
+			mw      io.Writer
+			hasher  = sha256.New()
+			size    int64
+			records int
+		)
+		damaged, streamErr := s.logs.StreamLines(cat, sFrom, sTo, func(line []byte, ref logging.RecordRef) error {
+			if match != nil && !match(ref) {
+				return nil
+			}
+			redacted := redactPaths(line)
+			if !json.Valid(redacted) {
+				return fmt.Errorf("记录格式验证未通过（%s）：第 %d 行不是合法的 JSON 记录", label, records+1)
+			}
+			if err := ScanForSecrets(redacted); err != nil {
+				return fmt.Errorf("敏感信息检查未通过（%s）：%w", label, err)
+			}
+			if mw == nil {
+				w, err := zw.Create(arcName)
+				if err != nil {
+					return fmt.Errorf("写入导出文件失败：%w", err)
+				}
+				mw = io.MultiWriter(w, hasher)
+			}
+			if _, err := mw.Write(redacted); err != nil {
+				return fmt.Errorf("写入导出文件失败：%w", err)
+			}
+			if _, err := mw.Write([]byte{'\n'}); err != nil {
+				return fmt.Errorf("写入导出文件失败：%w", err)
+			}
+			size += int64(len(redacted) + 1)
+			records++
+			if onRef != nil {
+				onRef(ref)
+			}
+			return nil
+		})
+		damagedTotal += damaged
+		if streamErr != nil {
+			return 0, streamErr
+		}
+		if records > 0 {
+			manifestFiles = append(manifestFiles, map[string]any{
+				"path": arcName, "size": size,
+				"sha256":  hex.EncodeToString(hasher.Sum(nil)),
+				"records": records, "kind": kind,
+			})
+			totalRecords += records
+		}
+		return records, nil
+	}
+
 	// Primary records per category.
 	primaryOpIDs := map[string]bool{}
 	for _, cat := range cats {
-		lines, refs, damaged := s.logs.CollectLines(cat, from, to)
-		damagedTotal += damaged
-		if len(lines) == 0 {
-			continue
-		}
-		noteRange(refs)
-		for _, r := range refs {
+		records, err := streamToZIP("records/"+cat+".jsonl", cat, "primary", cat, from, to, nil, func(r logging.RecordRef) {
+			noteRef(r)
 			if r.OperationID != "" {
 				primaryOpIDs[r.OperationID] = true
 			}
-		}
-		data := redactPaths(joinLines(lines))
-		if err := validateJSONLines(data); err != nil {
-			return ExportSummary{}, fmt.Errorf("记录格式验证未通过（%s）：%w", cat, err)
-		}
-		if err := ScanForSecrets(data); err != nil {
-			return ExportSummary{}, fmt.Errorf("敏感信息检查未通过（%s）：%w", cat, err)
-		}
-		sum := sha256.Sum256(data)
-		files = append(files, exportFileData{
-			arcName: "records/" + cat + ".jsonl", data: data,
-			sha256: hex.EncodeToString(sum[:]), records: len(lines), kind: "primary",
 		})
-		primaryCounts[cat] = len(lines)
+		if err != nil {
+			return ExportSummary{}, err
+		}
+		if records > 0 {
+			primaryCounts[cat] = records
+		}
 	}
 	// Linked context: for an error export, the operation chains
 	// those errors belong to; for an operation export, the errors
 	// those operations produced. "all" already contains every
 	// stream, so it needs no separate context.
-	contextCounts := map[string]int{}
 	if category == "error" || category == "operation" {
 		ctxCat := logging.EventCategoryOperation
 		if category == "operation" {
 			ctxCat = logging.EventCategoryError
 		}
-		allLines, allRefs, damaged := s.logs.CollectLines(ctxCat, time.Time{}, time.Time{})
-		damagedTotal += damaged
-		var ctxLines [][]byte
-		var ctxRefs []logging.RecordRef
-		for i, r := range allRefs {
-			if r.OperationID != "" && primaryOpIDs[r.OperationID] {
-				ctxLines = append(ctxLines, allLines[i])
-				ctxRefs = append(ctxRefs, r)
-			}
+		records, err := streamToZIP("context/"+ctxCat+"-context.jsonl", "关联上下文", "context", ctxCat, time.Time{}, time.Time{}, func(r logging.RecordRef) bool {
+			return r.OperationID != "" && primaryOpIDs[r.OperationID]
+		}, nil)
+		if err != nil {
+			return ExportSummary{}, err
 		}
-		if len(ctxLines) > 0 {
-			data := redactPaths(joinLines(ctxLines))
-			if err := validateJSONLines(data); err != nil {
-				return ExportSummary{}, fmt.Errorf("记录格式验证未通过（关联上下文）：%w", err)
-			}
-			if err := ScanForSecrets(data); err != nil {
-				return ExportSummary{}, fmt.Errorf("敏感信息检查未通过（关联上下文）：%w", err)
-			}
-			sum := sha256.Sum256(data)
-			files = append(files, exportFileData{
-				arcName: "context/" + ctxCat + "-context.jsonl", data: data,
-				sha256: hex.EncodeToString(sum[:]), records: len(ctxLines), kind: "context",
-			})
-			contextCounts[ctxCat] = len(ctxLines)
+		if records > 0 {
+			contextCounts[ctxCat] = records
 		}
 	}
 
-	manifestFiles := make([]map[string]any, 0, len(files))
-	totalRecords := 0
-	for _, f := range files {
-		manifestFiles = append(manifestFiles, map[string]any{
-			"path": f.arcName, "size": len(f.data), "sha256": f.sha256,
-			"records": f.records, "kind": f.kind,
-		})
-		totalRecords += f.records
-	}
 	manifest := map[string]any{
 		"formatVersion":  1,
 		"exportKind":     "log-records",
@@ -376,13 +390,6 @@ func (s *DataService) exportRecordsTo(dest string, category string, cats []strin
 		return ExportSummary{}, fmt.Errorf("敏感信息检查未通过（README.md）：%w", err)
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(dest), ".logs-export-*.tmp")
-	if err != nil {
-		return ExportSummary{}, fmt.Errorf("创建导出文件失败：%w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	zw := zip.NewWriter(tmp)
 	writeEntry := func(name string, data []byte) error {
 		w, err := zw.Create(name)
 		if err != nil {
@@ -391,21 +398,16 @@ func (s *DataService) exportRecordsTo(dest string, category string, cats []strin
 		_, err = w.Write(data)
 		return err
 	}
-	entries := []exportFileData{
-		{arcName: "manifest.json", data: manifestJSON},
-		{arcName: "README.md", data: readme},
+	if err := writeEntry("manifest.json", manifestJSON); err != nil {
+		return ExportSummary{}, fmt.Errorf("写入导出文件失败：%w", err)
 	}
-	entries = append(entries, files...)
-	for _, e := range entries {
-		if err := writeEntry(e.arcName, e.data); err != nil {
-			_ = tmp.Close()
-			return ExportSummary{}, fmt.Errorf("写入导出文件失败：%w", err)
-		}
+	if err := writeEntry("README.md", readme); err != nil {
+		return ExportSummary{}, fmt.Errorf("写入导出文件失败：%w", err)
 	}
 	if err := zw.Close(); err != nil {
-		_ = tmp.Close()
 		return ExportSummary{}, fmt.Errorf("完成导出文件失败：%w", err)
 	}
+	tmpClosed = true
 	if err := tmp.Close(); err != nil {
 		return ExportSummary{}, fmt.Errorf("完成导出文件失败：%w", err)
 	}
@@ -419,7 +421,7 @@ func (s *DataService) exportRecordsTo(dest string, category string, cats []strin
 	return ExportSummary{
 		At:    exportedAt.Format(time.RFC3339),
 		Path:  dest,
-		Files: len(files),
+		Files: len(manifestFiles),
 		Bytes: st.Size(),
 	}, nil
 }

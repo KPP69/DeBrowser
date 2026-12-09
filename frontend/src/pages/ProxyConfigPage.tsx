@@ -13,6 +13,7 @@ import type { Instance } from "../../bindings/github.com/KPP69/DeBrowser/interna
 import { notifyError, notifySuccess } from "../stores/useNotificationStore";
 import { newOperationId, recordOperationFeedback, runOperation } from "../lib/operations";
 import { useAppStore } from "../stores/useAppStore";
+import { AppEvents, subscribeEvent } from "../lib/events";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import AddSourceDialog, { type AddSourceTab } from "../components/proxy/AddSourceDialog";
 import SourceCard from "../components/proxy/SourceCard";
@@ -21,6 +22,7 @@ import DeleteSourceDialog from "../components/proxy/DeleteSourceDialog";
 import { btnPrimary, btnSecondary } from "../components/proxy/proxyStyles";
 import { PICKER_CANCELLED } from "../components/proxy/proxyUtils";
 import { errText } from "../lib/errors";
+import { coreToggleMeta, describeCoreStatus, isCoreStarting, isCoreToggleDisabled } from "./proxyLogic";
 
 // 代理配置页面：顶部操作区、代理源卡片、下方绑定区（代理
 // 节点卡片与实例列表卡片，窗口较窄时上下排列）；三个列表
@@ -35,6 +37,9 @@ export default function ProxyConfigPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [coreStarting, setCoreStarting] = useState(false);
+  const [coreStopping, setCoreStopping] = useState(false);
+  const coreInFlightRef = useRef(0);
   const [addOpen, setAddOpen] = useState(false);
   const [confirmDeleteSource, setConfirmDeleteSource] = useState<SourceView | null>(null);
   // 测速：仅在用户点击时对全部节点逐个测试，结果只
@@ -97,11 +102,15 @@ export default function ProxyConfigPage() {
     });
   }, [reload]);
 
-  // 页面打开期间每 3 秒轮询代理核心运行状态；切离本页时自动停止。
+  // 页面打开期间监听代理状态推送事件，并保留 15 秒低频兜底轮询；切离本页时自动停止。
   useEffect(() => {
     if (appPage !== "proxyconfig") return;
-    const timer = setInterval(() => void reloadStatus(), 3000);
-    return () => clearInterval(timer);
+    const unsub = subscribeEvent(AppEvents.ProxyChanged, () => void reloadStatus());
+    const timer = setInterval(() => void reloadStatus(), 15000);
+    return () => {
+      unsub();
+      clearInterval(timer);
+    };
   }, [reloadStatus, appPage]);
 
   const bindingByInstance = useMemo(() => {
@@ -159,14 +168,20 @@ export default function ProxyConfigPage() {
     })();
   };
 
-  const run = async (key: string, action: string, label: string, fn: (opId: string) => Promise<void>) => {
+  const run = async (
+    key: string,
+    action: string,
+    label: string,
+    fn: (opId: string) => Promise<void>,
+    errorPrefix?: string,
+  ) => {
     if (busy) return;
     await runOperation(
       {
         module: "代理",
         action,
         successMessage: label,
-        errorPrefix: `${label}失败：`,
+        errorPrefix: errorPrefix ?? `${label}失败：`,
         onStart: () => setBusy(key),
         onFinally: async () => {
           await reload();
@@ -178,12 +193,33 @@ export default function ProxyConfigPage() {
   };
 
   const toggleCore = () => {
-    if (!status) return;
-    const running = status.running;
-    void run("core", running ? "proxy.core_stop" : "proxy.core_start", running ? "代理核心已关闭" : "代理核心已启动", async (opId) => {
-      if (running) await ProxyService.StopCore(opId);
-      else await ProxyService.StartCore(opId);
-    });
+    if (isCoreToggleDisabled(busy, status, coreStarting, coreStopping)) return;
+    const meta = coreToggleMeta(status, coreStarting);
+    void runOperation(
+      {
+        module: "代理",
+        action: meta.action,
+        successMessage: meta.successMessage,
+        errorPrefix: meta.errorPrefix,
+        onStart: () => {
+          coreInFlightRef.current += 1;
+          setBusy("core");
+          if (meta.isStop) setCoreStopping(true);
+          else setCoreStarting(true);
+        },
+        onFinally: async () => {
+          coreInFlightRef.current = Math.max(0, coreInFlightRef.current - 1);
+          if (meta.isStop) setCoreStopping(false);
+          else setCoreStarting(false);
+          await reload();
+          if (coreInFlightRef.current === 0) setBusy(null);
+        },
+      },
+      async (opId) => {
+        if (meta.isStop) await ProxyService.StopCore(opId);
+        else await ProxyService.StartCore(opId);
+      },
+    );
   };
 
   // 添加来源：表单校验与错误显示在 AddSourceDialog 内部；这里
@@ -222,22 +258,27 @@ export default function ProxyConfigPage() {
     });
   };
 
+  const startingNow = isCoreStarting(status, coreStarting);
+  const coreMeta = coreToggleMeta(status, coreStarting);
+  const coreToggleDisabled = isCoreToggleDisabled(busy, status, coreStarting, coreStopping);
+  const statusDisplay = describeCoreStatus(status, coreStarting);
+
   return (
     <div className="flex h-full flex-col gap-4 p-5">
       {/* 顶部操作区：启动、添加依次靠左排列 */}
       <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <button type="button" className={status?.running ? btnSecondary : btnPrimary} disabled={busy !== null || !status} onClick={toggleCore}>
-          {busy === "core" ? <Loader2 size={15} className="animate-spin" /> : status?.running ? <Square size={15} /> : <Play size={15} />}
-          {status?.running ? "关闭" : "启动"}
+        <button type="button" className={coreMeta.isStop ? btnSecondary : btnPrimary} disabled={coreToggleDisabled} onClick={toggleCore}>
+          {busy === "core" && (!startingNow || coreStopping) ? <Loader2 size={15} className="animate-spin" /> : coreMeta.isStop ? <Square size={15} /> : <Play size={15} />}
+          {coreMeta.buttonLabel}
         </button>
         <button type="button" className={btnSecondary} disabled={busy !== null} onClick={() => setAddOpen(true)}>
           <Plus size={15} />
           添加
         </button>
         <span className="ml-1 text-sm text-(--text-dim)">
-          {status === null ? "正在读取核心状态…" : status.running ? `代理核心运行中（Mihomo ${status.version}）` : "代理核心未启动"}
+          {statusDisplay.summary}
         </span>
-        {status?.message && <span className="text-sm text-(--danger)">{status.message}</span>}
+        {statusDisplay.errorMessage && <span className="text-sm text-(--danger)">{statusDisplay.errorMessage}</span>}
       </div>
 
       {loading && !loadedRef.current ? (

@@ -39,6 +39,11 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 			if err := sess.masterTrack.Attach(ctx, tid); err != nil {
 				return
 			}
+			if !sess.hasTargetURL(tid) {
+				// Target was destroyed while Attach was in flight.
+				sess.masterTrack.Forget(tid)
+				return
+			}
 			if !sess.live() {
 				return
 			}
@@ -80,10 +85,14 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 			return
 		}
 		sess.forgetTargetURL(p.TargetID)
+		sid := sess.masterTrack.Forget(p.TargetID)
+		sess.dropDialogTarget("master", p.TargetID)
+		if sid != "" {
+			sess.dropDialogTarget("master", sid)
+		}
 		sess.forEachFollower(func(w *followerWorker) {
 			w.enqueue(PageEvent{Kind: "targetclosed", Source: p.TargetID})
 		})
-		sess.masterTrack.Forget(p.TargetID)
 		sess.mu.Lock()
 		if sess.activeTarget == p.TargetID {
 			sess.activeTarget = ""
@@ -97,12 +106,22 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 	})
 
 	// A JavaScript dialog on the master pauses dispatch until
-	// it closes, so no mirrored action can land behind it.
+	// it closes (or its tab closes), so no mirrored action can
+	// land behind it and a destroyed tab never freezes sync.
 	client.On("Page.javascriptDialogOpening", func(ev cdp.Event) {
-		sess.setSystemPause("dialog-master", true)
+		tid, ok := sess.masterTrack.TargetOfSession(ev.SessionID)
+		if !ok {
+			return
+		}
+		sess.openDialog("master", tid)
 	})
 	client.On("Page.javascriptDialogClosed", func(ev cdp.Event) {
-		sess.setSystemPause("dialog-master", false)
+		if tid, ok := sess.masterTrack.TargetOfSession(ev.SessionID); ok {
+			sess.closeDialog("master", tid)
+		}
+		if ev.SessionID != "" {
+			sess.closeDialog("master", ev.SessionID)
+		}
 	})
 
 	go func() {
@@ -248,7 +267,12 @@ func (s *SyncService) watchdog(sess *syncSession) {
 			// coordinate scaling stays correct; refreshViewports is
 			// idempotent and runs off this goroutine.
 			if active := sess.activeTargetID(); active != "" {
-				go sess.refreshViewports(active)
+				if sess.viewportRefreshing.CompareAndSwap(false, true) {
+					go func(target string) {
+						defer sess.viewportRefreshing.Store(false)
+						sess.refreshViewports(target)
+					}(active)
+				}
 			}
 		}
 	}

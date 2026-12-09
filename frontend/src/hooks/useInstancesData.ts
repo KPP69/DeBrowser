@@ -18,6 +18,7 @@ import {
 import type { Instance } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import { notifyError } from "../stores/useNotificationStore";
 import { useAppStore } from "../stores/useAppStore";
+import { AppEvents, subscribeEvent } from "../lib/events";
 import { errText } from "../lib/errors";
 import { usePageRefresh } from "./usePageRefresh";
 import { kernelOptionLabels, sortInstancesByName } from "../pages/instancesLogic";
@@ -184,8 +185,12 @@ export function useInstancesData(): InstancesData {
   // user closed directly must flip to 已关闭 without a reload).
   useEffect(() => {
     if (pollPaused || appPage !== "instances") return;
-    const timer = setInterval(() => void refreshInstances(), 2500);
-    return () => clearInterval(timer);
+    const unsub = subscribeEvent(AppEvents.InstancesChanged, () => void refreshInstances());
+    const timer = setInterval(() => void refreshInstances(), 15000);
+    return () => {
+      unsub();
+      clearInterval(timer);
+    };
   }, [refreshInstances, pollPaused, appPage]);
 
   return {
