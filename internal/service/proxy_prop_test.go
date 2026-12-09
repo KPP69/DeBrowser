@@ -158,3 +158,17 @@ func TestAddSubscriptionDownloadDeadlineNotTruncatedByDBTimeout(t *testing.T) {
 		t.Fatalf("download context deadline remaining = %v, want >= 20s (must not be truncated by 10s proxyDBCtx)", gotRemaining)
 	}
 }
+
+func TestProp_ProxyStart_SuccessDoesNotSelfCancel(t *testing.T) {
+	fx := testProxyFixture(t)
+	fx.svc.startCoreFn = func(ctx context.Context) error {
+		return nil
+	}
+	view, err := fx.svc.StartCore("op-start-ok")
+	if err != nil {
+		t.Fatalf("StartCore returned unexpected error: %v", err)
+	}
+	if !view.Running {
+		t.Fatalf("expected CoreStatusView.Running=true, got %+v", view)
+	}
+}

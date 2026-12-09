@@ -317,7 +317,6 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	s.startCancel = nil
 	s.startDone = nil
 	s.cancelMu.Unlock()
-	cancel()
 	if err == nil && ctx.Err() == nil {
 		s.state = coreRunning
 	} else {
@@ -326,6 +325,7 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 		}
 		s.state = coreStopped
 	}
+	cancel()
 	s.mu.Unlock()
 	close(done)
 
