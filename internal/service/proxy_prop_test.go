@@ -245,6 +245,8 @@ func TestProp_ProxyStart_ConcurrentStopRace(t *testing.T) {
 	}
 	if err := <-startErrCh; err == nil {
 		t.Fatalf("expected StartCore to report cancellation error when StopCore raced nil return")
+	} else if err.Error() != "代理核心启动已取消" {
+		t.Fatalf("expected Chinese cancellation message, got %q", err.Error())
 	}
 	if st := fx.svc.GetCoreStatus(); st.Running || st.Starting {
 		t.Fatalf("expected core stopped after StopCore race, got %+v", st)

@@ -26,6 +26,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/KPP69/DeBrowser/internal/database"
 	"github.com/KPP69/DeBrowser/internal/logging"
@@ -341,6 +342,12 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	} else {
 		if err == nil {
 			err = ctx.Err()
+		}
+		switch {
+		case errors.Is(err, context.Canceled):
+			err = fmt.Errorf("代理核心启动已取消")
+		case errors.Is(err, context.DeadlineExceeded):
+			err = fmt.Errorf("代理核心启动超时")
 		}
 		s.state = coreStopped
 	}

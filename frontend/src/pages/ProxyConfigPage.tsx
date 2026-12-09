@@ -268,7 +268,7 @@ export default function ProxyConfigPage() {
       {/* 顶部操作区：启动、添加依次靠左排列 */}
       <div className="flex shrink-0 flex-wrap items-center gap-2">
         <button type="button" className={coreMeta.isStop ? btnSecondary : btnPrimary} disabled={coreToggleDisabled} onClick={toggleCore}>
-          {busy === "core" && !startingNow ? <Loader2 size={15} className="animate-spin" /> : coreMeta.isStop ? <Square size={15} /> : <Play size={15} />}
+          {busy === "core" && (!startingNow || coreStopping) ? <Loader2 size={15} className="animate-spin" /> : coreMeta.isStop ? <Square size={15} /> : <Play size={15} />}
           {coreMeta.buttonLabel}
         </button>
         <button type="button" className={btnSecondary} disabled={busy !== null} onClick={() => setAddOpen(true)}>
