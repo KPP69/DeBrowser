@@ -209,16 +209,6 @@ func (sess *syncSession) followersSnapshot() map[string]*followerWorker {
 	return out
 }
 
-// addFollower is the only writer of the followers map.
-func (sess *syncSession) addFollower(id string, w *followerWorker) {
-	sess.followersMu.Lock()
-	defer sess.followersMu.Unlock()
-	if _, dup := sess.followers[id]; !dup && w != nil {
-		sess.order = append(sess.order, id)
-	}
-	sess.followers[id] = w
-}
-
 // addFollowerIfLive atomically checks tornDown and registers the
 // follower under sess.mu + sess.followersMu so a concurrent teardown
 // can never miss closing a newly connected worker.
