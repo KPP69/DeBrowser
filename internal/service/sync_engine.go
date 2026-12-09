@@ -85,11 +85,14 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 			return
 		}
 		sess.forgetTargetURL(p.TargetID)
+		sid := sess.masterTrack.Forget(p.TargetID)
 		sess.dropDialogTarget("master", p.TargetID)
+		if sid != "" {
+			sess.dropDialogTarget("master", sid)
+		}
 		sess.forEachFollower(func(w *followerWorker) {
 			w.enqueue(PageEvent{Kind: "targetclosed", Source: p.TargetID})
 		})
-		sess.masterTrack.Forget(p.TargetID)
 		sess.mu.Lock()
 		if sess.activeTarget == p.TargetID {
 			sess.activeTarget = ""
@@ -108,16 +111,17 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 	client.On("Page.javascriptDialogOpening", func(ev cdp.Event) {
 		tid, ok := sess.masterTrack.TargetOfSession(ev.SessionID)
 		if !ok {
-			tid = ev.SessionID
+			return
 		}
 		sess.openDialog("master", tid)
 	})
 	client.On("Page.javascriptDialogClosed", func(ev cdp.Event) {
-		tid, ok := sess.masterTrack.TargetOfSession(ev.SessionID)
-		if !ok {
-			tid = ev.SessionID
+		if tid, ok := sess.masterTrack.TargetOfSession(ev.SessionID); ok {
+			sess.closeDialog("master", tid)
 		}
-		sess.closeDialog("master", tid)
+		if ev.SessionID != "" {
+			sess.closeDialog("master", ev.SessionID)
+		}
 	})
 
 	go func() {

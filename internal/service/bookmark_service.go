@@ -265,50 +265,52 @@ func (s *BookmarkService) deleteLibraryNodes(ids []string) (int, error) {
 	}
 	c, cancel := ctx()
 	defer cancel()
-	nodes, err := s.store.ListBookmarkNodes(c)
-	if err != nil {
-		return 0, err
-	}
-	byID, children := libraryIndex(nodes)
-	// Collect the full deletion set (selected nodes + subtrees),
-	// ordered children-first.
-	seen := map[string]bool{}
-	var ordered []string
-	var collect func(id string) error
-	collect = func(id string) error {
-		if seen[id] {
+	deleted := 0
+	err := s.store.WithTx(c, func(tx *store.Store) error {
+		nodes, err := tx.ListBookmarkNodes(c)
+		if err != nil {
+			return err
+		}
+		byID, children := libraryIndex(nodes)
+		// Collect the full deletion set (selected nodes + subtrees),
+		// ordered children-first.
+		seen := map[string]bool{}
+		var ordered []string
+		var collect func(id string) error
+		collect = func(id string) error {
+			if seen[id] {
+				return nil
+			}
+			node, ok := byID[id]
+			if !ok {
+				return fmt.Errorf("书签或文件夹不存在")
+			}
+			seen[id] = true
+			for _, child := range children[node.ID] {
+				if err := collect(child.ID); err != nil {
+					return err
+				}
+			}
+			ordered = append(ordered, id)
 			return nil
 		}
-		node, ok := byID[id]
-		if !ok {
-			return fmt.Errorf("书签或文件夹不存在")
-		}
-		seen[id] = true
-		for _, child := range children[node.ID] {
-			if err := collect(child.ID); err != nil {
+		for _, id := range ids {
+			if err := collect(id); err != nil {
 				return err
 			}
 		}
-		ordered = append(ordered, id)
-		return nil
-	}
-	for _, id := range ids {
-		if err := collect(id); err != nil {
-			return 0, err
-		}
-	}
-	err = s.store.WithTx(c, func(tx *store.Store) error {
 		for _, id := range ordered {
 			if err := tx.DeleteBookmarkNode(c, id); err != nil {
 				return err
 			}
 		}
+		deleted = len(ordered)
 		return nil
 	})
 	if err != nil {
 		return 0, err
 	}
-	return len(ordered), nil
+	return deleted, nil
 }
 
 // ReorderLibrary persists a new order for the children of one

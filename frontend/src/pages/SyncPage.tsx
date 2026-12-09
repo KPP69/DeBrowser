@@ -13,7 +13,9 @@ import { useAppStore } from "../stores/useAppStore";
 import { AppEvents, subscribeEvent } from "../lib/events";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import {
+  canRunSyncAction,
   canStart,
+  isSyncStopDisabled,
   phaseControls,
   refreshSelection,
   type SyncSelection,
@@ -153,8 +155,7 @@ export default function SyncPage() {
     fn: (op: string) => Promise<unknown>,
     okMessage: string,
   ) => {
-    const canCancelStart = action === "stop" && starting && !stopping;
-    if (busy && !canCancelStart) return;
+    if (!canRunSyncAction(action, busy, starting, stopping)) return;
     await runOperation(
       {
         module: "sync",
@@ -229,7 +230,7 @@ export default function SyncPage() {
           </button>
           <button
             className="flex h-9 items-center gap-1.5 rounded-md border border-(--border-strong) px-3 text-sm text-(--text-main) hover:bg-(--hover-bg) disabled:opacity-50"
-            disabled={(busy && (!starting || stopping)) || (!controls.stop && !starting)}
+            disabled={isSyncStopDisabled(busy, starting, stopping, controls.stop)}
             onClick={() => void run("stop", (op) => SyncService.StopSync(op), "同步已停止")}
           >
             <Square size={14} /> 停止

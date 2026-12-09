@@ -392,9 +392,6 @@ func (s *ProxyService) DeleteSource(operationID, id string) error {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_delete", "proxy_source", id)
 	err := s.deleteSource(id)
 	finishOp(op, err)
-	if err == nil {
-		s.notifyStateChange()
-	}
 	return err
 }
 
@@ -405,11 +402,18 @@ func (s *ProxyService) deleteSource(id string) error {
 	if err != nil {
 		return fmt.Errorf("配置不存在")
 	}
+	deleted := false
+	defer func() {
+		if deleted {
+			s.notifyStateChange()
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.store.DeleteProxySource(ctx, id); err != nil {
 		return err
 	}
+	deleted = true
 	if src.Kind == model.ProxySourceKindFile && src.FileName != "" {
 		if err := os.Remove(filepath.Join(s.sourcesDir(), src.FileName)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			s.log.Warn("proxy: source file copy cleanup failed after deletion", "source", id, "error", err)

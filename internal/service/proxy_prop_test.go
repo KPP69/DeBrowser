@@ -172,3 +172,81 @@ func TestProp_ProxyStart_SuccessDoesNotSelfCancel(t *testing.T) {
 		t.Fatalf("expected CoreStatusView.Running=true, got %+v", view)
 	}
 }
+
+// TestProp_ProxyStart_ReloadsWhenConfigMutatedDuringStart verifies that if
+// sources or bindings change while StartCore is unlocked in mgr.Start,
+// StartCore detects the configGen increment and triggers a post-start reload.
+func TestProp_ProxyStart_ReloadsWhenConfigMutatedDuringStart(t *testing.T) {
+	fx := testProxyFixture(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	reloaded := 0
+
+	fx.svc.startCoreFn = func(ctx context.Context) error {
+		close(started)
+		<-release
+		return nil
+	}
+	fx.svc.reloadFn = func(ctx context.Context) error {
+		reloaded++
+		return nil
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := fx.svc.StartCore("op-start-gen")
+		done <- err
+	}()
+
+	<-started
+	st := fx.svc.GetCoreStatus()
+	if !st.Starting || st.Running {
+		t.Fatalf("expected Starting=true, Running=false during StartCore, got %+v", st)
+	}
+	fx.svc.mu.Lock()
+	rctx, rcancel := proxyDBCtx()
+	err := fx.svc.regenerateLocked(rctx)
+	rcancel()
+	fx.svc.mu.Unlock()
+	if err != nil {
+		t.Fatalf("regenerateLocked during start: %v", err)
+	}
+
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("StartCore failed: %v", err)
+	}
+	if reloaded != 1 {
+		t.Fatalf("expected 1 post-start reload after concurrent config mutation, got %d", reloaded)
+	}
+}
+
+// TestProp_ProxyStart_ConcurrentStopRace verifies that if StopCore cancels
+// StartCore right as startCoreFn returns nil, StartCore reports cancellation
+// and leaves state stopped instead of coreRunning.
+func TestProp_ProxyStart_ConcurrentStopRace(t *testing.T) {
+	fx := testProxyFixture(t)
+	entered := make(chan struct{})
+	fx.svc.startCoreFn = func(ctx context.Context) error {
+		close(entered)
+		<-ctx.Done()
+		return nil
+	}
+
+	startErrCh := make(chan error, 1)
+	go func() {
+		_, err := fx.svc.StartCore("op-start-race")
+		startErrCh <- err
+	}()
+
+	<-entered
+	if _, err := fx.svc.StopCore("op-stop-race"); err != nil {
+		t.Fatalf("StopCore: %v", err)
+	}
+	if err := <-startErrCh; err == nil {
+		t.Fatalf("expected StartCore to report cancellation error when StopCore raced nil return")
+	}
+	if st := fx.svc.GetCoreStatus(); st.Running || st.Starting {
+		t.Fatalf("expected core stopped after StopCore race, got %+v", st)
+	}
+}

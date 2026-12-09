@@ -64,3 +64,25 @@ export function phaseControls(phaseCode: string): {
       return { start: true, pause: false, resume: false, stop: false };
   }
 }
+
+// canRunSyncAction reports whether an action can start given current
+// in-flight flags: StopSync is allowed once while StartSync is in flight.
+export function canRunSyncAction(
+  action: string,
+  busy: boolean,
+  starting: boolean,
+  stopping: boolean,
+): boolean {
+  if (!busy) return true;
+  return action === "stop" && starting && !stopping;
+}
+
+// isSyncStopDisabled reports whether the Stop button should be disabled.
+export function isSyncStopDisabled(
+  busy: boolean,
+  starting: boolean,
+  stopping: boolean,
+  controlStop: boolean,
+): boolean {
+  return (busy && (!starting || stopping)) || (!controlStop && !starting);
+}

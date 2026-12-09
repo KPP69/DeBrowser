@@ -175,3 +175,58 @@ func TestSyncSession_TeardownCancelsStartingContext(t *testing.T) {
 		t.Fatalf("expected sess.ctx cancelled immediately on teardown")
 	}
 }
+
+// TestProp_SyncAddFollowerIfLive_RejectsAfterTeardown verifies that
+// registering a newly dialed follower fails atomically once teardown has
+// marked the session tornDown, preventing leaked workers/WebSockets.
+func TestProp_SyncAddFollowerIfLive_RejectsAfterTeardown(t *testing.T) {
+	sess := &syncSession{
+		followers: map[string]*followerWorker{},
+		dialogs:   map[string]struct{}{},
+	}
+	w1 := &followerWorker{}
+	if !sess.addFollowerIfLive("f1", w1) {
+		t.Fatalf("expected addFollowerIfLive to succeed on live session")
+	}
+	sess.mu.Lock()
+	sess.tornDown = true
+	sess.mu.Unlock()
+
+	w2 := &followerWorker{}
+	if sess.addFollowerIfLive("f2", w2) {
+		t.Fatalf("expected addFollowerIfLive to fail after tornDown")
+	}
+	if sess.followerByID("f2") != nil {
+		t.Fatalf("torn-down session must not retain rejected follower f2")
+	}
+}
+
+// TestProp_SyncDialogForgetCleansSessionAndTarget verifies that
+// pageTracker.Forget returns the forgotten sessionID so targetDestroyed
+// drops both targetID and sessionID dialog keys cleanly.
+func TestProp_SyncDialogForgetCleansSessionAndTarget(t *testing.T) {
+	tr := newPageTracker(nil, true, nil, nil)
+	tr.mu.Lock()
+	tr.sessions["t-1"] = "s-1"
+	tr.bySession["s-1"] = "t-1"
+	tr.mu.Unlock()
+
+	sess := &syncSession{dialogs: map[string]struct{}{}}
+	sess.openDialog("master", "t-1")
+	sess.openDialog("master", "s-1")
+	if !sess.pausedLocked() {
+		t.Fatalf("expected session paused with open dialogs")
+	}
+
+	sid := tr.Forget("t-1")
+	if sid != "s-1" {
+		t.Fatalf("Forget returned session %q, want %q", sid, "s-1")
+	}
+	sess.dropDialogTarget("master", "t-1")
+	if sid != "" {
+		sess.dropDialogTarget("master", sid)
+	}
+	if sess.pausedLocked() {
+		t.Fatalf("expected session unpaused after dropping both targetID and forgotten sessionID")
+	}
+}

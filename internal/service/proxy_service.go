@@ -88,9 +88,11 @@ type ProxyService struct {
 
 	mu          sync.Mutex
 	state       coreState
+	configGen   uint64
 	manager     *mihomo.Manager
 	secret      string
 	startCoreFn func(ctx context.Context) error
+	reloadFn    func(ctx context.Context) error
 
 	// fetchSubscription downloads a subscription body; a field
 	// so tests can serve fixtures without a network.
@@ -146,9 +148,10 @@ func (s *ProxyService) ServiceShutdown() error {
 
 // CoreStatusView is the core's state for the page header.
 type CoreStatusView struct {
-	Running bool   `json:"running"`
-	Version string `json:"version"`
-	Message string `json:"message"`
+	Running  bool   `json:"running"`
+	Starting bool   `json:"starting"`
+	Version  string `json:"version"`
+	Message  string `json:"message"`
 }
 
 // SourceView is one imported source plus its node count.
@@ -239,7 +242,7 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state == coreStarting {
-		return CoreStatusView{Version: mihomo.CoreVersion, Message: "代理核心正在启动中"}
+		return CoreStatusView{Starting: true, Version: mihomo.CoreVersion, Message: "代理核心正在启动中"}
 	}
 	if err := s.initCoreLocked(); err != nil {
 		return CoreStatusView{Message: err.Error()}
@@ -296,6 +299,7 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	done := make(chan struct{})
 	s.state = coreStarting
+	gen := s.configGen
 	startFn := s.startCoreFn
 	mgr := s.manager
 	cl := s.client()
@@ -317,8 +321,23 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	s.startCancel = nil
 	s.startDone = nil
 	s.cancelMu.Unlock()
+	var postReloadMsg string
 	if err == nil && ctx.Err() == nil {
 		s.state = coreRunning
+		// If sources or bindings changed while mgr.Start was running
+		// outside s.mu, the core booted with the earlier config.yaml;
+		// push a fresh reload now that the control API is up.
+		if s.configGen != gen {
+			rctx, rcancel := proxyDBCtx()
+			rerr := s.reloadLocked(rctx)
+			rcancel()
+			if rerr != nil {
+				postReloadMsg = rerr.Error()
+				if s.log != nil {
+					s.log.Warn("proxy: post-start config reload failed", "error", rerr)
+				}
+			}
+		}
 	} else {
 		if err == nil {
 			err = ctx.Err()
@@ -334,7 +353,7 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	if err != nil {
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
 	}
-	return CoreStatusView{Running: true, Version: mihomo.CoreVersion}, nil
+	return CoreStatusView{Running: true, Version: mihomo.CoreVersion, Message: postReloadMsg}, nil
 }
 
 func (s *ProxyService) notifyStateChange() {
@@ -412,6 +431,7 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 		_ = os.Remove(tmp)
 		return err
 	}
+	s.configGen++
 	return nil
 }
 
@@ -421,10 +441,19 @@ func (s *ProxyService) reloadLocked(ctx context.Context) error {
 	if err := s.regenerateLocked(ctx); err != nil {
 		return err
 	}
+	if s.reloadFn != nil {
+		// Hook for tests to observe post-start / live reloads without spawning mihomo.
+		if s.state != coreRunning && !s.coreRunningLocked() {
+			return nil
+		}
+		rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return s.reloadFn(rctx)
+	}
 	if !s.coreRunningLocked() {
 		return nil
 	}
-	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := s.client().ReloadConfig(rctx, s.configPath()); err != nil {
 		return fmt.Errorf("核心重载配置失败（修改已保存，重启代理核心后生效）：%w", err)

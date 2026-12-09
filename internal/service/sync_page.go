@@ -182,10 +182,11 @@ func (t *pageTracker) URL(targetID string) string {
 // Forget drops all bookkeeping for a destroyed target,
 // including its isolated-world context set, so long-running
 // sessions do not accumulate stale entries.
-func (t *pageTracker) Forget(targetID string) {
+func (t *pageTracker) Forget(targetID string) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if sid, ok := t.sessions[targetID]; ok {
+	sid := t.sessions[targetID]
+	if sid != "" {
 		delete(t.isoCtx, sid)
 		delete(t.bySession, sid)
 	}
@@ -194,6 +195,7 @@ func (t *pageTracker) Forget(targetID string) {
 	delete(t.ready, targetID)
 	delete(t.visible, targetID)
 	delete(t.urls, targetID)
+	return sid
 }
 
 // Attach attaches to a page target exactly once per target at

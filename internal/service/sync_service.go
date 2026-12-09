@@ -255,18 +255,16 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 			return fail(fmt.Errorf("同步已在启动过程中停止"))
 		}
 		w, reason := s.startFollower(sess, fid, masterTargets, active)
-		if sess.isTornDown() {
+		if !sess.addFollowerIfLive(fid, w) {
 			if w != nil {
 				w.close()
 			}
 			return fail(fmt.Errorf("同步已在启动过程中停止"))
 		}
 		if w == nil {
-			sess.addFollower(fid, nil) // remembered as failed below
 			sess.noteFollowerFailed(fid, reason)
 			continue
 		}
-		sess.addFollower(fid, w)
 		started++
 	}
 	if started == 0 {

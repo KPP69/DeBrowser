@@ -92,6 +92,7 @@ export interface ClientEventInput {
  */
 export interface CoreStatusView {
     "running": boolean;
+    "starting": boolean;
     "version": string;
     "message": string;
 }

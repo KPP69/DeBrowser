@@ -219,6 +219,25 @@ func (sess *syncSession) addFollower(id string, w *followerWorker) {
 	sess.followers[id] = w
 }
 
+// addFollowerIfLive atomically checks tornDown and registers the
+// follower under sess.mu + sess.followersMu so a concurrent teardown
+// can never miss closing a newly connected worker.
+func (sess *syncSession) addFollowerIfLive(id string, w *followerWorker) bool {
+	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
+		return false
+	}
+	sess.followersMu.Lock()
+	if _, dup := sess.followers[id]; !dup && w != nil {
+		sess.order = append(sess.order, id)
+	}
+	sess.followers[id] = w
+	sess.followersMu.Unlock()
+	sess.mu.Unlock()
+	return true
+}
+
 func (sess *syncSession) forEachFollower(fn func(*followerWorker)) {
 	for _, w := range sess.followersSnapshot() {
 		if w != nil {

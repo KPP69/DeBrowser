@@ -101,15 +101,18 @@ func (s *InstanceService) DeleteInstanceAndProfile(operationID string, id string
 	op := beginOp(s.Auditor, operationID, "浏览器实例", "instance.delete_with_profile", "instance", id)
 	err := s.deleteInstanceAndProfile(id, op)
 	finishOp(op, err)
-	if err == nil {
-		s.notifyStateChange()
-	}
 	return err
 }
 
 func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operation) error {
 	c, cancel := ctx()
 	defer cancel()
+	deleted := false
+	defer func() {
+		if deleted {
+			s.notifyStateChange()
+		}
+	}()
 	// Hold the instance's file lock for the whole destruction: a
 	// bookmark write must never run against a folder being deleted.
 	unlock := s.lockInstanceFiles(id)
@@ -138,6 +141,7 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 			}
 			return err
 		}
+		deleted = true
 		op.Step("删除数据库记录", logging.StatusSuccess, nil)
 		if s.onInstanceDeleted != nil {
 			s.onInstanceDeleted(c, id)
@@ -168,6 +172,7 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 		}
 		return err
 	}
+	deleted = true
 	op.Step("删除数据库记录", logging.StatusSuccess, nil)
 	if s.onInstanceDeleted != nil {
 		s.onInstanceDeleted(c, id)

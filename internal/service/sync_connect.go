@@ -82,16 +82,17 @@ func (s *SyncService) startFollower(sess *syncSession, followerID string, master
 	client.On("Page.javascriptDialogOpening", func(ev cdp.Event) {
 		tid, ok := w.track.TargetOfSession(ev.SessionID)
 		if !ok {
-			tid = ev.SessionID
+			return
 		}
 		sess.openDialog(scope, tid)
 	})
 	client.On("Page.javascriptDialogClosed", func(ev cdp.Event) {
-		tid, ok := w.track.TargetOfSession(ev.SessionID)
-		if !ok {
-			tid = ev.SessionID
+		if tid, ok := w.track.TargetOfSession(ev.SessionID); ok {
+			sess.closeDialog(scope, tid)
 		}
-		sess.closeDialog(scope, tid)
+		if ev.SessionID != "" {
+			sess.closeDialog(scope, ev.SessionID)
+		}
 	})
 	client.On("Target.targetDestroyed", func(ev cdp.Event) {
 		var p struct {
@@ -100,7 +101,11 @@ func (s *SyncService) startFollower(sess *syncSession, followerID string, master
 		if err := json.Unmarshal(ev.Params, &p); err != nil || p.TargetID == "" {
 			return
 		}
+		sid := w.track.Forget(p.TargetID)
 		sess.dropDialogTarget(scope, p.TargetID)
+		if sid != "" {
+			sess.dropDialogTarget(scope, sid)
+		}
 	})
 	w.start(sess.ctx)
 	return w, ""
