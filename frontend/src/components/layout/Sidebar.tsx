@@ -34,7 +34,7 @@ export default function Sidebar() {
 
   return (
     <aside className="flex w-60 shrink-0 flex-col border-r border-(--border) bg-(--sidebar-bg)">
-      <div className="flex h-14 shrink-0 items-center justify-center gap-[11px] border-b border-(--border) px-4">
+      <div className="flex h-14 shrink-0 items-center gap-[11px] border-b border-(--border) px-6">
         <BrandMark />
         <span className="inline-flex select-none items-baseline text-[17px] leading-none tracking-[-0.015em]">
           <span className="font-bold text-(--accent)">De</span>
