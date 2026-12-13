@@ -1,33 +1,27 @@
 import { NAV_ITEMS } from "./navItems";
 import { useAppStore } from "../../stores/useAppStore";
 
-// Fixed brand palette shared with build/appicon.png so the brand mark
-// and wordmark stay visually consistent across Light, Warm, and Dark themes.
-const BRAND_ICON_COLOR = "#83a9e6";
-const BRAND_DE_COLOR = "#4478df";
-
 function BrandMark() {
   return (
     <span
       className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px]"
       style={{
-        background: "linear-gradient(145deg, #273042 0%, #151a23 100%)",
-        border: "1px solid rgba(131, 169, 230, 0.36)",
-        boxShadow: "0 1px 4px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.08)",
+        backgroundColor: "color-mix(in srgb, var(--accent) 13%, transparent)",
+        border: "1px solid color-mix(in srgb, var(--accent) 28%, transparent)",
       }}
       aria-hidden="true"
     >
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-        <rect x="3.5" y="3.5" width="6.2" height="17" rx="2.2" fill={BRAND_ICON_COLOR} />
+        <rect x="3.5" y="3.5" width="6.2" height="17" rx="2.2" fill="var(--accent)" />
         <path
           d="M12.2 3.5H14C17.87 3.5 20.8 6.43 20.8 10.3V10.6H12.2V3.5Z"
-          fill={BRAND_ICON_COLOR}
-          fillOpacity="0.74"
+          fill="var(--accent)"
+          fillOpacity="0.72"
         />
         <path
           d="M12.2 13.4H20.8V13.7C20.8 17.57 17.87 20.5 14 20.5H12.2V13.4Z"
-          fill={BRAND_ICON_COLOR}
-          fillOpacity="0.38"
+          fill="var(--accent)"
+          fillOpacity="0.34"
         />
       </svg>
     </span>
@@ -43,9 +37,7 @@ export default function Sidebar() {
       <div className="flex h-14 shrink-0 items-center justify-center gap-[11px] border-b border-(--border) px-4">
         <BrandMark />
         <span className="inline-flex select-none items-baseline text-[17px] leading-none tracking-[-0.015em]">
-          <span className="font-bold" style={{ color: BRAND_DE_COLOR }}>
-            De
-          </span>
+          <span className="font-bold text-(--accent)">De</span>
           <span className="font-semibold text-(--text-main)">Browser</span>
         </span>
       </div>
