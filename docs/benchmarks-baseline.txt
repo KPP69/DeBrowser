@@ -1,8 +1,9 @@
 # DeBrowser Benchmark Baseline
 #
-# Captured before any Stage 1 modifications.
-# Baseline Commit SHA: cf7ea0a0db77d3182791fd9fdde1c85f201e853a (branch: test)
-# Captured At (UTC):   2026-12-14T22:44:49Z
+# Updated in Stage 3 with high-load cross-platform benchmarks (5000-node bookmark tree
+# and high-concurrency log write + 2 MB rollover/capacity cleanup).
+# Baseline Commit SHA: 211d8f6e7694f9425fccbae60794d6b6c35345b3 (branch: test)
+# Captured At (UTC):   2026-12-14T23:47:21Z
 # OS / Kernel:         Linux x86_64 (6.12.117+)
 # CPU:                 AMD EPYC 9B45 128-Core Processor (2 vCPUs allocated)
 # Go:                  go1.26.10 linux/amd64
@@ -18,61 +19,71 @@
 #   Windows-only packages (root GUI main, internal/app, internal/runner, internal/service,
 #   internal/singleinstance, internal/winmgr) require Windows APIs / WebView2 and were NOT
 #   captured on Linux — specifically, 3 benchmarks across 2 files in internal/service are
-#   excluded from this Linux baseline:
+#   excluded from this Linux baseline (verified compiling under GOOS=windows):
 #     - internal/service/core_bench_test.go:     BenchmarkLogExportFilterAndStream
 #     - internal/service/protocol_bench_test.go: BenchmarkSyncEventDispatch, BenchmarkProxyParseNodes
-#   The 4 cross-platform benchmark suites (5 benchmarks) captured below cover chromebookmarks,
+#   The 4 cross-platform benchmark suites (7 benchmarks) captured below cover chromebookmarks,
 #   logging, mihomo, and store.
 
 PASS
-ok  	github.com/KPP69/DeBrowser/internal/archcheck	0.005s
+ok  	github.com/KPP69/DeBrowser/internal/archcheck	0.002s
 ?   	github.com/KPP69/DeBrowser/internal/capture	[no test files]
 PASS
-ok  	github.com/KPP69/DeBrowser/internal/cdp	0.017s
+ok  	github.com/KPP69/DeBrowser/internal/cdp	0.003s
 goos: linux
 goarch: amd64
 pkg: github.com/KPP69/DeBrowser/internal/chromebookmarks
 cpu: AMD EPYC 9B45 128-Core Processor               
-BenchmarkChromeBookmarksParseAndSave-2   	     171	   5885983 ns/op	 3726033 B/op	   38334 allocs/op
-BenchmarkChromeBookmarksParseAndSave-2   	     196	   8147252 ns/op	 3715732 B/op	   38334 allocs/op
-BenchmarkChromeBookmarksParseAndSave-2   	     171	   7571301 ns/op	 3701605 B/op	   38334 allocs/op
-BenchmarkChromeBookmarksParseAndSave-2   	     224	   5173707 ns/op	 3723749 B/op	   38336 allocs/op
-BenchmarkChromeBookmarksParseAndSave-2   	     230	   5270605 ns/op	 3740679 B/op	   38336 allocs/op
+BenchmarkChromeBookmarksParseAndSave-2       	     235	   5072376 ns/op	 3715426 B/op	   38335 allocs/op
+BenchmarkChromeBookmarksParseAndSave-2       	     234	   5626015 ns/op	 3689368 B/op	   38334 allocs/op
+BenchmarkChromeBookmarksParseAndSave-2       	     210	   5651510 ns/op	 3693824 B/op	   38334 allocs/op
+BenchmarkChromeBookmarksParseAndSave-2       	     213	   5729775 ns/op	 3710773 B/op	   38335 allocs/op
+BenchmarkChromeBookmarksParseAndSave-2       	     207	   5701616 ns/op	 3722009 B/op	   38336 allocs/op
+BenchmarkChromeBookmarksParseAndSave5000-2   	      40	  27419913 ns/op	18211659 B/op	  190453 allocs/op
+BenchmarkChromeBookmarksParseAndSave5000-2   	      40	  27896192 ns/op	18211658 B/op	  190453 allocs/op
+BenchmarkChromeBookmarksParseAndSave5000-2   	      42	  28607702 ns/op	18213713 B/op	  190453 allocs/op
+BenchmarkChromeBookmarksParseAndSave5000-2   	      40	  27434955 ns/op	18211658 B/op	  190453 allocs/op
+BenchmarkChromeBookmarksParseAndSave5000-2   	      44	  27357441 ns/op	18215590 B/op	  190453 allocs/op
 PASS
-ok  	github.com/KPP69/DeBrowser/internal/chromebookmarks	10.157s
+ok  	github.com/KPP69/DeBrowser/internal/chromebookmarks	15.000s
 PASS
 ok  	github.com/KPP69/DeBrowser/internal/config	0.002s
 PASS
-ok  	github.com/KPP69/DeBrowser/internal/database	0.003s
+ok  	github.com/KPP69/DeBrowser/internal/database	0.004s
 PASS
-ok  	github.com/KPP69/DeBrowser/internal/lifecycle	0.004s
+ok  	github.com/KPP69/DeBrowser/internal/lifecycle	0.002s
 goos: linux
 goarch: amd64
 pkg: github.com/KPP69/DeBrowser/internal/logging
 cpu: AMD EPYC 9B45 128-Core Processor               
-BenchmarkLoggingWrite-2   	  385994	      3672 ns/op	    1453 B/op	      20 allocs/op
-BenchmarkLoggingWrite-2   	  405838	      3675 ns/op	    1462 B/op	      20 allocs/op
-BenchmarkLoggingWrite-2   	  397250	      3715 ns/op	    1458 B/op	      20 allocs/op
-BenchmarkLoggingWrite-2   	  401863	      3738 ns/op	    1459 B/op	      20 allocs/op
-BenchmarkLoggingWrite-2   	  408781	      3690 ns/op	    1463 B/op	      20 allocs/op
-BenchmarkLoggingGuard-2   	   61306	     19236 ns/op	    1507 B/op	      29 allocs/op
-BenchmarkLoggingGuard-2   	   59071	     19266 ns/op	    1510 B/op	      29 allocs/op
-BenchmarkLoggingGuard-2   	   62803	     19215 ns/op	    1510 B/op	      29 allocs/op
-BenchmarkLoggingGuard-2   	   62518	     19163 ns/op	    1509 B/op	      29 allocs/op
-BenchmarkLoggingGuard-2   	   62346	     19410 ns/op	    1510 B/op	      29 allocs/op
+BenchmarkLoggingWrite-2                        	  382879	      3822 ns/op	    1451 B/op	      20 allocs/op
+BenchmarkLoggingWrite-2                        	  384334	      3858 ns/op	    1453 B/op	      20 allocs/op
+BenchmarkLoggingWrite-2                        	  387709	      3858 ns/op	    1454 B/op	      20 allocs/op
+BenchmarkLoggingWrite-2                        	  379069	      3839 ns/op	    1451 B/op	      20 allocs/op
+BenchmarkLoggingWrite-2                        	  381225	      3793 ns/op	    1450 B/op	      20 allocs/op
+BenchmarkLoggingGuard-2                        	   61555	     19401 ns/op	    1509 B/op	      29 allocs/op
+BenchmarkLoggingGuard-2                        	   61766	     19338 ns/op	    1510 B/op	      29 allocs/op
+BenchmarkLoggingGuard-2                        	   61012	     19358 ns/op	    1511 B/op	      29 allocs/op
+BenchmarkLoggingGuard-2                        	   61783	     19606 ns/op	    1509 B/op	      29 allocs/op
+BenchmarkLoggingGuard-2                        	   60164	     19505 ns/op	    1508 B/op	      29 allocs/op
+BenchmarkLoggingConcurrentWriteAndRollover-2   	   51031	     22563 ns/op	    1401 B/op	      21 allocs/op
+BenchmarkLoggingConcurrentWriteAndRollover-2   	   54751	     22100 ns/op	    1406 B/op	      21 allocs/op
+BenchmarkLoggingConcurrentWriteAndRollover-2   	   54020	     22420 ns/op	    1397 B/op	      21 allocs/op
+BenchmarkLoggingConcurrentWriteAndRollover-2   	   51309	     21863 ns/op	    1402 B/op	      21 allocs/op
+BenchmarkLoggingConcurrentWriteAndRollover-2   	   54368	     22286 ns/op	    1403 B/op	      21 allocs/op
 PASS
-ok  	github.com/KPP69/DeBrowser/internal/logging	14.526s
+ok  	github.com/KPP69/DeBrowser/internal/logging	21.598s
 goos: linux
 goarch: amd64
 pkg: github.com/KPP69/DeBrowser/internal/mihomo
 cpu: AMD EPYC 9B45 128-Core Processor               
-BenchmarkMihomoGenerateConfig-2   	    3799	    309734 ns/op	  130926 B/op	    2066 allocs/op
-BenchmarkMihomoGenerateConfig-2   	    3810	    314508 ns/op	  130925 B/op	    2066 allocs/op
-BenchmarkMihomoGenerateConfig-2   	    3764	    307652 ns/op	  130925 B/op	    2066 allocs/op
-BenchmarkMihomoGenerateConfig-2   	    3849	    308007 ns/op	  130926 B/op	    2066 allocs/op
-BenchmarkMihomoGenerateConfig-2   	    3792	    307805 ns/op	  130925 B/op	    2066 allocs/op
+BenchmarkMihomoGenerateConfig-2   	    3636	    322090 ns/op	  130924 B/op	    2066 allocs/op
+BenchmarkMihomoGenerateConfig-2   	    3736	    317768 ns/op	  130925 B/op	    2066 allocs/op
+BenchmarkMihomoGenerateConfig-2   	    3666	    320149 ns/op	  130925 B/op	    2066 allocs/op
+BenchmarkMihomoGenerateConfig-2   	    3673	    318434 ns/op	  130924 B/op	    2066 allocs/op
+BenchmarkMihomoGenerateConfig-2   	    3705	    319120 ns/op	  130925 B/op	    2066 allocs/op
 PASS
-ok  	github.com/KPP69/DeBrowser/internal/mihomo	6.060s
+ok  	github.com/KPP69/DeBrowser/internal/mihomo	6.068s
 ?   	github.com/KPP69/DeBrowser/internal/model	[no test files]
 PASS
 ok  	github.com/KPP69/DeBrowser/internal/paths	0.002s
@@ -82,11 +93,11 @@ goos: linux
 goarch: amd64
 pkg: github.com/KPP69/DeBrowser/internal/store
 cpu: AMD EPYC 9B45 128-Core Processor               
-BenchmarkStoreInstancesListAndGet-2   	    8452	    129709 ns/op	   64232 B/op	    1251 allocs/op
-BenchmarkStoreInstancesListAndGet-2   	    8646	    129600 ns/op	   64232 B/op	    1251 allocs/op
-BenchmarkStoreInstancesListAndGet-2   	    8870	    130213 ns/op	   64232 B/op	    1251 allocs/op
-BenchmarkStoreInstancesListAndGet-2   	    8587	    129293 ns/op	   64232 B/op	    1251 allocs/op
-BenchmarkStoreInstancesListAndGet-2   	    8976	    129124 ns/op	   64232 B/op	    1251 allocs/op
+BenchmarkStoreInstancesListAndGet-2   	    7735	    133326 ns/op	   64232 B/op	    1251 allocs/op
+BenchmarkStoreInstancesListAndGet-2   	    8458	    134090 ns/op	   64232 B/op	    1251 allocs/op
+BenchmarkStoreInstancesListAndGet-2   	    8193	    134185 ns/op	   64232 B/op	    1251 allocs/op
+BenchmarkStoreInstancesListAndGet-2   	    9020	    132280 ns/op	   64232 B/op	    1251 allocs/op
+BenchmarkStoreInstancesListAndGet-2   	    8466	    132771 ns/op	   64232 B/op	    1251 allocs/op
 PASS
-ok  	github.com/KPP69/DeBrowser/internal/store	5.775s
+ok  	github.com/KPP69/DeBrowser/internal/store	6.664s
 ?   	github.com/KPP69/DeBrowser/internal/version	[no test files]

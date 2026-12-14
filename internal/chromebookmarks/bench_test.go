@@ -40,3 +40,23 @@ func BenchmarkChromeBookmarksParseAndSave(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkChromeBookmarksParseAndSave5000(b *testing.B) {
+	src := buildBenchmarkBookmarksFile(5000)
+	raw, err := src.Serialize()
+	if err != nil {
+		b.Fatalf("serialize seed: %v", err)
+	}
+	dir := b.TempDir()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		f, err := Parse(raw)
+		if err != nil {
+			b.Fatalf("parse: %v", err)
+		}
+		if err := Save(dir, f); err != nil {
+			b.Fatalf("save: %v", err)
+		}
+	}
+}

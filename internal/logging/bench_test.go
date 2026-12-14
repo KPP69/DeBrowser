@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,4 +78,50 @@ func BenchmarkLoggingGuard(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// BenchmarkLoggingConcurrentWriteAndRollover stresses multi-goroutine
+// concurrent log writes with ~2 KB payloads across 2 MB file rollovers and
+// global 4 MB capacity cleanup.
+func BenchmarkLoggingConcurrentWriteAndRollover(b *testing.B) {
+	layout, err := paths.Resolve(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := layout.Ensure(); err != nil {
+		b.Fatal(err)
+	}
+	sys, err := NewSystem(config.Config{Layout: layout, LogLevel: "info"})
+	if err != nil {
+		b.Fatalf("NewSystem: %v", err)
+	}
+	defer func() { _ = sys.Close() }()
+	if _, err := sys.SetCapacityLimit(4 << 20); err != nil {
+		b.Fatalf("SetCapacityLimit: %v", err)
+	}
+
+	padding := strings.Repeat("x", 1800)
+	ev := Event{
+		EventType:   EventTypeOperationResult,
+		Category:    EventCategoryOperation,
+		Module:      "浏览器实例",
+		Action:      "instance.sync",
+		TargetType:  "instance",
+		TargetID:    "inst-rollover",
+		OperationID: "op-rollover-bench",
+		Trigger:     "user",
+		Status:      StatusSuccess,
+		DurationMs:  12,
+		Metadata: map[string]string{
+			"detail": padding,
+		},
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			sys.RecordEvent(ev)
+		}
+	})
 }
