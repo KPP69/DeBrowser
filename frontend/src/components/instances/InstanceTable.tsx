@@ -11,8 +11,12 @@ const STATUS_DOT: Record<string, { dot: string; text: string }> = {
   unknown: { dot: "bg-(--danger)", text: "text-(--danger)" },
 };
 const TH_CLS = "sticky top-0 z-[1] border-b border-(--border) bg-(--panel-bg) px-4 py-2.5 font-medium";
-const ACTION_BTN = "flex items-center gap-1 rounded px-2 py-1.5 text-xs text-(--text-dim) hover:bg-(--hover-bg) disabled:cursor-not-allowed disabled:opacity-40";
-const ICON_BTN = "rounded p-1.5 text-(--text-dim) hover:bg-(--hover-bg) disabled:cursor-not-allowed disabled:opacity-40";
+const PRIMARY_BTN = "inline-flex shrink-0 items-center gap-[5px] whitespace-nowrap rounded-[6px] border px-3 py-[5px] text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40";
+const START_BTN = `${PRIMARY_BTN} border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-(--accent-soft) text-(--accent) enabled:hover:border-(--accent) enabled:hover:bg-[color-mix(in_srgb,var(--accent)_16%,var(--accent-soft))]`;
+const STOP_BTN = `${PRIMARY_BTN} border-(--danger-border) bg-(--danger-bg) text-(--danger) enabled:hover:border-(--danger) enabled:hover:bg-[color-mix(in_srgb,var(--danger)_14%,var(--danger-bg))]`;
+const SEC_BTN = "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] border border-(--border) bg-(--input-bg) text-(--text-dim) transition-colors disabled:cursor-not-allowed disabled:opacity-40";
+const EDIT_BTN = `${SEC_BTN} enabled:hover:border-(--border-strong) enabled:hover:text-(--text-main)`;
+const DELETE_BTN = `${SEC_BTN} enabled:hover:border-(--danger-border) enabled:hover:bg-(--danger-bg) enabled:hover:text-(--danger)`;
 
 export interface InstanceTableProps {
   instances: Instance[];
@@ -53,7 +57,7 @@ export default function InstanceTable({
 }: InstanceTableProps) {
   const bindingMap = new Map(proxyBindings.map((b) => [b.instanceId, b]));
   return (
-    <div className="mt-5 min-h-0 flex-1 overflow-y-auto rounded-lg border border-(--border) bg-(--panel-bg)">
+    <div className="mt-5 min-h-0 flex-1 overflow-auto rounded-lg border border-(--border) bg-(--panel-bg)">
       {loading ? (
         <p className="px-4 py-10 text-center text-sm text-(--text-faint)">加载中…</p>
       ) : instancesError && instances.length === 0 ? (
@@ -88,7 +92,7 @@ export default function InstanceTable({
               <th className={`${TH_CLS} text-center`}>代理节点</th>
               <th className={`${TH_CLS} text-center`}>实例内核</th>
               <th className={`${TH_CLS} text-center`}>状态</th>
-              <th className={`${TH_CLS} text-center`}>操作</th>
+              <th className={`${TH_CLS} whitespace-nowrap text-center`}>操作</th>
             </tr>
           </thead>
           <tbody>
@@ -130,15 +134,15 @@ export default function InstanceTable({
                       </span>
                     )}
                   </td>
-                  <td className="px-4 py-2.5">
-                    <div className="flex justify-center gap-1">
+                  <td className="whitespace-nowrap px-4 py-2.5">
+                    <div className="flex items-center justify-center gap-5">
                       {inst.status === "running" || inst.status === "stopping" ? (
                         <button
                           type="button"
                           title="关闭"
                           disabled={batchBusy || transitioning || actingId === inst.id || inst.status === "stopping"}
                           onClick={() => void onRunAction(inst, "stop")}
-                          className={ACTION_BTN}
+                          className={STOP_BTN}
                         >
                           <Square size={13} /> 关闭
                         </button>
@@ -148,17 +152,20 @@ export default function InstanceTable({
                           title="启动"
                           disabled={batchBusy || active || transitioning || actingId === inst.id}
                           onClick={() => void onRunAction(inst, "start")}
-                          className={ACTION_BTN}
+                          className={START_BTN}
                         >
                           <Play size={13} /> 启动
                         </button>
                       )}
-                      <button type="button" title={browsersLoaded ? "编辑" : "内核列表加载完成后可编辑"} disabled={batchBusy || !browsersLoaded || transitioning} className={ICON_BTN} onClick={() => onEdit(inst)}>
-                        <Pencil size={14} />
-                      </button>
-                      <button type="button" title={active ? "实例运行期间不能删除" : "删除实例"} disabled={batchBusy || active} onClick={() => onDelete(inst)} className={ICON_BTN}>
-                        <Trash2 size={14} />
-                      </button>
+                      <span aria-hidden="true" className="inline-block h-[15px] w-px shrink-0 bg-(--border)" />
+                      <div className="inline-flex items-center gap-3">
+                        <button type="button" title={browsersLoaded ? "编辑" : "内核列表加载完成后可编辑"} disabled={batchBusy || !browsersLoaded || transitioning} className={EDIT_BTN} onClick={() => onEdit(inst)}>
+                          <Pencil size={14} />
+                        </button>
+                        <button type="button" title={active ? "实例运行期间不能删除" : "删除实例"} disabled={batchBusy || active} onClick={() => onDelete(inst)} className={DELETE_BTN}>
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
                     </div>
                   </td>
                 </tr>
