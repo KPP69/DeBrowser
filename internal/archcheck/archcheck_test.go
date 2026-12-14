@@ -522,63 +522,39 @@ func TestFrontendTestsRegisteredInPackageJSON(t *testing.T) {
 	}
 }
 
+var (
+	hexColorRe       = regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`)
+	funcColorRe      = regexp.MustCompile(`\b(?:rgba?|hsla?)\s*\(`)
+	twPaletteColorRe = regexp.MustCompile(`\b(?:bg|text|border|ring|outline|fill|stroke|from|to|via|accent|decoration|divide|placeholder)-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|[1-9]00|950)|white|black)\b`)
+)
+
+func checkFrontendColorsContent(relSlash, content string) []string {
+	var errs []string
+	lines := strings.Split(content, "\n")
+	for idx, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") {
+			continue
+		}
+		if m := hexColorRe.FindString(line); m != "" {
+			errs = append(errs, relSlash+":"+strconv.Itoa(idx+1)+": hardcoded hex color "+strconv.Quote(m)+" (use CSS variables from index.css)")
+		}
+		if m := funcColorRe.FindString(line); m != "" {
+			errs = append(errs, relSlash+":"+strconv.Itoa(idx+1)+": hardcoded CSS color function "+strconv.Quote(m)+" (use CSS variables from index.css)")
+		}
+		if m := twPaletteColorRe.FindString(line); m != "" {
+			errs = append(errs, relSlash+":"+strconv.Itoa(idx+1)+": bare Tailwind palette class "+strconv.Quote(m)+" (use CSS variables from index.css)")
+		}
+	}
+	return errs
+}
+
 // TestFrontendNoHardcodedHexColors enforces that frontend/src/**/*.{ts,tsx}
-// uses CSS design tokens from index.css rather than hardcoded hex colors.
+// uses CSS design tokens from index.css rather than hardcoded hex colors,
+// rgb()/rgba()/hsl()/hsla() literals, or bare Tailwind palette classes.
 func TestFrontendNoHardcodedHexColors(t *testing.T) {
 	root := repoRoot(t)
 	srcDir := filepath.Join(root, "frontend", "src")
-	hexRe := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`)
-
-	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if !strings.HasSuffix(path, ".tsx") && !strings.HasSuffix(path, ".ts") {
-			return nil
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(root, path)
-		lines := strings.Split(string(content), "\n")
-		for idx, line := range lines {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") {
-				continue
-			}
-			if m := hexRe.FindString(line); m != "" {
-				t.Errorf("%s:%d: hardcoded hex color %q found (use CSS variables from index.css)", filepath.ToSlash(rel), idx+1, m)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk frontend/src: %v", err)
-	}
-}
-
-// TestFrontendSimplifiedChineseOnly mirrors the CI English UI string gate.
-func TestFrontendSimplifiedChineseOnly(t *testing.T) {
-	root := repoRoot(t)
-	srcDir := filepath.Join(root, "frontend", "src")
-	forbidden := []string{
-		"Backend status",
-		"Coming in later stages",
-		"PLANNED MODULE",
-		"LOCAL-FIRST DESKTOP",
-		"Refresh status",
-		"Toggle console",
-		"No messages yet",
-		"Multi-profile browser manager",
-		"Project foundation is running",
-		"What Stage 1 includes",
-		"Browser Instances",
-		"Backup & Recovery",
-	}
 
 	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -591,18 +567,256 @@ func TestFrontendSimplifiedChineseOnly(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		text := string(content)
 		rel, _ := filepath.Rel(root, path)
-		for _, bad := range forbidden {
-			if strings.Contains(text, bad) {
-				t.Errorf("%s: forbidden English UI string %q found", filepath.ToSlash(rel), bad)
-			}
+		for _, e := range checkFrontendColorsContent(filepath.ToSlash(rel), string(content)) {
+			t.Error(e)
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("walk frontend/src: %v", err)
 	}
+
+	t.Run("negative_hardcoded_colors", func(t *testing.T) {
+		bad := `export function Bad() {
+  return <div className="bg-red-500 text-blue-600 border-gray-300" style={{ color: "#ff0000", background: "rgba(0,0,0,0.5)", borderColor: "hsl(120, 50%, 50%)" }} />;
+}`
+		got := checkFrontendColorsContent("frontend/src/Bad.tsx", bad)
+		if len(got) < 3 {
+			t.Fatalf("expected hex + css func + tailwind palette violations, got %v", got)
+		}
+	})
+}
+
+var (
+	blockCommentRe = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	lineCommentRe  = regexp.MustCompile(`(?m)(?:^|[ \t])//[^\n]*`)
+	uiAttrRe       = regexp.MustCompile(`\b(?:title|placeholder|aria-label)\s*=\s*"([^"]*)"`)
+	jsxLeafTextRe  = regexp.MustCompile(`(?:<[A-Za-z][A-Za-z0-9.]*(?:\s[^<>]*?)?>)>?([^<>{}]+)</[A-Za-z][A-Za-z0-9.]*>`)
+	urlLiteralRe   = regexp.MustCompile(`https?://\S+`)
+	englishWordRe  = regexp.MustCompile(`[A-Za-z][A-Za-z0-9-]*`)
+
+	uiTechAllowlist = map[string]bool{
+		"debrowser": true,
+		"de":        true,
+		"browser":   true,
+		"mihomo":    true,
+		"clash":     true,
+		"cdp":       true,
+		"profile":   true,
+		"url":       true,
+		"zip":       true,
+		"yaml":      true,
+		"sha-256":   true,
+		"webview2":  true,
+		"jsonl":     true,
+		"sqlite":    true,
+		"http":      true,
+		"https":     true,
+		"socks5":    true,
+		"mb":        true,
+		"kb":        true,
+		"gb":        true,
+		"p-1":       true,
+		"p-2":       true,
+		"p-3":       true,
+		"esc":       true,
+		"enter":     true,
+		"id":        true,
+	}
+)
+
+func checkUITextSegment(relSlash, kind, seg string) []string {
+	cleaned := urlLiteralRe.ReplaceAllString(seg, " ")
+	var errs []string
+	for _, w := range englishWordRe.FindAllString(cleaned, -1) {
+		if !uiTechAllowlist[strings.ToLower(w)] {
+			errs = append(errs, relSlash+": non-Chinese UI "+kind+" contains disallowed English word "+strconv.Quote(w)+" in "+strconv.Quote(strings.TrimSpace(seg)))
+		}
+	}
+	return errs
+}
+
+func checkFrontendChineseUIContent(relSlash, content string) []string {
+	noComments := lineCommentRe.ReplaceAllString(blockCommentRe.ReplaceAllString(content, ""), "")
+	var errs []string
+	for _, m := range uiAttrRe.FindAllStringSubmatch(noComments, -1) {
+		errs = append(errs, checkUITextSegment(relSlash, "attribute", m[1])...)
+	}
+	for _, m := range jsxLeafTextRe.FindAllStringSubmatch(noComments, -1) {
+		seg := strings.TrimSpace(m[1])
+		if seg == "" {
+			continue
+		}
+		errs = append(errs, checkUITextSegment(relSlash, "JSX text", seg)...)
+	}
+	return errs
+}
+
+// TestFrontendSimplifiedChineseOnly enforces that user-facing JSX text nodes
+// and visible attributes (title, placeholder, aria-label) in frontend/src/**/*.tsx
+// are Simplified Chinese, allowing only a minimal technical term allowlist.
+func TestFrontendSimplifiedChineseOnly(t *testing.T) {
+	root := repoRoot(t)
+	srcDir := filepath.Join(root, "frontend", "src")
+
+	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".tsx") {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		for _, e := range checkFrontendChineseUIContent(filepath.ToSlash(rel), string(content)) {
+			t.Error(e)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk frontend/src: %v", err)
+	}
+
+	t.Run("negative_english_ui_text", func(t *testing.T) {
+		bad := `export function Bad() {
+  return (
+    <div>
+      <button title="Delete item">Confirm Delete</button>
+      <input placeholder="Enter name" aria-label="Close modal" />
+    </div>
+  );
+}`
+		got := checkFrontendChineseUIContent("frontend/src/Bad.tsx", bad)
+		if len(got) < 4 {
+			t.Fatalf("expected English JSX text + attr violations, got %v", got)
+		}
+		good := `export function Good() {
+  return <button title="导出 ZIP">导出 ZIP（含 SHA-256）</button>;
+}`
+		if gotGood := checkFrontendChineseUIContent("frontend/src/Good.tsx", good); len(gotGood) != 0 {
+			t.Fatalf("expected allowlisted technical terms to pass, got %v", gotGood)
+		}
+	})
+}
+
+func checkVersionConsistency(root string) []string {
+	var errs []string
+	read := func(rel string) string {
+		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			errs = append(errs, "read "+rel+": "+err.Error())
+			return ""
+		}
+		return string(b)
+	}
+
+	// 1. internal/version/version.go
+	verGo := read("internal/version/version.go")
+	mGo := regexp.MustCompile(`const\s+Version\s*=\s*"([^"]+)"`).FindStringSubmatch(verGo)
+	if mGo == nil {
+		errs = append(errs, "internal/version/version.go: could not find const Version")
+		return errs
+	}
+	want := mGo[1]
+
+	// 2. frontend/package.json
+	pkgRaw := read("frontend/package.json")
+	var pkg struct {
+		Version string `json:"version"`
+	}
+	if pkgRaw != "" {
+		if err := json.Unmarshal([]byte(pkgRaw), &pkg); err != nil {
+			errs = append(errs, "parse frontend/package.json: "+err.Error())
+		} else if pkg.Version != want {
+			errs = append(errs, "frontend/package.json version "+strconv.Quote(pkg.Version)+" != internal/version "+strconv.Quote(want))
+		}
+	}
+
+	// 3. build/config.yml (info.version)
+	cfgYml := read("build/config.yml")
+	if cfgYml != "" {
+		mCfg := regexp.MustCompile(`(?m)^\s+version:\s*"([^"]+)"`).FindStringSubmatch(cfgYml)
+		if mCfg == nil {
+			errs = append(errs, "build/config.yml: could not find indented info.version")
+		} else if mCfg[1] != want {
+			errs = append(errs, "build/config.yml version "+strconv.Quote(mCfg[1])+" != internal/version "+strconv.Quote(want))
+		}
+	}
+
+	// 4. build/windows/info.json
+	infoRaw := read("build/windows/info.json")
+	if infoRaw != "" {
+		var info struct {
+			Fixed struct {
+				FileVersion string `json:"file_version"`
+			} `json:"fixed"`
+			Info map[string]struct {
+				ProductVersion string `json:"ProductVersion"`
+			} `json:"info"`
+		}
+		if err := json.Unmarshal([]byte(infoRaw), &info); err != nil {
+			errs = append(errs, "parse build/windows/info.json: "+err.Error())
+		} else {
+			if info.Fixed.FileVersion != want {
+				errs = append(errs, "build/windows/info.json fixed.file_version "+strconv.Quote(info.Fixed.FileVersion)+" != "+strconv.Quote(want))
+			}
+			for locale, block := range info.Info {
+				if block.ProductVersion != want {
+					errs = append(errs, "build/windows/info.json info."+locale+".ProductVersion "+strconv.Quote(block.ProductVersion)+" != "+strconv.Quote(want))
+				}
+			}
+		}
+	}
+
+	// 5. build/windows/wails.exe.manifest
+	manifest := read("build/windows/wails.exe.manifest")
+	if manifest != "" {
+		mMan := regexp.MustCompile(`name="com\.debrowser\.app"\s+version="([^"]+)"`).FindStringSubmatch(manifest)
+		if mMan == nil {
+			errs = append(errs, "build/windows/wails.exe.manifest: could not find com.debrowser.app version")
+		} else if mMan[1] != want {
+			errs = append(errs, "build/windows/wails.exe.manifest version "+strconv.Quote(mMan[1])+" != "+strconv.Quote(want))
+		}
+	}
+
+	return errs
+}
+
+// TestVersionConsistency enforces that the application version stays identical
+// across internal/version/version.go, frontend/package.json, build/config.yml,
+// build/windows/info.json, and build/windows/wails.exe.manifest.
+func TestVersionConsistency(t *testing.T) {
+	root := repoRoot(t)
+	for _, e := range checkVersionConsistency(root) {
+		t.Error(e)
+	}
+
+	t.Run("negative_version_drift", func(t *testing.T) {
+		tmp := t.TempDir()
+		write := func(rel, body string) {
+			full := filepath.Join(tmp, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+		}
+		write("internal/version/version.go", "package version\nconst Version = \"0.1.0\"\n")
+		write("frontend/package.json", `{"version":"0.2.0"}`)
+		write("build/config.yml", "version: '3'\ninfo:\n  version: \"0.1.0\"\n")
+		write("build/windows/info.json", `{"fixed":{"file_version":"0.1.0"},"info":{"0409":{"ProductVersion":"0.3.0"}}}`)
+		write("build/windows/wails.exe.manifest", `<assemblyIdentity type="win32" name="com.debrowser.app" version="0.1.0" processorArchitecture="*"/>`)
+
+		got := checkVersionConsistency(tmp)
+		if len(got) < 2 {
+			t.Fatalf("expected >=2 version drift violations, got %v", got)
+		}
+	})
 }
 
 // TestMarkdownLinksResolve verifies every relative markdown link across
