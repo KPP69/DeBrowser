@@ -159,9 +159,9 @@ model ← store ← service ← app / main
 
 ### 5.4 组件与交互
 
-- 所有页面复用 `frontend/src/components/ui` 的按钮、弹窗、表格、空态、页头等组件；不在页面内另造一套样式。
-- 弹窗：打开时焦点进入第一个可聚焦元素（或 `data-autofocus`），关闭后焦点回到触发元素；Tab 在弹窗内循环。
-- Esc：只有最上层弹窗响应；一次 Esc 只关一层。
+- 公共弹窗、样式与并发守卫复用 `frontend/src/components/Modal.tsx`、`frontend/src/lib/uiStyles.ts`、`frontend/src/lib/seqGuard.ts` 及对应领域组件目录（`components/{instances,bookmarks,proxy,layout,notifications}/`），不在页面内重复造样式。
+- 弹窗：打开时焦点进入第一个可聚焦元素（或 `data-autofocus`），关闭后焦点回到触发元素；Tab/Shift+Tab 在弹窗内循环（焦点落在面板外时强制拉回），多层弹窗通过 `useId()` 生成唯一 `aria-labelledby`。
+- Esc 与中文输入法（IME）：只有最上层弹窗响应 Esc（一次只关一层）；中文输入法组合态（`isComposing` / `keyCode === 229`）下屏蔽 Enter 提交与 Esc 关闭。
 - Enter：输入框内提交；`<select>`、`<textarea>`、按钮、链接不触发提交；带 `data-no-submit` 的输入框（如节点搜索框）由组件自己处理 Enter。
 - 通知：一套数据、两种展示。所有操作结果进入通知台（最近 80 条，仅内存）；显式标记的重点结果同时浮窗（最多 3 条，每条 3 秒）。
 - 加载/空态/错误态必须分开：加载中显示加载，空数据显示空态，加载失败显示错误与重试，不能用空态伪装失败。
@@ -249,22 +249,10 @@ model ← store ← service ← app / main
 
 数据管理页可按类别与日期范围导出 ZIP，包含逐文件 SHA-256 清单；导出前做敏感性扫描，命中即中止，路径脱敏。
 
-## 7. 数据目录
+## 7. 数据目录与安全边界
 
-| 路径 | 内容 |
-| --- | --- |
-| `data/debrowser.db` | SQLite 数据库 |
-| `data/profiles/` | 各实例的 Profile |
-| `data/logs/` | 三类 JSONL 记录 |
-| `data/backups/` | 迁移前数据库快照 |
-| `data/mihomo/` | Mihomo 核心、生成配置、导入文件副本、控制器密钥 |
-| `config/settings.json` | 用户设置（主题、日志容量） |
-| `webview2-data/` | 应用窗口的 WebView2 用户数据 |
-
-## 8. 安全边界
-
-- **Profile 隔离**：实例文件互不共享；运行中的实例之间不共享用户数据目录；不在浏览器使用期间复制活动 Profile；不宣称指纹隔离。
-- **删除保护**：拒绝删除运行中实例、拒绝 `profiles` 根目录本身、拒绝无法证明严格位于受管根内的目标（含符号链接、重解析点与每个路径组件）；先重命名移入隔离目录，数据库记录删除成功后才执行 `RemoveAll` 清理（数据库删除失败则自动还原）；无法保证时失败关闭。
-- **进程操作**：只操作 DeBrowser 自己启动并核验过的浏览器进程和自己启动的 Mihomo 核心；身份不明时冻结，不误关、误删。
-- **凭据与便携性**：订阅地址（`proxy_sources.subscription_url`）与节点完整定义（`proxy_nodes.config_json`）以便携明文保存在本地 `data/debrowser.db` 中以支持跨电脑直接迁移；Go 模型标记 `json:"-"`，不向前端序列化，且不写入日志或错误文本。
-- **记录**：永不记录 Cookie、密码、Token、订阅地址、代理节点明文配置、浏览器历史或网页内容；CDP、代理监听和控制器都只绑定回环地址。
+- **便携目录布局**：全部数据位于可执行文件同级便携目录，唯一路径来源 `internal/paths`（完整目录树见 [README.md](../README.md)，表结构与约束见 [DATABASE.md](DATABASE.md)）。
+- **核心安全红线**：
+  - **隔离与删除保护**：运行中实例互不共享或复制活动 Profile；删除实例文件前拒绝根目录及任何符号链接/重解析点，经隔离重命名、DB 删除（失败回滚）后再清理。
+  - **进程与核心控制**：仅操作经四项身份核验的自启浏览器进程（退出不关用户浏览器）；Mihomo 子进程挂入 Windows Job Object 随主进程退出。
+  - **回环与凭据保护**：CDP、代理监听与 Mihomo 控制器均只绑定 `127.0.0.1`；`proxy_sources.subscription_url` 与 `proxy_nodes.config_json` 强制 `json:"-"`，永不进入前端、日志或错误文本（由 `internal/archcheck` 自动校验）。
