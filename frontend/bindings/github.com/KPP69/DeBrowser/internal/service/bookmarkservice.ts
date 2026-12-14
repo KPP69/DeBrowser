@@ -19,38 +19,71 @@ import * as model$0 from "../model/models.js";
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+/**
+ * ApplySearchDelete removes the selected search groups (and folder subtrees)
+ * from their matching stopped instances. Only profile Bookmarks files change.
+ */
 export function ApplySearchDelete(operationID: string, token: string, groupKeys: string[] | null): $CancellablePromise<$models.ApplySearchResult> {
     return $Call.ByID(2099265232, operationID, token, groupKeys);
 }
 
+/**
+ * ApplySearchEdit renames or retargets the selected search groups across their
+ * matching stopped instances. Only profile Bookmarks files are modified.
+ */
 export function ApplySearchEdit(operationID: string, token: string, groupKeys: string[] | null, newName: string, newURL: string): $CancellablePromise<$models.ApplySearchResult> {
     return $Call.ByID(2457382095, operationID, token, groupKeys, newName, newURL);
 }
 
+/**
+ * CreateLibraryNode adds a bookmark or folder to the SQLite library.
+ */
 export function CreateLibraryNode(operationID: string, input: $models.CreateLibraryNodeInput): $CancellablePromise<model$0.BookmarkNode> {
     return $Call.ByID(2650485956, operationID, input);
 }
 
+/**
+ * DeleteLibraryNodes removes the selected library nodes and any descendant subtrees.
+ */
 export function DeleteLibraryNodes(operationID: string, ids: string[] | null): $CancellablePromise<number> {
     return $Call.ByID(1792678178, operationID, ids);
 }
 
+/**
+ * ListLibrary returns all library nodes in stable order; the caller assembles the tree.
+ */
 export function ListLibrary(): $CancellablePromise<model$0.BookmarkNode[] | null> {
     return $Call.ByID(2114615164);
 }
 
+/**
+ * ReorderLibrary persists the child ordering under one folder (or root when parentID is nil).
+ */
 export function ReorderLibrary(operationID: string, parentID: string | null, orderedIDs: string[] | null): $CancellablePromise<void> {
     return $Call.ByID(4141969075, operationID, parentID, orderedIDs);
 }
 
+/**
+ * SearchInstanceBookmarks searches bookmarks or folders across all readable,
+ * confirmed-stopped instances and stores exact per-instance targets in a
+ * short-lived session referenced by the returned token.
+ */
 export function SearchInstanceBookmarks(operationID: string, query: string, kind: string): $CancellablePromise<$models.BookmarkSearchResult> {
     return $Call.ByID(4110893655, operationID, query, kind);
 }
 
+/**
+ * SyncBookmarks copies the selected library nodes (with folder subtrees) into
+ * each target instance's bookmark bar. Instances are processed independently
+ * under their stop-gate locks; running or unconfirmed instances are skipped.
+ */
 export function SyncBookmarks(operationID: string, nodeIDs: string[] | null, instanceIDs: string[] | null): $CancellablePromise<$models.SyncBookmarksResult> {
     return $Call.ByID(2247275675, operationID, nodeIDs, instanceIDs);
 }
 
+/**
+ * UpdateLibraryNode renames, retargets, or moves a library node.
+ */
 export function UpdateLibraryNode(operationID: string, input: $models.UpdateLibraryNodeInput): $CancellablePromise<model$0.BookmarkNode> {
     return $Call.ByID(826081263, operationID, input);
 }

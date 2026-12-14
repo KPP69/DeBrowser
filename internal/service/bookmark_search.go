@@ -35,6 +35,8 @@ type bookmarkSearchSession struct {
 	CreatedAt time.Time
 }
 
+// BookmarkSearchGroup is one content-aggregated match group returned to the UI.
+// Instance identities are omitted; exact targets stay in the server-side session.
 type BookmarkSearchGroup struct {
 	Key           string `json:"key"`
 	Name          string `json:"name"`
@@ -42,6 +44,8 @@ type BookmarkSearchGroup struct {
 	InstanceCount int    `json:"instanceCount"`
 }
 
+// BookmarkSearchResult returns aggregated search groups and a short-lived
+// session token for subsequent ApplySearchEdit / ApplySearchDelete calls.
 type BookmarkSearchResult struct {
 	Token              string                `json:"token"`
 	Kind               string                `json:"kind"`
@@ -54,6 +58,9 @@ const (
 	maxSearchSession = 8
 )
 
+// SearchInstanceBookmarks searches bookmarks or folders across all readable,
+// confirmed-stopped instances and stores exact per-instance targets in a
+// short-lived session referenced by the returned token.
 func (s *BookmarkService) SearchInstanceBookmarks(operationID string, query string, kind string) (BookmarkSearchResult, error) {
 	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.search", "browser_instance", "")
 	result, err := s.searchInstanceBookmarks(query, kind)
@@ -183,6 +190,8 @@ func (s *BookmarkService) lookupSession(token string) (*bookmarkSearchSession, e
 	return session, nil
 }
 
+// ApplySearchResult aggregates the outcome of a batch search edit or delete
+// without exposing individual instance identities.
 type ApplySearchResult struct {
 	UpdatedInstances int `json:"updatedInstances"`
 	FailedInstances  int `json:"failedInstances"`
@@ -191,6 +200,8 @@ type ApplySearchResult struct {
 	FailedNodes      int `json:"failedNodes"`
 }
 
+// ApplySearchEdit renames or retargets the selected search groups across their
+// matching stopped instances. Only profile Bookmarks files are modified.
 func (s *BookmarkService) ApplySearchEdit(operationID string, token string, groupKeys []string, newName string, newURL string) (ApplySearchResult, error) {
 	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.search_edit", "browser_instance", "")
 	trimmedName := strings.TrimSpace(newName)
@@ -231,6 +242,8 @@ func (s *BookmarkService) ApplySearchEdit(operationID string, token string, grou
 	return result, err
 }
 
+// ApplySearchDelete removes the selected search groups (and folder subtrees)
+// from their matching stopped instances. Only profile Bookmarks files change.
 func (s *BookmarkService) ApplySearchDelete(operationID string, token string, groupKeys []string) (ApplySearchResult, error) {
 	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.search_delete", "browser_instance", "")
 	result, err := s.applySearch(token, groupKeys, nil)
@@ -275,6 +288,8 @@ func (s *BookmarkService) applySearch(token string, groupKeys []string, mutate f
 }
 
 func (s *BookmarkService) applyToInstance(instanceID string, targets []bookmarkTarget, kind string, mutate func(node map[string]any, kind string) error, result *ApplySearchResult) {
+	// Re-acquire the stop-gate lock before mutating: if the instance started
+	// since the search, skip it rather than racing with a running browser.
 	unlock, _, dir, gate, err := s.instances.lockBookmarkAccess(instanceID)
 	if unlock != nil {
 		defer unlock()
@@ -303,6 +318,9 @@ func (s *BookmarkService) applyToInstance(instanceID string, targets []bookmarkT
 		return
 	}
 
+	// Phase 1: locate and verify every target against the freshly loaded file
+	// before mutating anything. Holding direct node references ensures renaming
+	// a selected parent folder cannot invalidate a selected child target.
 	type verifiedTarget struct {
 		node   map[string]any
 		parent map[string]any
@@ -326,6 +344,9 @@ func (s *BookmarkService) applyToInstance(instanceID string, targets []bookmarkT
 		verified = append(verified, verifiedTarget{node: node, parent: parent, depth: len(t.Path)})
 	}
 
+	// Phase 2: apply in-place edits, or delete deepest-first so a selected
+	// subfolder is removed and counted before its selected parent deletes the
+	// remainder of the subtree.
 	changed := false
 	applied := 0
 	if mutate != nil {

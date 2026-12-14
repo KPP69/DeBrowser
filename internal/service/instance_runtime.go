@@ -17,6 +17,7 @@ import (
 	"github.com/KPP69/DeBrowser/internal/store"
 )
 
+// Runtime timing bounds (vars so tests can shorten them).
 var (
 	abortCloseTimeout  = 3 * time.Second
 	startSettleDelay   = 300 * time.Millisecond
@@ -24,7 +25,8 @@ var (
 	stopConfirmTimeout = 2 * time.Second
 )
 
-// StartInstance launches the instance's browser (recorded).
+// StartInstance launches the instance's browser with its isolated profile dir,
+// verifies its identity after startSettleDelay, and persists runtime tracking.
 func (s *InstanceService) StartInstance(operationID string, id string) error {
 	op := beginOp(s.Auditor, operationID, "浏览器实例", "instance.start", "instance", id)
 	err := s.startInstance(id, op)
@@ -35,6 +37,7 @@ func (s *InstanceService) StartInstance(operationID string, id string) error {
 func (s *InstanceService) startInstance(id string, op *logging.Operation) error {
 	c, cancel := ctx()
 	defer cancel()
+	// Serialize with bookmark R/W and profile rename/delete (lock order: fileLock -> rtMu).
 	unlock := s.lockInstanceFiles(id)
 	defer unlock()
 	inst, err := s.loadInstance(c, id)
@@ -106,11 +109,15 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	} else {
 		return fail(fmt.Errorf("实例文件无法访问：%w", lerr))
 	}
+	// Catch untracked browsers (e.g. self-restarted after an update) so we never
+	// launch a second browser against an already-occupied profile.
 	if profileLocked(launchDir) {
 		return fail(fmt.Errorf("实例文件正被浏览器占用（可能是浏览器自行重启），请先关闭该浏览器"))
 	}
 
 	args := []string{"--user-data-dir=" + launchDir}
+	// Bound instances must route through their dedicated loopback listener and
+	// never silently fall back to a direct connection.
 	if s.ProxyPortFor != nil {
 		port, perr := s.ProxyPortFor(id)
 		if perr != nil {
@@ -120,6 +127,8 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 			args = append(args, "--proxy-server=http://127.0.0.1:"+strconv.Itoa(port))
 		}
 	}
+	// Request a loopback-only CDP port for multi-instance sync; allocation failure
+	// degrades sync capability without failing the browser launch.
 	cdpPort := allocateCDPPort()
 	if cdpPort > 0 {
 		args = append(args,
@@ -169,6 +178,8 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 			s.detachWatch(id, w, false)
 			return fail(fmt.Errorf("严重错误：无法确认浏览器进程是否已退出，且运行记录写入失败，重启后可能无法恢复该实例的保护状态：%w", herr))
 		}
+		// If detachWatch reports alreadyExited, the watcher observed the exit before
+		// w.persisted was set and skipped DB cleanup; clear the just-written hold here.
 		if s.detachWatch(id, w, true) {
 			_ = s.store.DeleteInstanceRuntime(c, id)
 			_ = s.store.SetInstanceStatus(c, id, model.StatusStopped)
@@ -189,6 +200,8 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		}
 		return abort(fmt.Errorf("无法确认浏览器进程状态：%w", ierr))
 	}
+	// Fail-closed identity verification: both executable path and exact
+	// --user-data-dir must be readable and match before launch counts as running.
 	if info.ExecutablePath == "" {
 		return abort(fmt.Errorf("无法确认浏览器进程的可执行文件，已拒绝认定启动成功"))
 	}
@@ -212,6 +225,8 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		UserDataDir:      inst.UserDataDir,
 		StartedAt:        time.Now().Format(time.RFC3339),
 	}
+	// Persist under rtMu, serialized against watchProcess so an already-exited
+	// process is never written back as running.
 	s.rtMu.Lock()
 	if w.exited || processExited(proc) {
 		s.rtMu.Unlock()
@@ -234,7 +249,8 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	return nil
 }
 
-// StopInstance gracefully closes the tracked, identity-verified browser process.
+// StopInstance gracefully closes only the tracked, identity-verified browser
+// process (never force-killed). Refuses when the instance is StatusUnknown.
 func (s *InstanceService) StopInstance(operationID string, id string) error {
 	op := beginOp(s.Auditor, operationID, "浏览器实例", "instance.stop", "instance", id)
 	err := s.stopInstance(id, op)
@@ -275,6 +291,8 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 		}
 		return fmt.Errorf("实例未在运行")
 	}
+	// From here the watcher owns exit cleanup and clears StatusStopping before
+	// closing w.done; only revert stopAsked/transient on timeout if !w.exited.
 	_ = w.proc.CloseGracefully(closeTimeout)
 	finish := func() error {
 		op.Step("关闭浏览器", logging.StatusSuccess, nil)
@@ -301,6 +319,7 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	return fmt.Errorf("关闭未完成：浏览器未能正常退出，实例仍在运行")
 }
 
+// safeStartURL rejects CLI flag injection (leading '-') and non-HTTP(S) schemes.
 func safeStartURL(raw string) string {
 	u := strings.TrimSpace(raw)
 	if u == "" || strings.HasPrefix(u, "-") {

@@ -73,7 +73,8 @@ type DataView struct {
 	LogWriteErrors        int64          `json:"logWriteErrors"`
 }
 
-// GetDataView returns the current data snapshot.
+// GetDataView returns the current data-management snapshot: database status
+// and size, instance count, per-category log stats, capacity usage, and last export.
 func (s *DataService) GetDataView() (DataView, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -136,8 +137,9 @@ var (
 	schemeSep         = []byte("://")
 )
 
-// ScanForSecrets reports whether data contains credential-shaped content that
-// must never leave the machine in an export.
+// ScanForSecrets is the fail-closed second line of defense for exports:
+// even though the log pipeline scrubs inputs at write time, any credential-shaped
+// content found here aborts the export before it can leave the machine.
 func ScanForSecrets(data []byte) error {
 	if bytes.IndexByte(data, '@') >= 0 && bytes.Contains(data, schemeSep) && urlUserinfoScanRe.Match(data) {
 		return fmt.Errorf("内容包含带凭据的 URL")

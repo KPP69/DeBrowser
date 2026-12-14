@@ -22,8 +22,11 @@ var browserCtxTimeout = 10 * time.Second
 // BrowserService manages manual browser executable path registrations.
 // Pure path registration: no auto-detection, no file probing/signature checks, no launching.
 type BrowserService struct {
-	store            *store.Store
-	Auditor          *logging.System
+	store *store.Store
+	// Auditor, when set, receives structured operation records for mutations.
+	Auditor *logging.System
+	// ExecutablePicker opens the native file picker; injected by app assembly so
+	// the service layer stays GUI-free. Nil means manual picking is unavailable.
 	ExecutablePicker func() (string, error)
 }
 
@@ -68,8 +71,9 @@ func (s *BrowserService) pickExecutable() (string, error) {
 	return path, nil
 }
 
-// AddBrowserManually registers a user-picked browser executable path.
-// Registering the same path twice returns the existing registration.
+// AddBrowserManually registers a user-picked browser executable path without
+// probing or verifying the file. Registering the same path twice returns the
+// existing registration instead of duplicating it.
 func (s *BrowserService) AddBrowserManually(operationID string) (out BrowserView, err error) {
 	op := beginOp(s.Auditor, operationID, "浏览器内核", "browser.add_manual", "browser", "")
 	defer func() { finishOp(op, err) }()
@@ -98,7 +102,8 @@ func (s *BrowserService) AddBrowserManually(operationID string) (out BrowserView
 	return manualBrowserView(created), nil
 }
 
-// UpdateBrowserPath re-points one manual registration at a newly picked path.
+// UpdateBrowserPath re-points one manual registration at a newly picked path,
+// refusing to steal a path already held by another registration.
 func (s *BrowserService) UpdateBrowserPath(operationID string, id string) (out BrowserView, err error) {
 	op := beginOp(s.Auditor, operationID, "浏览器内核", "browser.update_path", "browser", id)
 	defer func() { finishOp(op, err) }()
@@ -106,6 +111,8 @@ func (s *BrowserService) UpdateBrowserPath(operationID string, id string) (out B
 	if s.ExecutablePicker == nil {
 		return BrowserView{}, fmt.Errorf("文件选择器不可用")
 	}
+	// Use separate DB contexts before and after the native file picker so an
+	// arbitrarily long modal dialog never expires the post-pick DB timeout.
 	checkCtx, checkCancel := context.WithTimeout(context.Background(), browserCtxTimeout)
 	b, gerr := s.store.GetExternalBrowser(checkCtx, id)
 	checkCancel()
@@ -135,7 +142,8 @@ func (s *BrowserService) UpdateBrowserPath(operationID string, id string) (out B
 	return manualBrowserView(b), nil
 }
 
-// RemoveBrowserRegistration deletes only the database record (refused if referenced by instances).
+// RemoveBrowserRegistration deletes only the database record (never the
+// executable on disk) and refuses while any instance still references it.
 func (s *BrowserService) RemoveBrowserRegistration(operationID string, id string) (err error) {
 	op := beginOp(s.Auditor, operationID, "浏览器内核", "browser.remove_registration", "browser", id)
 	defer func() { finishOp(op, err) }()

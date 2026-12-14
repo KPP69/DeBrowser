@@ -50,7 +50,7 @@ type Event struct {
 	ParentEventID string            `json:"parent_event_id,omitempty"`
 	Trigger       string            `json:"trigger"`
 	Status        string            `json:"status,omitempty"`
-	DurationMs    int64             `json:"duration_ms"`
+	DurationMs    int64             `json:"duration_ms"` // always present; meaningful on terminal events, 0 elsewhere
 	ErrorCode     string            `json:"error_code,omitempty"`
 	ErrorCategory string            `json:"error_category,omitempty"`
 	ErrorDetail   string            `json:"error_detail,omitempty"`
@@ -90,6 +90,8 @@ var sensitiveMetaKeyParts = []string{
 	"credential", "auth", "api_key", "apikey", "vault", "url",
 }
 
+// sanitizeEvent scrubs free-text fields and drops sensitive metadata keys
+// before persistence without mutating the caller's metadata map.
 func sanitizeEvent(e *Event) {
 	e.ErrorDetail = ScrubErrorText(e.ErrorDetail)
 	e.UserMessage = ScrubErrorText(e.UserMessage)
@@ -321,7 +323,8 @@ func errDetailAndMessage(err error, userMessage string) (detail, msg string) {
 	return detail, userMessage
 }
 
-// Fail records the operation's failed terminal event AND the full error record.
+// Fail records both the failed terminal event in the operation stream and the
+// full error record (with ErrorDetail) in the error stream, linked by OperationID.
 func (o *Operation) Fail(err error, errorCode, errorCategory, userMessage string) {
 	if o == nil || o.sys == nil {
 		return

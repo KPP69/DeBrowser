@@ -13,18 +13,26 @@ import (
 
 // Instance-file creation modes for CreateInstanceInput.ProfileMode.
 const (
-	ProfileModeDefault  = "default"
-	ProfileModeCustom   = "custom"
+	// ProfileModeDefault allocates the next sequential folder (P-1, P-2, ...).
+	ProfileModeDefault = "default"
+	// ProfileModeCustom creates a new folder using CreateInstanceInput.ProfileName.
+	ProfileModeCustom = "custom"
+	// ProfileModeExisting binds an existing unbound folder without copying.
 	ProfileModeExisting = "existing"
 )
 
 // Instance-file actions for UpdateInstanceInput.ProfileAction.
 const (
-	ProfileActionNone   = ""
+	// ProfileActionNone leaves the bound profile folder untouched.
+	ProfileActionNone = ""
+	// ProfileActionRename renames the bound folder in place (move, never copy).
 	ProfileActionRename = "rename"
-	ProfileActionSwap   = "swap"
+	// ProfileActionSwap rebinds to another existing unbound folder (old folder kept on disk).
+	ProfileActionSwap = "swap"
 )
 
+// rollbackCreatedDir removes a freshly created empty profile dir on failed creation.
+// Uses os.Remove (not RemoveAll) so a folder that gained content is never destroyed.
 func (s *InstanceService) rollbackCreatedDir(abs string) {
 	if abs == "" {
 		return
@@ -34,6 +42,10 @@ func (s *InstanceService) rollbackCreatedDir(abs string) {
 	}
 }
 
+// renameProfileDirLocked renames the instance's verified profile folder in place
+// (never copy/merge) and returns the new relative path plus a rollback closure
+// for DB failure. If the folder does not exist yet on disk, an empty target dir
+// is created instead. Case-only renames fall through to os.Rename on Windows.
 func (s *InstanceService) renameProfileDirLocked(c context.Context, inst model.Instance, newName string) (string, func() error, error) {
 	if err := s.validateProfileName(newName); err != nil {
 		return "", nil, err
@@ -74,6 +86,9 @@ func (s *InstanceService) renameProfileDirLocked(c context.Context, inst model.I
 	}
 }
 
+// validateProfileComponent rejects Windows NTFS ADS (':'), trailing dot/space
+// aliasing, control characters, and reserved device names (including superscript
+// COM¹..³ / LPT¹..³ forms).
 func validateProfileComponent(comp string) error {
 	if comp == "" || comp == "." || comp == ".." {
 		return fmt.Errorf("数据目录包含无效的路径组件")

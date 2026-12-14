@@ -3,6 +3,12 @@
 
 /**
  * InstanceService is the browser-instance management service exposed over Wails.
+ * 
+ * Status semantics: persisted Instance.Status reflects verified process facts
+ * (launch, observed exit, startup reconciliation). Transient states (starting,
+ * stopping) and unverified holds (StatusUnknown) live in memory and overlay
+ * reads, so a crash mid-transition falls back to the last verified state.
+ * 
  * Lock order: fileLock -> nameMu -> rtMu.
  * @module
  */
@@ -20,57 +26,67 @@ import * as model$0 from "../model/models.js";
 import * as $models from "./models.js";
 
 /**
- * CreateInstance creates an instance (recorded).
+ * CreateInstance validates input, allocates/binds the profile directory, and
+ * persists a new instance record (rolling back any newly created dir on failure).
  */
 export function CreateInstance(operationID: string, input: $models.CreateInstanceInput): $CancellablePromise<model$0.Instance> {
     return $Call.ByID(985557741, operationID, input);
 }
 
 /**
- * DeleteInstance removes ONLY the instance's metadata (profile files kept).
+ * DeleteInstance removes ONLY the instance's metadata record (profile files on
+ * disk are kept untouched). Refuses if the instance is not verifiably at rest.
  */
 export function DeleteInstance(operationID: string, id: string): $CancellablePromise<void> {
     return $Call.ByID(2989804558, operationID, id);
 }
 
 /**
- * DeleteInstanceAndProfile verifies containment, quarantines the profile dir,
- * deletes the DB record (rolling back quarantine on DB failure), then wipes quarantine.
+ * DeleteInstanceAndProfile safely removes both the instance record and its
+ * profile directory: verifies containment, moves the directory to a quarantine
+ * slot, deletes the DB row (rolling back the quarantine rename on DB failure),
+ * and wipes the quarantine directory only after the DB row is gone.
  */
 export function DeleteInstanceAndProfile(operationID: string, id: string): $CancellablePromise<void> {
     return $Call.ByID(3294103240, operationID, id);
 }
 
 /**
- * ListAvailableProfiles returns the instance files safe to bind right now.
+ * ListAvailableProfiles returns existing unbound, unlocked profile directories
+ * under data/profiles that are safe to attach to an instance.
  */
 export function ListAvailableProfiles(): $CancellablePromise<model$0.ProfileDirInfo[] | null> {
     return $Call.ByID(787283331);
 }
 
 /**
- * ListInstances returns all instances in display order.
+ * ListInstances returns all instances in display order with resolved kernel
+ * paths and effective runtime statuses overlaid.
  */
 export function ListInstances(): $CancellablePromise<model$0.Instance[] | null> {
     return $Call.ByID(1127233450);
 }
 
 /**
- * StartInstance launches the instance's browser (recorded).
+ * StartInstance launches the instance's browser with its isolated profile dir,
+ * verifies its identity after startSettleDelay, and persists runtime tracking.
  */
 export function StartInstance(operationID: string, id: string): $CancellablePromise<void> {
     return $Call.ByID(1054115089, operationID, id);
 }
 
 /**
- * StopInstance gracefully closes the tracked, identity-verified browser process.
+ * StopInstance gracefully closes only the tracked, identity-verified browser
+ * process (never force-killed). Refuses when the instance is StatusUnknown.
  */
 export function StopInstance(operationID: string, id: string): $CancellablePromise<void> {
     return $Call.ByID(2510857001, operationID, id);
 }
 
 /**
- * UpdateInstance updates an instance (recorded).
+ * UpdateInstance updates an instance's metadata, kernel association, and
+ * optional profile rename/swap (requiring the instance to be at rest for
+ * profile changes and rolling back a rename if the DB update fails).
  */
 export function UpdateInstance(operationID: string, input: $models.UpdateInstanceInput): $CancellablePromise<model$0.Instance> {
     return $Call.ByID(3887226908, operationID, input);

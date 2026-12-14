@@ -16,36 +16,43 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 /**
- * ExportRecords exports one record category (or all) as a ZIP with manifest,
- * SHA-256 digests, README, and linked operation/error context.
+ * ExportRecords exports one record category (or "all") as a ZIP with manifest,
+ * SHA-256 digests, and README. For "error" or "operation" exports, matching
+ * counterpart records (same operation_id) are attached under context/ without
+ * being counted as primary records.
  */
 export function ExportRecords(operationID: string, category: string, startDate: string, endDate: string): $CancellablePromise<$models.ExportResult> {
     return $Call.ByID(3906347507, operationID, category, startDate, endDate);
 }
 
 /**
- * GetDataView returns the current data snapshot.
+ * GetDataView returns the current data-management snapshot: database status
+ * and size, instance count, per-category log stats, capacity usage, and last export.
  */
 export function GetDataView(): $CancellablePromise<$models.DataView> {
     return $Call.ByID(2768550906);
 }
 
 /**
- * GetLogExportInfo returns the live date range for one export category.
+ * GetLogExportInfo returns the live local-date range for one export category
+ * ("all" | "operation" | "error" | "runtime") computed from retained on-disk logs.
  */
 export function GetLogExportInfo(category: string): $CancellablePromise<$models.LogExportInfo> {
     return $Call.ByID(2908729493, category);
 }
 
 /**
- * RecordClientEvent records one frontend-originated event.
+ * RecordClientEvent records one frontend-originated event. Only an unknown
+ * category returns an error; write failures are counted via WriteErrors.
  */
 export function RecordClientEvent(input: $models.ClientEventInput): $CancellablePromise<void> {
     return $Call.ByID(2352367273, input);
 }
 
 /**
- * SetLogCapacity persists a new total log capacity and enforces it immediately.
+ * SetLogCapacity persists a new total log capacity (so it survives restarts)
+ * and enforces it immediately, removing the oldest records if current usage
+ * exceeds the new limit and surfacing any cleanup failure.
  */
 export function SetLogCapacity(operationID: string, bytes: number): $CancellablePromise<$models.LogCapacityView> {
     return $Call.ByID(1400594823, operationID, bytes);

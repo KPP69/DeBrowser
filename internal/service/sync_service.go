@@ -34,6 +34,8 @@ type SyncService struct {
 	windowOwnerPID     func(hwnd uintptr) int
 }
 
+// savedWindow records a window's pre-arrange placement together with its
+// process identity so RestoreSyncWindows can detect recycled HWNDs.
 type savedWindow struct {
 	InstanceID string
 	PID        int
@@ -41,6 +43,8 @@ type savedWindow struct {
 	Placement  winmgr.Placement
 }
 
+// NewSyncService creates a SyncService backed by instances for verified
+// process identity and loopback CDP ports.
 func NewSyncService(instances *InstanceService) *SyncService {
 	s := &SyncService{
 		instances:          instances,
@@ -51,6 +55,8 @@ func NewSyncService(instances *InstanceService) *SyncService {
 	return s
 }
 
+// ServiceShutdown tears down any active sync session when DeBrowser exits.
+// User-launched browser processes are left untouched.
 func (s *SyncService) ServiceShutdown() error {
 	if sess := s.current(); sess != nil {
 		s.teardown(sess, "")
@@ -58,6 +64,9 @@ func (s *SyncService) ServiceShutdown() error {
 	return nil
 }
 
+// Session lifecycle phases. Pausing is layered on top of syncRunning via
+// independent manual and system/dialog reasons so clearing a system pause
+// never clears a manual pause.
 const (
 	syncStopped  = "stopped"
 	syncStarting = "starting"
@@ -65,6 +74,9 @@ const (
 	syncStopping = "stopping"
 )
 
+// StartSync validates master and followers, connects over loopback CDP, maps
+// existing tabs, and begins mirroring. Per-follower failures do not abort the
+// session; a master failure tears everything down.
 func (s *SyncService) StartSync(operationID string, masterID string, followerIDs []string) (SyncStateView, error) {
 	op := beginOp(s.Auditor, operationID, "多开同步", "start", "instance", masterID)
 	view, err := s.start(masterID, followerIDs)
@@ -228,6 +240,8 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	return s.state(), nil
 }
 
+// PauseSync manually pauses the active session and purges/releases held
+// follower inputs.
 func (s *SyncService) PauseSync(operationID string) (SyncStateView, error) {
 	op := beginOp(s.Auditor, operationID, "多开同步", "pause", "", "")
 	sess := s.current()
@@ -245,6 +259,8 @@ func (s *SyncService) PauseSync(operationID string) (SyncStateView, error) {
 	return s.state(), nil
 }
 
+// ResumeSync re-verifies master and follower identities, clears manual pause,
+// and returns an error if a system or dialog pause still holds.
 func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 	op := beginOp(s.Auditor, operationID, "多开同步", "resume", "", "")
 	sess := s.current()
@@ -280,6 +296,7 @@ func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 	return s.state(), nil
 }
 
+// StopSync tears down the active sync session, if any, and returns the stopped state.
 func (s *SyncService) StopSync(operationID string) (SyncStateView, error) {
 	op := beginOp(s.Auditor, operationID, "多开同步", "stop", "", "")
 	if sess := s.current(); sess != nil {
@@ -339,6 +356,9 @@ func (s *SyncService) notifyStateChange() {
 	}
 }
 
+// teardownMasterGone handles master disconnect: if the master process itself
+// exited, enqueue targetclosed for all mapped tabs so follower teardown drains
+// and closes their counterpart tabs before disconnecting.
 func (s *SyncService) teardownMasterGone(sess *syncSession, reason string) {
 	gone := true
 	if s.instances != nil {
@@ -356,6 +376,7 @@ func (s *SyncService) teardownMasterGone(sess *syncSession, reason string) {
 	s.teardown(sess, reason)
 }
 
+// GetSyncState returns a snapshot of the current sync session state for the UI.
 func (s *SyncService) GetSyncState() (SyncStateView, error) { return s.state(), nil }
 
 func (s *SyncService) state() SyncStateView {

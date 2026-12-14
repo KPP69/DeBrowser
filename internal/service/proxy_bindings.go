@@ -16,6 +16,7 @@ const (
 	proxyListenerSpan = 1000
 )
 
+// ListBindings returns all instance-to-node bindings with resolved display names.
 func (s *ProxyService) ListBindings() ([]BindingView, error) {
 	ctx, cancel := proxyDBCtx()
 	defer cancel()

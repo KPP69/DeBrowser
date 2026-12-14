@@ -1,5 +1,6 @@
 // Package service contains the application services exposed to the
-// frontend through Wails bindings.
+// frontend through Wails bindings. Services are the sole boundary
+// between the UI and backend state.
 package service
 
 import (
@@ -21,6 +22,7 @@ import (
 const StatusEvent = "app:status"
 
 // Status is a point-in-time snapshot of the running foundation.
+// All paths come from the portable layout (see internal/paths).
 type Status struct {
 	Name          string `json:"name"`
 	Version       string `json:"version"`
@@ -43,7 +45,8 @@ type AppService struct {
 	db        *database.DB
 	log       *slog.Logger
 	startedAt time.Time
-	Auditor   *logging.System
+	// Auditor, when set, receives structured operation-audit records.
+	Auditor *logging.System
 
 	mu       sync.Mutex
 	settings settings.Settings
@@ -95,7 +98,8 @@ func (s *AppService) GetSettings() settings.Settings {
 	return s.settings
 }
 
-// SaveTheme persists a new appearance theme ("dark" | "light" | "warm").
+// SaveTheme persists a new appearance theme ("dark" | "light" | "warm")
+// to the portable settings file and records the operation under operationID.
 func (s *AppService) SaveTheme(operationID string, theme string) (settings.Settings, error) {
 	op := beginOp(s.Auditor, operationID, "设置", "settings.update_theme", "settings", "")
 	out, err := s.updateSettings(func(next *settings.Settings) { next.Theme = theme })
@@ -137,7 +141,9 @@ func (s *AppService) updateSettings(mutate func(*settings.Settings)) (settings.S
 	return next, nil
 }
 
-// ServiceShutdown is called by Wails during shutdown; main owns closing the DB.
+// ServiceShutdown is called by Wails during shutdown. It deliberately does
+// not close the database: main owns the DB handle and closes it only after
+// all background loops have stopped.
 func (s *AppService) ServiceShutdown() error {
 	s.log.Info("app service shutting down")
 	return nil

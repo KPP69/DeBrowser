@@ -15,10 +15,19 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+/**
+ * AddFileSource imports a local Clash/Mihomo YAML file chosen via
+ * SourceFilePicker, storing a private copy and removing it if DB insert fails.
+ */
 export function AddFileSource(operationID: string, name: string): $CancellablePromise<$models.SourceView> {
     return $Call.ByID(4140432451, operationID, name);
 }
 
+/**
+ * AddSubscriptionSource fetches and parses a Clash/Mihomo YAML subscription
+ * before writing to SQLite, so failed fetches or parses leave no partial rows.
+ * Fetch errors are URL-redacted before returning to callers or logs.
+ */
 export function AddSubscriptionSource(operationID: string, name: string, rawURL: string): $CancellablePromise<$models.SourceView> {
     return $Call.ByID(2544298460, operationID, name, rawURL);
 }
@@ -32,30 +41,57 @@ export function ClearBinding(operationID: string, instanceID: string): $Cancella
     return $Call.ByID(3016953835, operationID, instanceID);
 }
 
+/**
+ * DeleteSource deletes a proxy source, its nodes, and cascaded bindings.
+ * Post-commit file copy cleanup failures are logged; core reload failures are
+ * returned honestly so the UI knows a core restart is needed.
+ */
 export function DeleteSource(operationID: string, id: string): $CancellablePromise<void> {
     return $Call.ByID(3218598107, operationID, id);
 }
 
+/**
+ * GetCoreStatus returns the current Mihomo core status, probing the control API
+ * when a managed process is running.
+ */
 export function GetCoreStatus(): $CancellablePromise<$models.CoreStatusView> {
     return $Call.ByID(362664474);
 }
 
+/**
+ * ListBindings returns all instance-to-node bindings with resolved display names.
+ */
 export function ListBindings(): $CancellablePromise<$models.BindingView[] | null> {
     return $Call.ByID(42450507);
 }
 
+/**
+ * ListNodes returns all imported proxy nodes across all sources without
+ * exposing raw node credentials or ConfigJSON.
+ */
 export function ListNodes(): $CancellablePromise<$models.NodeView[] | null> {
     return $Call.ByID(1554052754);
 }
 
+/**
+ * ListSources returns all imported proxy sources with their node counts.
+ */
 export function ListSources(): $CancellablePromise<$models.SourceView[] | null> {
     return $Call.ByID(2630003097);
 }
 
+/**
+ * RefreshSource re-downloads a subscription source and reconciles its nodes.
+ * Failed fetches or parses preserve existing nodes and bindings untouched.
+ */
 export function RefreshSource(operationID: string, id: string): $CancellablePromise<$models.SourceView> {
     return $Call.ByID(1220340565, operationID, id);
 }
 
+/**
+ * ReimportFileSource lets the user pick a replacement YAML file for a local
+ * file source; cancelling or picking an invalid file leaves existing nodes intact.
+ */
 export function ReimportFileSource(operationID: string, id: string): $CancellablePromise<$models.SourceView> {
     return $Call.ByID(1017327082, operationID, id);
 }
@@ -70,14 +106,27 @@ export function SetBinding(operationID: string, instanceID: string, nodeID: stri
     return $Call.ByID(3388861640, operationID, instanceID, nodeID);
 }
 
+/**
+ * StartCore regenerates config.yaml and starts the managed Mihomo core.
+ * s.mu is released while mgr.Start blocks so StopCore can cancel startup and
+ * concurrent edits remain unblocked; any config edit during startup triggers a
+ * post-start reload (with partial-success warning if reload fails).
+ */
 export function StartCore(operationID: string): $CancellablePromise<$models.CoreStatusView> {
     return $Call.ByID(1301607864, operationID);
 }
 
+/**
+ * StopCore cancels any in-flight startup and stops the managed Mihomo core.
+ */
 export function StopCore(operationID: string): $CancellablePromise<$models.CoreStatusView> {
     return $Call.ByID(1661923802, operationID);
 }
 
+/**
+ * TestNodes runs an on-demand connectivity delay test for the given node IDs
+ * through the running Mihomo core without mutating stored state.
+ */
 export function TestNodes(operationID: string, nodeIDs: string[] | null): $CancellablePromise<$models.NodeTestResultView[] | null> {
     return $Call.ByID(2563959830, operationID, nodeIDs);
 }

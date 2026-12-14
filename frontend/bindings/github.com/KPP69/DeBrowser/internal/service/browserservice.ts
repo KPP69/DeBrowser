@@ -16,8 +16,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 /**
- * AddBrowserManually registers a user-picked browser executable path.
- * Registering the same path twice returns the existing registration.
+ * AddBrowserManually registers a user-picked browser executable path without
+ * probing or verifying the file. Registering the same path twice returns the
+ * existing registration instead of duplicating it.
  */
 export function AddBrowserManually(operationID: string): $CancellablePromise<$models.BrowserView> {
     return $Call.ByID(1109893093, operationID);
@@ -31,14 +32,16 @@ export function ListBrowsers(): $CancellablePromise<$models.BrowserView[] | null
 }
 
 /**
- * RemoveBrowserRegistration deletes only the database record (refused if referenced by instances).
+ * RemoveBrowserRegistration deletes only the database record (never the
+ * executable on disk) and refuses while any instance still references it.
  */
 export function RemoveBrowserRegistration(operationID: string, id: string): $CancellablePromise<void> {
     return $Call.ByID(1558303854, operationID, id);
 }
 
 /**
- * UpdateBrowserPath re-points one manual registration at a newly picked path.
+ * UpdateBrowserPath re-points one manual registration at a newly picked path,
+ * refusing to steal a path already held by another registration.
  */
 export function UpdateBrowserPath(operationID: string, id: string): $CancellablePromise<$models.BrowserView> {
     return $Call.ByID(2592547159, operationID, id);

@@ -9,8 +9,9 @@ import (
 	"unicode/utf8"
 )
 
-// The guard handler drops credential-bearing attributes and scrubs
-// error values before they reach the run/error log files.
+// deniedAttrKeys lists exact attribute keys dropped by guardHandler (credential
+// fields and filesystem paths that must not leak into exportable logs).
+// Substring matches from sensitiveMetaKeyParts are also dropped in sanitizeAttr.
 var deniedAttrKeys = map[string]bool{
 	"password": true, "passwd": true, "pwd": true,
 	"secret": true, "secrets": true, "secret_ref": true, "secretref": true,
@@ -98,7 +99,9 @@ func scrubCredentials(s string) string {
 	return s
 }
 
-// ScrubErrorText reduces an error message to a log-safe string.
+// ScrubErrorText reduces an error message to a log-safe string by stripping
+// explicit credentials, masking 48+ char token-like runs, and capping length
+// at 512 bytes on a valid UTF-8 boundary.
 func ScrubErrorText(s string) string {
 	if s == "" {
 		return ""
@@ -124,6 +127,10 @@ func truncateUTF8(s string, maxBytes int) string {
 	return s[:i]
 }
 
+// sanitizeAttr drops denied or sensitive-substring keys and scrubs remaining
+// values before they reach the log files. KindAny values are either scrubbed as
+// errors or formatted and credential-scrubbed so arbitrary structs/types cannot
+// smuggle credentials into logs.
 func sanitizeAttr(a slog.Attr) (slog.Attr, bool) {
 	key := toLowerASCII(a.Key)
 	if deniedAttrKeys[key] || isSensitiveMetaKey(key) {
@@ -215,6 +222,7 @@ func (h *teeHandler) WithGroup(name string) slog.Handler {
 	return &teeHandler{run: h.run.WithGroup(name), errs: h.errs.WithGroup(name), level: h.level}
 }
 
+// renameAttr maps slog's built-in time/msg keys to the JSONL schema's timestamp/event.
 func renameAttr(_ []string, a slog.Attr) slog.Attr {
 	switch a.Key {
 	case slog.TimeKey:

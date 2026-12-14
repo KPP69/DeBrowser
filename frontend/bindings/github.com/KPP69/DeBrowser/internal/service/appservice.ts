@@ -33,7 +33,8 @@ export function GetStatus(): $CancellablePromise<$models.Status> {
 }
 
 /**
- * SaveTheme persists a new appearance theme ("dark" | "light" | "warm").
+ * SaveTheme persists a new appearance theme ("dark" | "light" | "warm")
+ * to the portable settings file and records the operation under operationID.
  */
 export function SaveTheme(operationID: string, theme: string): $CancellablePromise<settings$0.Settings> {
     return $Call.ByID(3806798152, operationID, theme);

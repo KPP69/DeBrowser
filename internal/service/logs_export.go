@@ -36,7 +36,8 @@ type LogExportInfo struct {
 	RecordCount  int    `json:"recordCount"`
 }
 
-// GetLogExportInfo returns the live date range for one export category.
+// GetLogExportInfo returns the live local-date range for one export category
+// ("all" | "operation" | "error" | "runtime") computed from retained on-disk logs.
 func (s *DataService) GetLogExportInfo(category string) (LogExportInfo, error) {
 	cats, ok := logExportCategories[category]
 	if !ok {
@@ -59,6 +60,8 @@ func (s *DataService) GetLogExportInfo(category string) (LogExportInfo, error) {
 		}
 	}
 	if info.HasRecords {
+		// Convert to local time so YYYY-MM-DD bounds match parseExportRange
+		// and the UI's local date picker even when records carry UTC offsets.
 		info.EarliestDate = earliest.In(time.Local).Format("2006-01-02")
 		info.LatestDate = latest.In(time.Local).Format("2006-01-02")
 	}
@@ -82,7 +85,9 @@ func (s *DataService) capacityView() LogCapacityView {
 	}
 }
 
-// SetLogCapacity persists a new total log capacity and enforces it immediately.
+// SetLogCapacity persists a new total log capacity (so it survives restarts)
+// and enforces it immediately, removing the oldest records if current usage
+// exceeds the new limit and surfacing any cleanup failure.
 func (s *DataService) SetLogCapacity(operationID string, bytes int64) (LogCapacityView, error) {
 	op := beginOp(s.logs, operationID, "数据管理", "logs.set_capacity", "settings", "")
 	if bytes < logging.MinCapacityBytes || bytes > logging.MaxCapacityBytes {
@@ -119,7 +124,8 @@ type ClientEventInput struct {
 	Metadata    map[string]string `json:"metadata"`
 }
 
-// RecordClientEvent records one frontend-originated event.
+// RecordClientEvent records one frontend-originated event. Only an unknown
+// category returns an error; write failures are counted via WriteErrors.
 func (s *DataService) RecordClientEvent(input ClientEventInput) error {
 	switch input.Category {
 	case logging.EventCategoryOperation, logging.EventCategoryError, logging.EventCategoryRuntime:
@@ -146,8 +152,10 @@ func (s *DataService) RecordClientEvent(input ClientEventInput) error {
 	return nil
 }
 
-// ExportRecords exports one record category (or all) as a ZIP with manifest,
-// SHA-256 digests, README, and linked operation/error context.
+// ExportRecords exports one record category (or "all") as a ZIP with manifest,
+// SHA-256 digests, and README. For "error" or "operation" exports, matching
+// counterpart records (same operation_id) are attached under context/ without
+// being counted as primary records.
 func (s *DataService) ExportRecords(operationID string, category string, startDate string, endDate string) (ExportResult, error) {
 	op := beginOp(s.logs, operationID, "数据管理", "logs.export", "logs", category)
 	cats, ok := logExportCategories[category]
@@ -188,6 +196,7 @@ func (s *DataService) ExportRecords(operationID string, category string, startDa
 	return ExportResult{Path: summary.Path, Files: summary.Files, Bytes: summary.Bytes}, nil
 }
 
+// parseExportRange converts local YYYY-MM-DD bounds (empty = open) into an inclusive range.
 func parseExportRange(startDate, endDate string) (from, to time.Time, err error) {
 	if startDate != "" {
 		if from, err = time.ParseInLocation("2006-01-02", startDate, time.Local); err != nil {
@@ -208,7 +217,8 @@ func parseExportRange(startDate, endDate string) (from, to time.Time, err error)
 }
 
 // exportRecordsTo streams selected records into a same-directory temp ZIP,
-// validating JSON and scanning for secrets line by line.
+// redacting paths, validating JSON, and scanning for secrets line by line
+// (O(single line) memory). Any failure removes the temp file without touching dest.
 func (s *DataService) exportRecordsTo(dest string, category string, cats []string, from, to time.Time) (ExportSummary, error) {
 	exportedAt := time.Now()
 	tmp, err := os.CreateTemp(filepath.Dir(dest), ".logs-export-*.tmp")
@@ -304,6 +314,7 @@ func (s *DataService) exportRecordsTo(dest string, category string, cats []strin
 			primaryCounts[cat] = records
 		}
 	}
+	// Attach counterpart records sharing an operation_id; "all" already includes every stream.
 	if category == "error" || category == "operation" {
 		ctxCat := logging.EventCategoryOperation
 		if category == "operation" {

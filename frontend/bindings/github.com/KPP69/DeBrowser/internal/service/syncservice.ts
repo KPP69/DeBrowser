@@ -16,6 +16,11 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+/**
+ * ArrangeSyncWindows tiles the verified windows of instanceIDs on monitorID's
+ * work area, saving each window's pre-arrange placement once (with process
+ * identity) and refreshing the mirror baseline so mirroring does not undo it.
+ */
 export function ArrangeSyncWindows(operationID: string, instanceIDs: string[] | null, monitorID: number): $CancellablePromise<void> {
     return $Call.ByID(3619196690, operationID, instanceIDs, monitorID);
 }
@@ -28,30 +33,58 @@ export function GetSyncCandidates(): $CancellablePromise<$models.SyncCandidate[]
     return $Call.ByID(2682537635);
 }
 
+/**
+ * GetSyncState returns a snapshot of the current sync session state for the UI.
+ */
 export function GetSyncState(): $CancellablePromise<$models.SyncStateView> {
     return $Call.ByID(2179054590);
 }
 
+/**
+ * ListSyncMonitors enumerates connected displays for window arrangement.
+ */
 export function ListSyncMonitors(): $CancellablePromise<$models.SyncMonitor[] | null> {
     return $Call.ByID(897972822);
 }
 
+/**
+ * PauseSync manually pauses the active session and purges/releases held
+ * follower inputs.
+ */
 export function PauseSync(operationID: string): $CancellablePromise<$models.SyncStateView> {
     return $Call.ByID(739763575, operationID);
 }
 
+/**
+ * RestoreSyncWindows restores previously arranged windows after re-verifying
+ * each saved HWND's PID, process creation time, and current owner to guard
+ * against handle recycling. Dead-identity records are dropped; failed restores
+ * stay saved for retry.
+ */
 export function RestoreSyncWindows(operationID: string): $CancellablePromise<void> {
     return $Call.ByID(3035584872, operationID);
 }
 
+/**
+ * ResumeSync re-verifies master and follower identities, clears manual pause,
+ * and returns an error if a system or dialog pause still holds.
+ */
 export function ResumeSync(operationID: string): $CancellablePromise<$models.SyncStateView> {
     return $Call.ByID(1244477266, operationID);
 }
 
+/**
+ * StartSync validates master and followers, connects over loopback CDP, maps
+ * existing tabs, and begins mirroring. Per-follower failures do not abort the
+ * session; a master failure tears everything down.
+ */
 export function StartSync(operationID: string, masterID: string, followerIDs: string[] | null): $CancellablePromise<$models.SyncStateView> {
     return $Call.ByID(179008001, operationID, masterID, followerIDs);
 }
 
+/**
+ * StopSync tears down the active sync session, if any, and returns the stopped state.
+ */
 export function StopSync(operationID: string): $CancellablePromise<$models.SyncStateView> {
     return $Call.ByID(3456815841, operationID);
 }

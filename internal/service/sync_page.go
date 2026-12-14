@@ -24,13 +24,17 @@ type pageTracker struct {
 	onReady func(targetID string)
 
 	mu         sync.Mutex
-	sessions   map[string]string
-	bySession  map[string]string
-	mainFrames map[string]string
-	isoCtx     map[string]map[int]bool
-	attaching  map[string]*attachCall
-	ready      map[string]bool
-	visible    map[string]bool
+	sessions   map[string]string // targetID -> sessionID
+	bySession  map[string]string // reverse index (sessionID -> targetID) for O(1) event lookup
+	mainFrames map[string]string // targetID -> main frameID
+	// isoCtx records execution context IDs created for syncWorldName per session.
+	// Runtime.addBinding is registered globally so post-navigation contexts stay
+	// bound, and onBindingCalled admits only contexts in isoCtx so main-world
+	// page scripts cannot forge events.
+	isoCtx    map[string]map[int]bool
+	attaching map[string]*attachCall
+	ready     map[string]bool
+	visible   map[string]bool
 
 	log *slog.Logger
 }
@@ -202,6 +206,8 @@ func (t *pageTracker) attach(ctx context.Context, targetID string) (err error) {
 	t.sessions[targetID] = sid
 	t.bySession[sid] = targetID
 	t.mu.Unlock()
+	// Roll back half-attached targets with an independent context so detach
+	// still runs even if ctx was canceled mid-attach.
 	defer func() {
 		if err != nil {
 			dctx, dcancel := context.WithTimeout(context.Background(), 3*time.Second)

@@ -14,6 +14,9 @@ import (
 	"github.com/KPP69/DeBrowser/internal/store"
 )
 
+// requireInstanceAtRest gates destructive and rebinding operations: refuses
+// running, transient, and StatusUnknown instances, and checks profileLocked to
+// catch untracked browsers (e.g. self-restarted after an update).
 func (s *InstanceService) requireInstanceAtRest(inst model.Instance, action string) error {
 	switch s.effectiveStatus(inst) {
 	case model.StatusStopped, model.StatusError:
@@ -42,7 +45,8 @@ func (s *InstanceService) deleteInstanceRow(c context.Context, id string, delFn 
 	return nil
 }
 
-// DeleteInstance removes ONLY the instance's metadata (profile files kept).
+// DeleteInstance removes ONLY the instance's metadata record (profile files on
+// disk are kept untouched). Refuses if the instance is not verifiably at rest.
 func (s *InstanceService) DeleteInstance(operationID string, id string) error {
 	op := beginOp(s.Auditor, operationID, "浏览器实例", "instance.delete", "instance", id)
 	err := s.deleteInstance(id)
@@ -72,8 +76,10 @@ func (s *InstanceService) deleteInstance(id string) error {
 	return nil
 }
 
-// DeleteInstanceAndProfile verifies containment, quarantines the profile dir,
-// deletes the DB record (rolling back quarantine on DB failure), then wipes quarantine.
+// DeleteInstanceAndProfile safely removes both the instance record and its
+// profile directory: verifies containment, moves the directory to a quarantine
+// slot, deletes the DB row (rolling back the quarantine rename on DB failure),
+// and wipes the quarantine directory only after the DB row is gone.
 func (s *InstanceService) DeleteInstanceAndProfile(operationID string, id string) error {
 	op := beginOp(s.Auditor, operationID, "浏览器实例", "instance.delete_with_profile", "instance", id)
 	err := s.deleteInstanceAndProfile(id, op)
@@ -152,6 +158,7 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 	return nil
 }
 
+// removeAllWritable retries removal after clearing read-only bits on Windows profile files.
 func removeAllWritable(root string) error {
 	if err := os.RemoveAll(root); err == nil {
 		return nil
@@ -166,7 +173,8 @@ func removeAllWritable(root string) error {
 }
 
 // verifiedProfileTarget proves stored is strictly inside data/profiles, is not
-// a symlink/reparse point, and resolves strictly inside the resolved profiles root.
+// a symlink or Windows reparse point (isReparsePoint is fail-closed), and
+// resolves via resolveFinalPath strictly inside the resolved profiles root.
 func (s *InstanceService) verifiedProfileTarget(stored string) (string, error) {
 	cleanTarget := filepath.Clean(filepath.Join(s.layout.Data, filepath.FromSlash(stored)))
 	cleanProfiles := filepath.Clean(s.layout.Profiles)

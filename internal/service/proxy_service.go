@@ -78,6 +78,7 @@ type ProxyService struct {
 	delayNode         func(ctx context.Context, coreName string) (int, error)
 }
 
+// NewProxyService creates a ProxyService backed by db and the portable layout.
 func NewProxyService(db *database.DB, layout paths.Layout, log *slog.Logger) *ProxyService {
 	s := &ProxyService{
 		store:             store.New(db),
@@ -91,6 +92,9 @@ func NewProxyService(db *database.DB, layout paths.Layout, log *slog.Logger) *Pr
 	return s
 }
 
+// cancelAndWaitStart cancels any in-flight StartCore via cancelMu (without
+// holding s.mu) and waits for it to exit so StopCore and ServiceShutdown never
+// race with a startup running mgr.Start outside s.mu.
 func (s *ProxyService) cancelAndWaitStart() {
 	s.cancelMu.Lock()
 	cancel, done := s.startCancel, s.startDone
@@ -103,6 +107,8 @@ func (s *ProxyService) cancelAndWaitStart() {
 	}
 }
 
+// ServiceShutdown cancels any pending core start and stops the managed Mihomo
+// core when DeBrowser exits. User-launched browsers are never touched.
 func (s *ProxyService) ServiceShutdown() error {
 	s.cancelAndWaitStart()
 	s.mu.Lock()
@@ -116,6 +122,7 @@ func (s *ProxyService) ServiceShutdown() error {
 
 // --- views ---
 
+// CoreStatusView reports the Mihomo core's lifecycle state to the UI.
 type CoreStatusView struct {
 	Running  bool   `json:"running"`
 	Starting bool   `json:"starting"`
@@ -123,6 +130,8 @@ type CoreStatusView struct {
 	Message  string `json:"message"`
 }
 
+// SourceView is the UI-safe summary of an imported proxy source (subscription
+// URLs are never exposed).
 type SourceView struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -131,6 +140,7 @@ type SourceView struct {
 	CreatedAt string `json:"createdAt"`
 }
 
+// NodeView is the UI-safe summary of a proxy node (raw ConfigJSON is never exposed).
 type NodeView struct {
 	ID         string `json:"id"`
 	SourceID   string `json:"sourceId"`
@@ -139,6 +149,7 @@ type NodeView struct {
 	Type       string `json:"type"`
 }
 
+// BindingView describes one instance's proxy node binding and loopback port.
 type BindingView struct {
 	InstanceID string `json:"instanceId"`
 	NodeID     string `json:"nodeId"`
@@ -147,6 +158,7 @@ type BindingView struct {
 	ListenPort int    `json:"listenPort"`
 }
 
+// NodeTestResultView reports a single node's on-demand connectivity test result.
 type NodeTestResultView struct {
 	NodeID  string `json:"nodeId"`
 	OK      bool   `json:"ok"`
@@ -193,6 +205,8 @@ func (s *ProxyService) coreRunningLocked() bool {
 	return s.client().Version(ctx) == nil
 }
 
+// GetCoreStatus returns the current Mihomo core status, probing the control API
+// when a managed process is running.
 func (s *ProxyService) GetCoreStatus() CoreStatusView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -217,6 +231,10 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 	return CoreStatusView{Version: mihomo.CoreVersion}
 }
 
+// StartCore regenerates config.yaml and starts the managed Mihomo core.
+// s.mu is released while mgr.Start blocks so StopCore can cancel startup and
+// concurrent edits remain unblocked; any config edit during startup triggers a
+// post-start reload (with partial-success warning if reload fails).
 func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_start", "proxy_core", "")
 	s.mu.Lock()
@@ -268,6 +286,9 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	var postReloadMsg string
 	if err == nil && ctx.Err() == nil {
 		s.state = coreRunning
+		// If sources or bindings changed while mgr.Start ran outside s.mu,
+		// configGen advanced and the core booted with an older config.yaml;
+		// push a reload now and report any reload failure honestly in Message.
 		if s.configGen != gen {
 			rctx, rcancel := proxyDBCtx()
 			rerr := s.reloadLocked(rctx)
@@ -310,6 +331,7 @@ func (s *ProxyService) notifyStateChange() {
 	}
 }
 
+// StopCore cancels any in-flight startup and stops the managed Mihomo core.
 func (s *ProxyService) StopCore(operationID string) (CoreStatusView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_stop", "proxy_core", "")
 	defer s.notifyStateChange()
@@ -334,6 +356,8 @@ func coreNodeName(nodeID string) string    { return "n-" + nodeID }
 func (s *ProxyService) configPath() string { return filepath.Join(s.layout.Mihomo, "config.yaml") }
 func (s *ProxyService) sourcesDir() string { return filepath.Join(s.layout.Mihomo, "sources") }
 
+// regenerateLocked rewrites config.yaml from SQLite and bumps configGen.
+// Callers must hold s.mu.
 func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 	if err := s.initCoreLocked(); err != nil {
 		return err
@@ -369,6 +393,9 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 	return nil
 }
 
+// reloadLocked regenerates config.yaml and reloads the running core if up.
+// Callers must hold s.mu; a reload failure returns an explicit partial-success
+// message because the SQLite change has already committed.
 func (s *ProxyService) reloadLocked(ctx context.Context) error {
 	if err := s.regenerateLocked(ctx); err != nil {
 		return err

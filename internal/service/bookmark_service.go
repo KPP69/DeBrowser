@@ -29,6 +29,8 @@ type BookmarkService struct {
 	sessOrder []string
 }
 
+// NewBookmarkService creates a BookmarkService backed by db and instances
+// (which provides profile paths and stop-gate locks).
 func NewBookmarkService(db *database.DB, instances *InstanceService, logger *slog.Logger) *BookmarkService {
 	if logger == nil {
 		logger = slog.Default()
@@ -43,6 +45,7 @@ func NewBookmarkService(db *database.DB, instances *InstanceService, logger *slo
 
 // ---- library --------------------------------------------------------
 
+// CreateLibraryNodeInput describes a bookmark or folder to add to the library.
 type CreateLibraryNodeInput struct {
 	Kind     string  `json:"kind"`
 	Name     string  `json:"name"`
@@ -50,6 +53,7 @@ type CreateLibraryNodeInput struct {
 	ParentID *string `json:"parentId"`
 }
 
+// UpdateLibraryNodeInput describes edits or a reparenting move for a library node.
 type UpdateLibraryNodeInput struct {
 	ID       string  `json:"id"`
 	Name     string  `json:"name"`
@@ -57,6 +61,7 @@ type UpdateLibraryNodeInput struct {
 	ParentID *string `json:"parentId"`
 }
 
+// ListLibrary returns all library nodes in stable order; the caller assembles the tree.
 func (s *BookmarkService) ListLibrary() ([]model.BookmarkNode, error) {
 	c, cancel := ctx()
 	defer cancel()
@@ -89,6 +94,9 @@ func parentKey(p *string) string {
 	return *p
 }
 
+// checkParent verifies parentID points to an existing folder and walks ancestors
+// with a visited set to preserve the library DAG (preventing cycles and guarding
+// against any pre-existing corrupt cycle in storage).
 func checkParent(byID map[string]model.BookmarkNode, parentID *string, selfID string) error {
 	if parentID == nil {
 		return nil
@@ -127,6 +135,8 @@ func nextSortOrder(siblings []model.BookmarkNode) int {
 	return maxOrder + 1
 }
 
+// withLibraryTx runs library DAG checks, sort-order assignment, and mutations
+// inside a single SQLite transaction against a consistent node snapshot.
 func (s *BookmarkService) withLibraryTx(fn func(c context.Context, tx *store.Store, byID map[string]model.BookmarkNode, children map[string][]model.BookmarkNode) error) error {
 	c, cancel := ctx()
 	defer cancel()
@@ -140,6 +150,7 @@ func (s *BookmarkService) withLibraryTx(fn func(c context.Context, tx *store.Sto
 	})
 }
 
+// CreateLibraryNode adds a bookmark or folder to the SQLite library.
 func (s *BookmarkService) CreateLibraryNode(operationID string, input CreateLibraryNodeInput) (model.BookmarkNode, error) {
 	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.library_create", "bookmark_node", "")
 	node, err := s.createLibraryNode(input)
@@ -180,6 +191,7 @@ func (s *BookmarkService) createLibraryNode(input CreateLibraryNodeInput) (model
 	return created, err
 }
 
+// UpdateLibraryNode renames, retargets, or moves a library node.
 func (s *BookmarkService) UpdateLibraryNode(operationID string, input UpdateLibraryNodeInput) (model.BookmarkNode, error) {
 	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.library_update", "bookmark_node", input.ID)
 	node, err := s.updateLibraryNode(input)
@@ -219,6 +231,7 @@ func (s *BookmarkService) updateLibraryNode(input UpdateLibraryNodeInput) (model
 	return updated, err
 }
 
+// DeleteLibraryNodes removes the selected library nodes and any descendant subtrees.
 func (s *BookmarkService) DeleteLibraryNodes(operationID string, ids []string) (int, error) {
 	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.library_delete", "bookmark_node", "")
 	count, err := s.deleteLibraryNodes(ids)
@@ -271,6 +284,7 @@ func (s *BookmarkService) deleteLibraryNodes(ids []string) (int, error) {
 	return deleted, nil
 }
 
+// ReorderLibrary persists the child ordering under one folder (or root when parentID is nil).
 func (s *BookmarkService) ReorderLibrary(operationID string, parentID *string, orderedIDs []string) error {
 	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.library_reorder", "bookmark_node", "")
 	err := s.reorderLibrary(parentID, orderedIDs)
@@ -338,16 +352,18 @@ func (s *BookmarkService) listBookmarkInstances() ([]bookmarkInstanceInfo, error
 
 // ---- sync to instances ----------------------------------------------
 
+// SyncInstanceResult reports the outcome of syncing library bookmarks to one instance.
 type SyncInstanceResult struct {
 	InstanceID   string `json:"instanceId"`
 	InstanceName string `json:"instanceName"`
-	Status       string `json:"status"`
+	Status       string `json:"status"` // "success", "failed", or "skipped"
 	Added        int    `json:"added"`
 	Skipped      int    `json:"skipped"`
 	Failed       int    `json:"failed"`
 	Reason       string `json:"reason"`
 }
 
+// SyncBookmarksResult aggregates per-instance results from SyncBookmarks.
 type SyncBookmarksResult struct {
 	Instances        []SyncInstanceResult `json:"instances"`
 	SuccessInstances int                  `json:"successInstances"`
@@ -358,6 +374,9 @@ type SyncBookmarksResult struct {
 	FailedBookmarks  int                  `json:"failedBookmarks"`
 }
 
+// SyncBookmarks copies the selected library nodes (with folder subtrees) into
+// each target instance's bookmark bar. Instances are processed independently
+// under their stop-gate locks; running or unconfirmed instances are skipped.
 func (s *BookmarkService) SyncBookmarks(operationID string, nodeIDs []string, instanceIDs []string) (SyncBookmarksResult, error) {
 	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.sync", "browser_instance", "")
 	result, err := s.syncBookmarks(nodeIDs, instanceIDs)
@@ -387,6 +406,8 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 		}
 		selected[id] = true
 	}
+	// Keep only top-most selected nodes so a child inside a selected folder
+	// travels once with its ancestor instead of being duplicated at root level.
 	var tops []model.BookmarkNode
 	for _, n := range nodes {
 		if !selected[n.ID] {
@@ -438,6 +459,8 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 	return result, nil
 }
 
+// syncToInstance acquires the instance stop-gate lock before the profile lock
+// so the browser cannot launch while Bookmarks is read, written, and verified.
 func (s *BookmarkService) syncToInstance(instanceID string, tops []model.BookmarkNode, children map[string][]model.BookmarkNode) SyncInstanceResult {
 	unlock, inst, dir, gate, err := s.instances.lockBookmarkAccess(instanceID)
 	if unlock != nil {

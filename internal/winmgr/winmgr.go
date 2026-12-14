@@ -11,21 +11,26 @@ var (
 	errAmbiguousWindow = fmt.Errorf("实例存在多个候选窗口，无法唯一确认主窗口")
 )
 
+// Rect is a window rectangle; whether it is in screen or workspace coordinates
+// depends on the API producing or consuming it (never mix the two).
 type Rect struct {
 	X, Y, Width, Height int32
 }
 
+// Point is a 2D coordinate (minimized/maximized position in a Placement).
 type Point struct {
 	X, Y int32
 }
 
+// ShowCmd values mirror Win32 SW_SHOWNORMAL / SW_SHOWMINIMIZED / SW_SHOWMAXIMIZED.
 const (
 	ShowNormal    = 1
 	ShowMinimized = 2
 	ShowMaximized = 3
 )
 
-// Placement mirrors Win32 WINDOWPLACEMENT (NormalRect is in workspace coordinates).
+// Placement mirrors Win32 WINDOWPLACEMENT. NormalRect is in workspace coordinates
+// and is only valid with SetPlacement, never SetWindowRect.
 type Placement struct {
 	NormalRect  Rect
 	MinPosition Point
@@ -34,6 +39,7 @@ type Placement struct {
 	Flags       uint32
 }
 
+// Monitor describes one display's work area in screen coordinates and DPI.
 type Monitor struct {
 	ID        int
 	Primary   bool
@@ -42,6 +48,8 @@ type Monitor struct {
 	DeviceKey string
 }
 
+// WindowInfo describes one visible top-level window of a process, used for
+// main-window disambiguation.
 type WindowInfo struct {
 	HWND      uintptr
 	ClassName string
@@ -49,17 +57,37 @@ type WindowInfo struct {
 	Area      int64
 }
 
-func PlacementsEqual(a, b Placement) bool              { return a == b }
-func GetPlacement(hwnd uintptr) (Placement, error)     { return getPlacement(hwnd) }
-func SetPlacement(hwnd uintptr, p Placement) error     { return setPlacement(hwnd, p) }
-func WindowScreenRect(hwnd uintptr) (Rect, error)      { return windowScreenRect(hwnd) }
-func SetWindowRect(hwnd uintptr, r Rect) error         { return setWindowRect(hwnd, r) }
-func WindowOwnerPID(hwnd uintptr) int                  { return windowOwnerPID(hwnd) }
-func ListMonitors() ([]Monitor, error)                 { return listMonitors() }
+// PlacementsEqual reports whether two Placement values are identical.
+func PlacementsEqual(a, b Placement) bool { return a == b }
+
+// GetPlacement reads a window's Win32 WINDOWPLACEMENT (workspace coordinates).
+func GetPlacement(hwnd uintptr) (Placement, error) { return getPlacement(hwnd) }
+
+// SetPlacement applies a WINDOWPLACEMENT via SetWindowPlacement (workspace
+// coordinates). Used for state changes (maximize/restore); whether Windows
+// changes foreground focus is a platform limitation.
+func SetPlacement(hwnd uintptr, p Placement) error { return setPlacement(hwnd, p) }
+
+// WindowScreenRect returns a window's bounding rectangle in screen coordinates.
+func WindowScreenRect(hwnd uintptr) (Rect, error) { return windowScreenRect(hwnd) }
+
+// SetWindowRect moves/resizes a window to a screen-coordinate rectangle without
+// activating it or changing its Z-order (SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER).
+func SetWindowRect(hwnd uintptr, r Rect) error { return setWindowRect(hwnd, r) }
+
+// WindowOwnerPID returns the PID owning hwnd, or 0 if the window is invalid.
+func WindowOwnerPID(hwnd uintptr) int { return windowOwnerPID(hwnd) }
+
+// ListMonitors enumerates displays with screen-coordinate work areas and DPI.
+func ListMonitors() ([]Monitor, error) { return listMonitors() }
+
+// ListProcessWindows returns the visible top-level windows owned by pid.
 func ListProcessWindows(pid int) ([]WindowInfo, error) { return listProcessWindows(pid) }
 
 // PlanWindowMirror decides how a follower window mirrors the master while
-// keeping workspace (WINDOWPLACEMENT) and screen (SetWindowPos) coordinates apart.
+// keeping workspace (WINDOWPLACEMENT) and screen (SetWindowPos) coordinates apart:
+// master minimized is a no-op; both normal mirrors masterScreen non-activating;
+// any state change applies master's full Placement.
 func PlanWindowMirror(master Placement, masterScreen Rect, follower Placement) (screen *Rect, placement *Placement) {
 	if master.ShowCmd == ShowMinimized {
 		return nil, nil
@@ -72,7 +100,9 @@ func PlanWindowMirror(master Placement, masterScreen Rect, follower Placement) (
 	return nil, &p
 }
 
-// PlanArrange decides how one window reaches a target screen rectangle.
+// PlanArrange decides how one window reaches a target screen rectangle:
+// already normal applies target directly (no-op if equal); maximized/minimized
+// restores to normal using its own workspace Placement first, then applies target.
 func PlanArrange(current Placement, currentScreen Rect, target Rect) (restore *Placement, screen *Rect) {
 	if current.ShowCmd == ShowNormal {
 		if currentScreen == target {

@@ -14,6 +14,7 @@ type SyncMonitor struct {
 	Label   string `json:"label"`
 }
 
+// ListSyncMonitors enumerates connected displays for window arrangement.
 func (s *SyncService) ListSyncMonitors() ([]SyncMonitor, error) {
 	monitors, err := winmgr.ListMonitors()
 	if err != nil {
@@ -61,6 +62,9 @@ func (s *SyncService) defaultVerifySavedWindow(hwnd uintptr, rec savedWindow) bo
 	return info.PID == rec.PID && info.ProcessCreateAt == rec.CreatedAt && winmgr.WindowOwnerPID(hwnd) == rec.PID
 }
 
+// ArrangeSyncWindows tiles the verified windows of instanceIDs on monitorID's
+// work area, saving each window's pre-arrange placement once (with process
+// identity) and refreshing the mirror baseline so mirroring does not undo it.
 func (s *SyncService) ArrangeSyncWindows(operationID string, instanceIDs []string, monitorID int) error {
 	op := beginOp(s.Auditor, operationID, "多开同步", "arrange", "", "")
 	err := s.arrange(instanceIDs, monitorID)
@@ -136,6 +140,10 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 	return nil
 }
 
+// RestoreSyncWindows restores previously arranged windows after re-verifying
+// each saved HWND's PID, process creation time, and current owner to guard
+// against handle recycling. Dead-identity records are dropped; failed restores
+// stay saved for retry.
 func (s *SyncService) RestoreSyncWindows(operationID string) error {
 	op := beginOp(s.Auditor, operationID, "多开同步", "restore", "", "")
 	err := s.restore()
@@ -190,6 +198,9 @@ func planArrange(current winmgr.Placement, currentScreen, target winmgr.Rect) (*
 	return winmgr.PlanArrange(current, currentScreen, target)
 }
 
+// startMirror captures the master window's initial geometry as baseline before
+// starting the 300ms poll loop, so pre-existing layout is not mistaken for a
+// change and stacked onto followers.
 func (s *SyncService) startMirror(sess *syncSession) {
 	masterHWND, _, err := s.resolveWindow(sess.masterID)
 	if err != nil || masterHWND == 0 {
@@ -237,6 +248,8 @@ func (sess *syncSession) noteMasterGeometry(pl winmgr.Placement, scr winmgr.Rect
 	return true
 }
 
+// refreshMirrorBaseline re-reads the master's post-layout geometry while winMu
+// is held by arrange/restore so the next mirror tick does not fight the layout.
 func (s *SyncService) refreshMirrorBaseline() {
 	sess := s.current()
 	if sess == nil {

@@ -25,6 +25,12 @@ const (
 )
 
 // InstanceService is the browser-instance management service exposed over Wails.
+//
+// Status semantics: persisted Instance.Status reflects verified process facts
+// (launch, observed exit, startup reconciliation). Transient states (starting,
+// stopping) and unverified holds (StatusUnknown) live in memory and overlay
+// reads, so a crash mid-transition falls back to the last verified state.
+//
 // Lock order: fileLock -> nameMu -> rtMu.
 type InstanceService struct {
 	store    *store.Store
@@ -32,11 +38,15 @@ type InstanceService struct {
 	log      *slog.Logger
 	launcher runner.Launcher
 
+	// Runtime state guarded by rtMu: live tracked watchers, in-flight
+	// starting/stopping transitions, and StatusUnknown safety holds.
 	rtMu       sync.Mutex
 	procs      map[string]*procWatch
 	transient  map[string]model.InstanceStatus
 	unverified map[string]unverifiedKind
 
+	// fileLock serializes profile-folder operations (start, rename/delete,
+	// bookmark R/W) per instance; nameMu serializes instance name uniqueness.
 	fileMu   sync.Mutex
 	fileLock map[string]*keyedMutex
 	nameMu   sync.Mutex
@@ -46,11 +56,15 @@ type InstanceService struct {
 	watchWG         sync.WaitGroup
 	reconcileEvents []reconcileEvent
 
-	Auditor           *logging.System
+	// Auditor, when set, receives structured operation records for mutations.
+	Auditor *logging.System
+	// ProxyPortFor resolves the loopback proxy port for a starting instance
+	// (0 = direct), or returns an error refusing launch if a bound proxy is down.
 	ProxyPortFor      func(instanceID string) (int, error)
 	onInstanceDeleted func(ctx context.Context, instanceID string)
-	OnStateChange     func()
-	deleteRecord      func(ctx context.Context, id string) error
+	// OnStateChange notifies listeners (e.g. Wails events) when instance state changes.
+	OnStateChange func()
+	deleteRecord  func(ctx context.Context, id string) error
 }
 
 // NewInstanceService builds the service and reconciles persisted statuses against live processes.
@@ -136,7 +150,8 @@ func (s *InstanceService) hydrateInstance(c context.Context, in model.Instance) 
 	return one[0]
 }
 
-// ListInstances returns all instances in display order.
+// ListInstances returns all instances in display order with resolved kernel
+// paths and effective runtime statuses overlaid.
 func (s *InstanceService) ListInstances() ([]model.Instance, error) {
 	c, cancel := ctx()
 	defer cancel()
@@ -192,7 +207,8 @@ func (s *InstanceService) resolveKernelPaths(c context.Context, list []model.Ins
 	}
 }
 
-// CreateInstance creates an instance (recorded).
+// CreateInstance validates input, allocates/binds the profile directory, and
+// persists a new instance record (rolling back any newly created dir on failure).
 func (s *InstanceService) CreateInstance(operationID string, input CreateInstanceInput) (model.Instance, error) {
 	op := beginOp(s.Auditor, operationID, "浏览器实例", "instance.create", "instance", "")
 	inst, err := s.createInstance(input, op)
@@ -276,7 +292,9 @@ func (s *InstanceService) createInstance(input CreateInstanceInput, op *logging.
 	return created, nil
 }
 
-// UpdateInstance updates an instance (recorded).
+// UpdateInstance updates an instance's metadata, kernel association, and
+// optional profile rename/swap (requiring the instance to be at rest for
+// profile changes and rolling back a rename if the DB update fails).
 func (s *InstanceService) UpdateInstance(operationID string, input UpdateInstanceInput) (model.Instance, error) {
 	op := beginOp(s.Auditor, operationID, "浏览器实例", "instance.update", "instance", input.ID)
 	inst, err := s.updateInstance(input, op)

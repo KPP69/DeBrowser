@@ -77,6 +77,8 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 	persisted := w.persisted
 	stopAsked := w.stopAsked
 	if persisted {
+		// Hold StatusStopping across DB exit cleanup so a concurrent StartInstance
+		// cannot persist a fresh running record that this cleanup would then delete.
 		s.transient[instanceID] = model.StatusStopping
 	}
 	s.rtMu.Unlock()
@@ -109,6 +111,11 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 	}
 }
 
+// detachWatch atomically removes w from s.procs while leaving its watcher
+// goroutine running. It returns alreadyExited=true when watchProcess has
+// already observed exit (before w.persisted was flipped), telling the caller
+// that the watcher will not run persisted cleanup and the caller must clean up
+// any runtime hold record itself.
 func (s *InstanceService) detachWatch(id string, w *procWatch, persisted bool) bool {
 	s.rtMu.Lock()
 	defer s.rtMu.Unlock()
@@ -124,6 +131,11 @@ func (s *InstanceService) detachWatch(id string, w *procWatch, persisted bool) b
 	return false
 }
 
+// holdUnconfirmedInstance freezes an instance whose browser may still be alive
+// in StatusUnknown (unverifiedSession) and writes a durable runtime record so
+// the next startup reconciles it instead of assuming stopped. createdAt is 0
+// when launch tracking failed (making full re-adoption impossible across restarts);
+// a non-nil error means durability failed and only the in-memory hold is active.
 func (s *InstanceService) holdUnconfirmedInstance(c context.Context, inst model.Instance, exe string, pid int, createdAt int64) error {
 	s.rtMu.Lock()
 	s.unverified[inst.ID] = unverifiedSession
@@ -150,6 +162,7 @@ func (s *InstanceService) holdUnconfirmedInstance(c context.Context, inst model.
 	return nil
 }
 
+// clearUnverifiedMark lifts the in-memory StatusUnknown hold for id.
 func (s *InstanceService) clearUnverifiedMark(id string) {
 	s.rtMu.Lock()
 	delete(s.unverified, id)

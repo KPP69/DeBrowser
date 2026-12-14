@@ -23,7 +23,8 @@ func (s *InstanceService) noteReconcile(instanceID, action, status, detail strin
 	})
 }
 
-// ReportReconciliation flushes startup reconciliation outcomes into the unified record.
+// ReportReconciliation flushes startup reconciliation outcomes buffered during
+// NewInstanceService (before Auditor is wired) into the unified record.
 func ReportReconciliation(s *InstanceService) {
 	if s.Auditor == nil {
 		return
@@ -38,6 +39,10 @@ func ReportReconciliation(s *InstanceService) {
 	s.reconcileEvents = nil
 }
 
+// reconcileRuntimeAtStartup resets stale "running" rows that have no runtime
+// record to "stopped", then verifies each persisted runtime record against the
+// live OS process: confirmed processes are re-attached, disproved ones are
+// cleared, and unverifiable ones enter the StatusUnknown safety hold.
 func (s *InstanceService) reconcileRuntimeAtStartup(c context.Context) error {
 	if n, err := s.store.ReconcileInstanceStatuses(c); err != nil {
 		return err
@@ -63,7 +68,10 @@ const (
 	verifyUnknown                        // exists (or may exist) but cannot be confirmed
 )
 
-// verifyRecordedProcess checks all 4 signals: PID + CreatedAt + ExecutablePath + exact --user-data-dir.
+// verifyRecordedProcess checks all 4 identity signals: PID, CreatedAt,
+// ExecutablePath, and exact --user-data-dir. A signal that disproves ownership
+// returns verifyNotOurs; any signal that cannot be read caps the result at
+// verifyUnknown (never adopted, never closed).
 func (s *InstanceService) verifyRecordedProcess(rt model.InstanceRuntime) (verifyOutcome, runner.Process, int) {
 	if rt.Platform != "" && rt.Platform != runtime.GOOS {
 		return verifyUnknown, nil, 0
@@ -77,6 +85,8 @@ func (s *InstanceService) verifyRecordedProcess(rt model.InstanceRuntime) (verif
 	}
 	unprovable := false
 	if rt.ProcessCreatedAt <= 0 {
+		// Creation time was never captured (launch tracking failed): PID reuse
+		// cannot be ruled out, so the process can be disproved below but never confirmed.
 		unprovable = true
 	} else if info.CreatedAt != rt.ProcessCreatedAt {
 		return verifyNotOurs, nil, 0
@@ -110,6 +120,8 @@ func (s *InstanceService) verifyRecordedProcess(rt model.InstanceRuntime) (verif
 	return verifyConfirmed, proc, runner.RemoteDebuggingPortArg(info.CommandLine)
 }
 
+// commandLineUsesDir checks exact equality on the parsed --user-data-dir value
+// (never substring matching, so P-10 never matches P-1).
 func commandLineUsesDir(commandLine, absDir string) bool {
 	value, ok := runner.UserDataDirArg(commandLine)
 	return ok && strings.EqualFold(filepath.Clean(value), filepath.Clean(absDir))
@@ -145,6 +157,8 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		s.noteReconcile(inst.ID, action, logging.StatusSuccess, "")
 		s.log.Info("instance runtime record cleared at startup", "id", inst.ID, "outcome", int(outcome))
 	case verifyUnknown:
+		// Keep runtime record and persisted status intact; mark unverifiedStartup so
+		// effective status is StatusUnknown until lazy recovery or next startup.
 		s.rtMu.Lock()
 		s.unverified[inst.ID] = unverifiedStartup
 		s.rtMu.Unlock()
@@ -153,6 +167,9 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 	}
 }
 
+// tryRecoverUnverified lazily re-runs reconciliation for an unverifiedStartup
+// instance so it can recover without restarting DeBrowser once the process
+// exits or becomes verifiable.
 func (s *InstanceService) tryRecoverUnverified(c context.Context, id string) {
 	rt, err := s.store.GetInstanceRuntime(c, id)
 	if err != nil {
@@ -164,6 +181,8 @@ func (s *InstanceService) tryRecoverUnverified(c context.Context, id string) {
 	s.reconcileOne(c, rt)
 }
 
+// effectiveStatus overlays in-memory runtime truth (transient -> procs -> unverified)
+// onto the persisted status.
 func (s *InstanceService) effectiveStatus(inst model.Instance) model.InstanceStatus {
 	s.rtMu.Lock()
 	defer s.rtMu.Unlock()

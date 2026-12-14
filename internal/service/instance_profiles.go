@@ -63,6 +63,7 @@ func (s *InstanceService) diskProfileFolders() (map[string]string, error) {
 			continue
 		}
 		info, err := e.Info()
+		// Skip non-directories, symlinks, and Windows reparse points (fail-closed).
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 ||
 			isReparsePoint(filepath.Join(s.layout.Profiles, name)) {
 			continue
@@ -133,6 +134,9 @@ func (s *InstanceService) allocateDefaultProfile(c context.Context) (string, str
 	return "", "", fmt.Errorf("无法分配默认实例文件编号")
 }
 
+// availableProfiles returns profile folders on disk that are unbound in DB,
+// have no active runtime record, pass name validation, and are not locked by
+// an untracked/self-restarted browser.
 func (s *InstanceService) availableProfiles(c context.Context) ([]model.ProfileDirInfo, error) {
 	bound, err := s.boundProfileFolders(c)
 	if err != nil {
@@ -166,7 +170,8 @@ func (s *InstanceService) availableProfiles(c context.Context) ([]model.ProfileD
 	return out, nil
 }
 
-// ListAvailableProfiles returns the instance files safe to bind right now.
+// ListAvailableProfiles returns existing unbound, unlocked profile directories
+// under data/profiles that are safe to attach to an instance.
 func (s *InstanceService) ListAvailableProfiles() ([]model.ProfileDirInfo, error) {
 	c, cancel := ctx()
 	defer cancel()

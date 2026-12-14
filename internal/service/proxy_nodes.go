@@ -116,6 +116,8 @@ func normalizeYAMLValue(v any) (any, bool, error) {
 	}
 }
 
+// looksLikeURIList detects URI-list or Base64 subscription payloads so they can
+// be rejected with a clear message instead of a generic YAML parse error.
 func looksLikeURIList(data []byte) bool {
 	trimmed := bytes.TrimSpace(data)
 	if bytes.HasPrefix(trimmed, []byte("{")) || bytes.Contains(trimmed, []byte("proxies:")) || bytes.Contains(trimmed, []byte(`"proxies":`)) {
@@ -127,6 +129,8 @@ func looksLikeURIList(data []byte) bool {
 	return !bytes.ContainsAny(trimmed, "\n ") && len(trimmed) > 64
 }
 
+// ListNodes returns all imported proxy nodes across all sources without
+// exposing raw node credentials or ConfigJSON.
 func (s *ProxyService) ListNodes() ([]NodeView, error) {
 	ctx, cancel := proxyDBCtx()
 	defer cancel()
@@ -156,6 +160,8 @@ func (s *ProxyService) ListNodes() ([]NodeView, error) {
 	return out, nil
 }
 
+// TestNodes runs an on-demand connectivity delay test for the given node IDs
+// through the running Mihomo core without mutating stored state.
 func (s *ProxyService) TestNodes(operationID string, nodeIDs []string) ([]NodeTestResultView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.node_test", "proxy_node", "")
 	results, err := s.testNodes(nodeIDs)
@@ -171,6 +177,8 @@ func (s *ProxyService) testNodes(nodeIDs []string) ([]NodeTestResultView, error)
 	if len(nodeIDs) == 0 {
 		return results, nil
 	}
+	// Snapshot running state and delay hook under s.mu, then release before
+	// running network probes so other proxy operations are not blocked.
 	s.mu.Lock()
 	if err := s.initCoreLocked(); err != nil {
 		s.mu.Unlock()

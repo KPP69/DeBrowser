@@ -26,9 +26,12 @@ type syncSession struct {
 	phase        string
 	manualPaused bool
 	systemPauses map[string]bool
-	dialogs      map[string]struct{} // key: scope + "/" + targetID
-	tornDown     bool
-	failReason   string
+	// dialogs tracks open JS dialogs per scope/targetID ("master/<tid>" or
+	// "<followerID>/<tid>") so closing one dialog or dropping one tab/follower
+	// clears only its own pause entry without unpausing other open dialogs.
+	dialogs    map[string]struct{}
+	tornDown   bool
+	failReason string
 
 	viewportRefreshing atomic.Bool
 
@@ -91,6 +94,9 @@ func (sess *syncSession) phaseStatus() (code, label string) {
 	return syncStopped, "已停止"
 }
 
+// withPauseTransition mutates pause state under sess.mu and runs edge-triggered
+// side effects only when the aggregate paused state actually flips: purge and
+// release inputs on pause, or re-sync active target on unpause.
 func (sess *syncSession) withPauseTransition(mutate func()) {
 	sess.mu.Lock()
 	was := sess.pausedLocked()
@@ -199,8 +205,10 @@ func (sess *syncSession) followerByID(id string) *followerWorker {
 	return sess.followers[id]
 }
 
-// dispatch fans one master page event out to every healthy follower,
-// deduplicating the Chromium compositionend+input twin once.
+// dispatch fans one master page event out to every healthy follower.
+// Chromium emits a trailing "input" event with identical text immediately after
+// "compositionend"; compPending/compText suppresses only that single matching
+// twin and resets on any non-input event so subsequent identical typing is kept.
 func (sess *syncSession) dispatch(ev PageEvent) {
 	if !sess.live() {
 		return
@@ -262,6 +270,8 @@ func (sess *syncSession) offerTarget(tid string) {
 	})
 }
 
+// refreshActive pauses sync under reason "target" whenever 0 or >1 master tabs
+// report visible (never guessing), and activates/refreshes viewports on change.
 func (sess *syncSession) refreshActive() {
 	if sess.masterTrack == nil {
 		return

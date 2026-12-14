@@ -243,6 +243,8 @@ func (w *followerWorker) dropMapping(masterTarget string) {
 	w.mu.Unlock()
 }
 
+// closeTargetBestEffort uses an independent short-lived context so cleanup of
+// half-created targets still completes even when the caller's ctx is canceled.
 func (w *followerWorker) closeTargetBestEffort(targetID string, forget bool) {
 	cctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	_, _ = w.client.Call(cctx, "", "Target.closeTarget", targetIDParam{TargetID: targetID})
@@ -253,7 +255,9 @@ func (w *followerWorker) closeTargetBestEffort(targetID string, forget bool) {
 }
 
 // ensureTarget returns the follower target for masterTarget, creating it at
-// most once (single-flight). Half-created targets are closed on failure.
+// most once (single-flight). Writing mapping, removing creating, and closing
+// c.done happen atomically under w.mu so concurrent callers never observe a gap
+// and spawn a duplicate follower tab.
 func (w *followerWorker) ensureTarget(ctx context.Context, masterTarget, url string) (string, error) {
 	w.mu.Lock()
 	if t, ok := w.mapping[masterTarget]; ok {
@@ -386,6 +390,8 @@ func (w *followerWorker) dispatch(ctx context.Context, ev PageEvent) {
 	if w.isFailed() && ev.Kind != "targetclosed" {
 		return
 	}
+	// targetclosed uses an independent context so tab teardown still reaches
+	// the follower even after the session ctx has been canceled.
 	parentCtx := ctx
 	if ev.Kind == "targetclosed" {
 		parentCtx = context.Background()
@@ -425,6 +431,9 @@ func (w *followerWorker) closeMappedTarget(ctx context.Context, masterTarget str
 	w.track.Forget(ft)
 }
 
+// drainPendingCloses runs as the dispatch loop exits, using an independent
+// context to execute queued targetclosed events and release held inputs before
+// w.client.Close() without replaying other queued events.
 func (w *followerWorker) drainPendingCloses() {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -501,6 +510,8 @@ func (w *followerWorker) inputsLocked(ft string) *targetInputs {
 	return st
 }
 
+// recordButton tracks pressed mouse buttons in a 5-bit mask; indices outside
+// [0, 5) are ignored to match cdpMouseButtons and prevent out-of-range shifts.
 func (w *followerWorker) recordButton(ft string, button int, down bool) {
 	if button < 0 || button >= 5 {
 		return
@@ -598,8 +609,10 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 		})
 	case "keydown", "keyup":
 		if ev.Code == "ContextMenu" {
-			return
+			return // menu key opens native context menu on follower
 		}
+		// Key events omit text intentionally: characters are inserted once via
+		// Input.insertText on input/compositionend events.
 		typ := "keyDown"
 		if ev.Kind == "keyup" {
 			typ = "keyUp"
@@ -633,6 +646,8 @@ func (w *followerWorker) releaseTargetInputs(ctx context.Context, ft string) {
 	if !ok {
 		return
 	}
+	// Independent context so held keys/buttons are still released when the
+	// session context is already canceled during teardown.
 	cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	for code := range st.keys {

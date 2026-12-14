@@ -18,9 +18,10 @@ import (
 	"time"
 )
 
+// FileName is the bookmarks document name inside a profile root.
 const (
 	FileName   = "Bookmarks"
-	backupName = "Bookmarks.debwbak"
+	backupName = "Bookmarks.debwbak" // single rolling recovery copy replaced on each save
 )
 
 // File is one parsed bookmarks document.
@@ -30,7 +31,9 @@ type File struct {
 	maxID int
 }
 
-// Parse decodes and validates a single-value Chromium Bookmarks JSON document.
+// Parse decodes and validates a single-value Chromium Bookmarks JSON document,
+// rejecting trailing data, malformed nodes, or duplicate non-empty node IDs.
+// Numbers decode as json.Number so 64-bit Chrome timestamps keep exact digits.
 func Parse(data []byte) (*File, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -89,6 +92,8 @@ func validateRoots(roots map[string]any) (int, error) {
 	return maxID, nil
 }
 
+// validateNode recursively validates node structure, enforces unique non-empty
+// node IDs across the document, and tracks the highest numeric ID for nextID.
 func validateNode(n map[string]any, maxID *int, seenIDs map[string]struct{}) error {
 	if id := strField(n, "id"); id != "" {
 		if _, dup := seenIDs[id]; dup {
@@ -161,13 +166,23 @@ func strField(n map[string]any, key string) string {
 	return s
 }
 
-func TypeOf(n map[string]any) string     { return strField(n, "type") }
-func NameOf(n map[string]any) string     { return strField(n, "name") }
-func URLOf(n map[string]any) string      { return strField(n, "url") }
-func nodeType(n map[string]any) string   { return TypeOf(n) }
-func nodeID(n map[string]any) string     { return strField(n, "id") }
+// TypeOf returns the node's Chromium type ("url" or "folder").
+func TypeOf(n map[string]any) string { return strField(n, "type") }
+
+// NameOf returns the node's display name.
+func NameOf(n map[string]any) string { return strField(n, "name") }
+
+// URLOf returns the url node's target URL.
+func URLOf(n map[string]any) string { return strField(n, "url") }
+
+func nodeType(n map[string]any) string { return TypeOf(n) }
+func nodeID(n map[string]any) string   { return strField(n, "id") }
+
+// SetName renames a node in place.
 func SetName(n map[string]any, s string) { n["name"] = s }
-func SetURL(n map[string]any, s string)  { n["url"] = s }
+
+// SetURL rewrites a url node's target URL in place.
+func SetURL(n map[string]any, s string) { n["url"] = s }
 
 // Children returns the folder's child nodes (nil for url nodes).
 func Children(n map[string]any) []map[string]any {
@@ -212,6 +227,7 @@ func ChildHasURL(folder map[string]any, url string) bool {
 	return false
 }
 
+// chromeTime formats t as Chromium's epoch timestamp (microseconds since 1601-01-01).
 func chromeTime(t time.Time) string {
 	const epochOffsetMicros = 11644473600000000
 	return strconv.FormatInt(t.UnixMicro()+epochOffsetMicros, 10)
@@ -418,6 +434,8 @@ func RemoveFromParent(parent, node map[string]any) bool {
 
 // ---- file IO --------------------------------------------------------
 
+// ErrNotChromium reports that a profile's Bookmarks file cannot be confirmed
+// as Chromium's native format (for strict Load, notably when the file is absent).
 var ErrNotChromium = errors.New("chromebookmarks: cannot confirm Chromium bookmarks format")
 
 func loadFile(profileDir string, allowMissing bool) (*File, error) {
@@ -434,7 +452,12 @@ func loadFile(profileDir string, allowMissing bool) (*File, error) {
 	return Parse(data)
 }
 
-func Load(profileDir string) (*File, error)        { return loadFile(profileDir, false) }
+// Load reads and validates the profile's Bookmarks file, returning ErrNotChromium
+// if absent so callers never blindly invent or overwrite an unconfirmed file.
+func Load(profileDir string) (*File, error) { return loadFile(profileDir, false) }
+
+// LoadOrEmpty reads and validates the profile's Bookmarks file, returning
+// EmptyFile when absent (a freshly used profile) while still failing on corruption.
 func LoadOrEmpty(profileDir string) (*File, error) { return loadFile(profileDir, true) }
 
 // EmptyFile returns a fresh, empty bookmarks document with standard Chromium roots.
@@ -505,12 +528,15 @@ func replaceFile(dir, target string, data []byte, syncFile bool) error {
 	return nil
 }
 
-// Save validates, serializes, backs up the existing file to Bookmarks.debwbak,
-// and atomically replaces the profile's Bookmarks file.
+// Save validates and serializes f, stages it to an fsynced same-directory temp
+// file, updates the rolling Bookmarks.debwbak recovery copy, and atomically
+// renames the staged file over Bookmarks.
 func Save(profileDir string, f *File) error {
 	if err := f.validate(); err != nil {
 		return fmt.Errorf("chromebookmarks: refusing to write invalid document: %w", err)
 	}
+	// Drop any stale Chromium checksum so Chromium recomputes it on next load
+	// instead of rejecting the externally edited file as tampered.
 	delete(f.doc, "checksum")
 	data, err := f.Serialize()
 	if err != nil {

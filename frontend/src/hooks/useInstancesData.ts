@@ -22,6 +22,8 @@ export interface InstancesData {
   displayInstances: Instance[];
   browsers: BrowserView[];
   kernelLabels: Map<string, string>;
+  // True only after ListBrowsers succeeds; while false, editing stays disabled
+  // so an unloaded/failed list is never mistaken for a missing kernel association.
   browsersLoaded: boolean;
   browsersError: string | null;
   proxyNodes: NodeView[];
@@ -43,8 +45,11 @@ export function useInstancesData(): InstancesData {
   const [loading, setLoading] = useState(true);
   const [proxyNodes, setProxyNodes] = useState<NodeView[]>([]);
   const [proxyBindings, setProxyBindings] = useState<BindingView[]>([]);
+  // Sequence guard: when background polling and post-action refreshes overlap,
+  // only the latest in-flight request may commit its response to state.
   const listGuard = useRef(createSeqGuard()).current;
   const pollFails = useRef(0);
+  // Skip setState when a background poll returns identical JSON to avoid redundant re-renders.
   const lastListJSON = useRef("");
   const lastBindingsJSON = useRef("");
   const [pollPaused, setPollPaused] = useState(false);
@@ -64,6 +69,7 @@ export function useInstancesData(): InstancesData {
       setPollPaused(false);
     } catch {
       if (!listGuard.isCurrent(seq)) return;
+      // Pause background polling after 3 consecutive failures while keeping the last known list.
       pollFails.current += 1;
       if (pollFails.current >= 3) setPollPaused(true);
     }

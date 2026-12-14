@@ -96,6 +96,9 @@ func (s *ProxyService) pickAndParseSourceFile(parseErrPrefix string) ([]byte, []
 	return data, nodes, nil
 }
 
+// AddSubscriptionSource fetches and parses a Clash/Mihomo YAML subscription
+// before writing to SQLite, so failed fetches or parses leave no partial rows.
+// Fetch errors are URL-redacted before returning to callers or logs.
 func (s *ProxyService) AddSubscriptionSource(operationID, name, rawURL string) (SourceView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_add_subscription", "proxy_source", "")
 	view, err := s.addSubscriptionSource(name, rawURL)
@@ -143,6 +146,8 @@ func (s *ProxyService) addSubscriptionSource(name, rawURL string) (SourceView, e
 	return SourceView{ID: id, Name: name, Kind: src.Kind, NodeCount: len(nodes)}, nil
 }
 
+// AddFileSource imports a local Clash/Mihomo YAML file chosen via
+// SourceFilePicker, storing a private copy and removing it if DB insert fails.
 func (s *ProxyService) AddFileSource(operationID, name string) (SourceView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_add_file", "proxy_source", "")
 	view, err := s.addFileSource(name)
@@ -193,6 +198,8 @@ func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 	return SourceView{ID: id, Name: name, Kind: src.Kind, NodeCount: len(nodes)}, nil
 }
 
+// RefreshSource re-downloads a subscription source and reconciles its nodes.
+// Failed fetches or parses preserve existing nodes and bindings untouched.
 func (s *ProxyService) RefreshSource(operationID, id string) (SourceView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_refresh", "proxy_source", id)
 	view, err := s.refreshSource(id)
@@ -200,6 +207,8 @@ func (s *ProxyService) RefreshSource(operationID, id string) (SourceView, error)
 	return view, err
 }
 
+// ReimportFileSource lets the user pick a replacement YAML file for a local
+// file source; cancelling or picking an invalid file leaves existing nodes intact.
 func (s *ProxyService) ReimportFileSource(operationID, id string) (SourceView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_reimport", "proxy_source", id)
 	view, err := s.reimportFileSource(id)
@@ -245,6 +254,8 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 	if err != nil {
 		return SourceView{}, err
 	}
+	// DB is the runtime source of truth; refreshing the stored file copy is
+	// best-effort and logged rather than failing the already-committed update.
 	return s.commitReplacedNodes(src, nodes, func() {
 		if err := os.MkdirAll(s.sourcesDir(), 0o750); err == nil {
 			if err := writeFileAtomic(filepath.Join(s.sourcesDir(), src.FileName), data, 0o640); err != nil {
@@ -280,6 +291,9 @@ func (s *ProxyService) refreshSource(id string) (SourceView, error) {
 	return s.commitReplacedNodes(src, nodes, nil)
 }
 
+// replaceNodesLocked reconciles one source's nodes in a single transaction
+// under s.mu. Matching by name preserves existing node IDs (and thus instance
+// bindings); removed nodes are deleted and their bindings cascade away.
 func (s *ProxyService) replaceNodesLocked(ctx context.Context, sourceID string, nodes []parsedNode) error {
 	return s.store.WithTx(ctx, func(tx *store.Store) error {
 		existing, err := tx.ListProxyNodesOfSource(ctx, sourceID)
@@ -327,6 +341,9 @@ func (s *ProxyService) replaceNodesLocked(ctx context.Context, sourceID string, 
 	})
 }
 
+// DeleteSource deletes a proxy source, its nodes, and cascaded bindings.
+// Post-commit file copy cleanup failures are logged; core reload failures are
+// returned honestly so the UI knows a core restart is needed.
 func (s *ProxyService) DeleteSource(operationID, id string) error {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_delete", "proxy_source", id)
 	err := s.deleteSource(id)
@@ -365,6 +382,7 @@ func (s *ProxyService) deleteSource(id string) error {
 	return nil
 }
 
+// ListSources returns all imported proxy sources with their node counts.
 func (s *ProxyService) ListSources() ([]SourceView, error) {
 	ctx, cancel := proxyDBCtx()
 	defer cancel()
