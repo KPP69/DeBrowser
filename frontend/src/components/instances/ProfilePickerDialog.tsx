@@ -31,7 +31,12 @@ export default function ProfilePickerDialog({
   if (!picker) return null;
   return (
     <DialogLayer open onClose={onCancel} zIndex={20}>
-      <div className="flex max-h-[80vh] w-full max-w-md flex-col rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="选择实例文件"
+        className="flex max-h-[80vh] w-full max-w-md flex-col rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl"
+      >
         <h3 className="text-base font-semibold">选择实例文件</h3>
         <div className="mt-3 min-h-0 flex-1 overflow-y-auto rounded-md border border-(--border)">
           {picker.options.map((p) => (

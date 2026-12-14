@@ -70,10 +70,15 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 		if err := json.Unmarshal(ev.Params, &p); err != nil || p.TargetInfo.Type != "page" {
 			return
 		}
-		wasKnown := sess.targetURL(p.TargetInfo.TargetID) != ""
-		sess.noteTargetURL(p.TargetInfo.TargetID, p.TargetInfo.URL)
-		if !wasKnown {
-			sess.offerTarget(p.TargetInfo.TargetID)
+		tid := p.TargetInfo.TargetID
+		if !sess.hasTargetURL(tid) {
+			// Target was never tracked or already destroyed; never resurrect it.
+			return
+		}
+		wasKnown := sess.targetURL(tid) != ""
+		sess.noteTargetURL(tid, p.TargetInfo.URL)
+		if !wasKnown && sess.live() {
+			sess.offerTarget(tid)
 		}
 	})
 

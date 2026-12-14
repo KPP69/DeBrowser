@@ -290,10 +290,11 @@ func (w *followerWorker) dropMapping(masterTarget string) {
 // attached and ready; a creation that fails midway closes the
 // half-created target so no stray tab is left behind.
 func (w *followerWorker) ensureTarget(ctx context.Context, masterTarget, url string) (string, error) {
-	if t, ok := w.mappedTarget(masterTarget); ok {
+	w.mu.Lock()
+	if t, ok := w.mapping[masterTarget]; ok {
+		w.mu.Unlock()
 		return t, nil
 	}
-	w.mu.Lock()
 	if c, ok := w.creating[masterTarget]; ok {
 		w.mu.Unlock()
 		select {
@@ -310,6 +311,9 @@ func (w *followerWorker) ensureTarget(ctx context.Context, masterTarget, url str
 	target, err := w.createTarget(ctx, url)
 
 	w.mu.Lock()
+	if err == nil && target != "" {
+		w.mapping[masterTarget] = target
+	}
 	delete(w.creating, masterTarget)
 	c.target, c.err = target, err
 	close(c.done)
@@ -346,6 +350,7 @@ func (w *followerWorker) createTarget(ctx context.Context, url string) (string, 
 		cctx, ccancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_, _ = w.client.Call(cctx, "", "Target.closeTarget", map[string]any{"targetId": targetID})
 		ccancel()
+		w.track.Forget(targetID)
 		return "", err
 	}
 	return targetID, nil
@@ -448,19 +453,24 @@ func (w *followerWorker) dispatch(ctx context.Context, ev PageEvent) {
 	if w.isFailed() && ev.Kind != "targetclosed" {
 		return
 	}
-	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	// Tab closures are teardown bookkeeping that must survive sess.ctx
+	// cancellation (otherwise a cancelled ctx aborts wsjson.Write and
+	// shuts down the follower's CDP connection before closures land).
+	parentCtx := ctx
+	if ev.Kind == "targetclosed" {
+		parentCtx = context.Background()
+	}
+	cctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
 	defer cancel()
 	switch ev.Kind {
 	case "targetcreated":
-		ft, err := w.ensureTarget(cctx, ev.Source, ev.Text)
-		if err != nil {
+		if _, err := w.ensureTarget(cctx, ev.Source, ev.Text); err != nil {
 			// A single target that cannot be created is
 			// skipped (no mapping, no guessing); the
 			// follower itself stays in the session and a
 			// later activation refresh may retry.
 			return
 		}
-		w.pairWith(ev.Source, ft)
 	case "targetclosed":
 		w.closeMappedTarget(cctx, ev.Source)
 	case "targetactivated":
@@ -512,7 +522,7 @@ func (w *followerWorker) drainPendingCloses() {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	for {
-		ev, ok := w.queue.pop(0)
+		ev, ok := w.queue.tryPop()
 		if !ok {
 			break
 		}
@@ -580,7 +590,6 @@ func (w *followerWorker) initTargets(ctx context.Context, master []pageTargetInf
 			return cleanup(fmt.Errorf("创建对应标签失败：%w", err))
 		}
 		created = append(created, ft)
-		w.pairWith(mt.ID, ft)
 	}
 	// The follower shows the counterpart of the master's
 	// active tab.
@@ -602,15 +611,21 @@ func (w *followerWorker) inputsLocked(ft string) *targetInputs {
 }
 
 func (w *followerWorker) recordButtonDown(ft string, button int) {
+	if button < 0 || button >= 5 {
+		return
+	}
 	w.mu.Lock()
-	w.inputsLocked(ft).buttons |= 1 << uint(max(0, button))
+	w.inputsLocked(ft).buttons |= 1 << uint(button)
 	w.mu.Unlock()
 }
 
 func (w *followerWorker) recordButtonUp(ft string, button int) {
+	if button < 0 || button >= 5 {
+		return
+	}
 	w.mu.Lock()
 	if st := w.inputs[ft]; st != nil {
-		st.buttons &^= 1 << uint(max(0, button))
+		st.buttons &^= 1 << uint(button)
 	}
 	w.mu.Unlock()
 }
@@ -729,7 +744,10 @@ func (w *followerWorker) releaseTargetInputs(ctx context.Context, ft string) {
 	if !ok {
 		return // target already gone: nothing can receive releases
 	}
-	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	// Input release is pause/teardown cleanup; bind to a fresh timeout
+	// so sess.ctx cancellation cannot abort wsjson.Write and tear down
+	// the follower connection before drainPendingCloses runs.
+	cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	for code := range st.keys {
 		_, _ = w.client.Call(cctx, sid, "Input.dispatchKeyEvent", map[string]any{

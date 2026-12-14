@@ -133,7 +133,11 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	}
 	seen := map[string]bool{}
 	followers := make([]string, 0, len(followerIDs))
-	for _, id := range followerIDs {
+	for _, rawID := range followerIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			return SyncStateView{}, fmt.Errorf("跟随实例不能为空")
+		}
 		if id == masterID {
 			return SyncStateView{}, fmt.Errorf("主实例不能同时作为跟随实例")
 		}
@@ -359,6 +363,7 @@ func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 	if reason := sess.pauseReasonText(); reason != "" {
 		err := fmt.Errorf("同步仍处于暂停状态：%s", reason)
 		finishOp(op, err)
+		s.notifyStateChange()
 		return s.state(), err
 	}
 	finishOp(op, nil)
@@ -511,7 +516,7 @@ func (s *SyncService) state() SyncStateView {
 		PhaseCode:    code,
 		MasterID:     sess.masterID,
 		MasterName:   names[sess.masterID],
-		MirrorActive: sess.masterHWND != 0,
+		MirrorActive: sess.hasMirrorHWND(),
 		Participants: []SyncParticipantView{},
 	}
 	view.Participants = append(view.Participants, SyncParticipantView{

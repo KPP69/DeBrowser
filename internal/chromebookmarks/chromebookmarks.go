@@ -38,10 +38,9 @@ const backupName = "Bookmarks.debwbak"
 
 // File is one parsed bookmarks document.
 type File struct {
-	doc    map[string]any
-	roots  map[string]any
-	maxID  int
-	idInit bool
+	doc   map[string]any
+	roots map[string]any
+	maxID int
 }
 
 // Parse decodes and fully validates a bookmarks document: the
@@ -83,7 +82,7 @@ func Parse(data []byte) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &File{doc: doc, roots: roots, maxID: maxID, idInit: true}, nil
+	return &File{doc: doc, roots: roots, maxID: maxID}, nil
 }
 
 func (f *File) validate() error {
@@ -96,12 +95,13 @@ func (f *File) validate() error {
 
 func validateRoots(roots map[string]any) (int, error) {
 	maxID := 0
+	seenIDs := map[string]bool{}
 	for key, raw := range roots {
 		node, ok := raw.(map[string]any)
 		if !ok {
 			return 0, fmt.Errorf("chromebookmarks: root %q is not an object", key)
 		}
-		if err := validateNode(node, &maxID); err != nil {
+		if err := validateNode(node, &maxID, seenIDs); err != nil {
 			return 0, fmt.Errorf("chromebookmarks: root %q: %w", key, err)
 		}
 		if nodeType(node) != "folder" {
@@ -111,13 +111,19 @@ func validateRoots(roots map[string]any) (int, error) {
 	return maxID, nil
 }
 
-// validateNode recursively checks one bookmark node's structure
-// and updates maxID with the highest numeric node id seen.
-// It never modifies the node; unknown fields are ignored here and
-// preserved by the document model.
-func validateNode(n map[string]any, maxID *int) error {
-	if maxID != nil {
-		if id := nodeID(n); id != "" {
+// validateNode recursively checks one bookmark node's structure,
+// enforces unique non-empty node ids, and updates maxID with the
+// highest numeric node id seen. It never modifies the node; unknown
+// fields are ignored here and preserved by the document model.
+func validateNode(n map[string]any, maxID *int, seenIDs map[string]bool) error {
+	if id := nodeID(n); id != "" {
+		if seenIDs != nil {
+			if seenIDs[id] {
+				return fmt.Errorf("duplicate node id %q", id)
+			}
+			seenIDs[id] = true
+		}
+		if maxID != nil {
 			if v, err := strconv.Atoi(id); err == nil && v > *maxID {
 				*maxID = v
 			}
@@ -138,7 +144,7 @@ func validateNode(n map[string]any, maxID *int) error {
 			if !ok {
 				return fmt.Errorf("child %d is not an object", i)
 			}
-			if err := validateNode(child, maxID); err != nil {
+			if err := validateNode(child, maxID, seenIDs); err != nil {
 				return err
 			}
 		}
@@ -227,7 +233,8 @@ func setChildren(n map[string]any, children []map[string]any) {
 
 // AppendChild appends a node to a folder, preserving existing order.
 func AppendChild(folder, child map[string]any) {
-	setChildren(folder, append(Children(folder), child))
+	raw, _ := folder["children"].([]any)
+	folder["children"] = append(raw, child)
 }
 
 // FindChildFolder returns the direct child folder with the given
@@ -296,33 +303,8 @@ func newURLNode(name, url, id string) map[string]any {
 	}
 }
 
-func (f *File) scanMaxID() int {
-	max := 0
-	var walk func(n map[string]any)
-	walk = func(n map[string]any) {
-		if id := nodeID(n); id != "" {
-			if v, err := strconv.Atoi(id); err == nil && v > max {
-				max = v
-			}
-		}
-		for _, c := range Children(n) {
-			walk(c)
-		}
-	}
-	for _, raw := range f.roots {
-		if node, ok := raw.(map[string]any); ok {
-			walk(node)
-		}
-	}
-	return max
-}
-
 // nextID returns the next free numeric node id in the document.
 func (f *File) nextID() string {
-	if !f.idInit {
-		f.maxID = f.scanMaxID()
-		f.idInit = true
-	}
 	f.maxID++
 	return strconv.Itoa(f.maxID)
 }
@@ -427,36 +409,8 @@ func (f *File) CountBookmarks() int {
 // FindByID locates a node by its Chromium node id, returning the
 // node, its parent folder (nil for a root) and the root key.
 func (f *File) FindByID(id string) (node, parent map[string]any, rootKey string, ok bool) {
-	if id == "" {
-		return nil, nil, "", false
-	}
-	for key, raw := range f.roots {
-		root, isMap := raw.(map[string]any)
-		if !isMap {
-			continue
-		}
-		if nodeID(root) == id {
-			return root, nil, key, true
-		}
-		if n, p := findInFolder(root, id); n != nil {
-			return n, p, key, true
-		}
-	}
-	return nil, nil, "", false
-}
-
-func findInFolder(folder map[string]any, id string) (node, parent map[string]any) {
-	for _, c := range Children(folder) {
-		if nodeID(c) == id {
-			return c, folder
-		}
-		if nodeType(c) == "folder" {
-			if n, p := findInFolder(c, id); n != nil {
-				return n, p
-			}
-		}
-	}
-	return nil, nil
+	node, parent, rootKey, _, ok = f.Locate(id)
+	return node, parent, rootKey, ok
 }
 
 // Locate finds a node by id and also reports the folder-name path
@@ -540,20 +494,26 @@ func RemoveFromParent(parent, node map[string]any) bool {
 // is the legitimate "no bookmarks yet" state.
 var ErrNotChromium = errors.New("chromebookmarks: cannot confirm Chromium bookmarks format")
 
-// Load reads and fully validates the profile's Bookmarks file.
-// A missing file is an error (ErrNotChromium), and a present but
-// invalid file is an error too; neither is ever overwritten
-// blindly.
-func Load(profileDir string) (*File, error) {
-	path := filepath.Join(profileDir, FileName)
-	data, err := os.ReadFile(path)
+func loadFile(profileDir string, allowMissing bool) (*File, error) {
+	data, err := os.ReadFile(filepath.Join(profileDir, FileName))
 	if os.IsNotExist(err) {
+		if allowMissing {
+			return EmptyFile(), nil
+		}
 		return nil, fmt.Errorf("%w: %s does not exist", ErrNotChromium, FileName)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("chromebookmarks: read %s: %w", FileName, err)
 	}
 	return Parse(data)
+}
+
+// Load reads and fully validates the profile's Bookmarks file.
+// A missing file is an error (ErrNotChromium), and a present but
+// invalid file is an error too; neither is ever overwritten
+// blindly.
+func Load(profileDir string) (*File, error) {
+	return loadFile(profileDir, false)
 }
 
 // EmptyFile returns a fresh, empty bookmarks document with the
@@ -572,7 +532,7 @@ func EmptyFile() *File {
 		"roots":   roots,
 		"version": 1,
 	}
-	return &File{doc: doc, roots: roots, maxID: 3, idInit: true}
+	return &File{doc: doc, roots: roots, maxID: 3}
 }
 
 // LoadOrEmpty loads the profile's Bookmarks file for a profile
@@ -583,14 +543,7 @@ func EmptyFile() *File {
 // exists but cannot be read or parsed is still an error:
 // corruption is never disguised as emptiness.
 func LoadOrEmpty(profileDir string) (*File, error) {
-	data, err := os.ReadFile(filepath.Join(profileDir, FileName))
-	if os.IsNotExist(err) {
-		return EmptyFile(), nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("chromebookmarks: read %s: %w", FileName, err)
-	}
-	return Parse(data)
+	return loadFile(profileDir, true)
 }
 
 var profileLocks sync.Map // abs profile dir -> *sync.Mutex

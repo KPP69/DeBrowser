@@ -216,9 +216,13 @@ func (s *InstanceService) availableProfiles(c context.Context) ([]model.ProfileD
 		if err := s.validateProfileName(name); err != nil {
 			continue // an unnameable folder is an unknown state: hidden
 		}
+		absPath := filepath.Join(s.layout.Profiles, name)
+		if profileLocked(absPath) {
+			continue // actively held by an untracked browser: never offer
+		}
 		out = append(out, model.ProfileDirInfo{
 			Name: name,
-			Path: filepath.Join(s.layout.Profiles, name),
+			Path: absPath,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

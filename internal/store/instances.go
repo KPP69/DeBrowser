@@ -161,6 +161,15 @@ func (s *Store) DeleteInstance(ctx context.Context, id string) error {
 	return nil
 }
 
+// CountInstances returns the total number of browser instances.
+func (s *Store) CountInstances(ctx context.Context) (int, error) {
+	var n int
+	if err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM browser_instances`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: count instances: %w", err)
+	}
+	return n, nil
+}
+
 // CountInstancesByKernelID reports how many instances reference the
 // given registered-browser ID in their kernel_id column. It guards
 // registration removal: a referenced registration must not disappear

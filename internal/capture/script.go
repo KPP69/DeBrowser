@@ -36,7 +36,6 @@ const Script = `
   if (window.top !== window.self) return;
   var report = window.__debrowserSyncReport;
   if (typeof report !== "function") return;
-  var lastComposition = "";
   function send(kind, fields) {
     var ev = { kind: kind };
     for (var k in fields) ev[k] = fields[k];
@@ -78,8 +77,8 @@ const Script = `
     }
   }, true);
   window.addEventListener("compositionend", function (e) {
-    lastComposition = e.data || "";
-    if (lastComposition) send("compositionend", { text: lastComposition });
+    var text = e.data || "";
+    if (text) send("compositionend", { text: text });
   }, true);
   function visibility() { send("visibility", { visible: document.visibilityState === "visible" }); }
   document.addEventListener("visibilitychange", visibility);

@@ -331,7 +331,12 @@ func (s *BookmarkService) reorderLibrary(parentID *string, orderedIDs []string) 
 			return err
 		}
 		byID, _ := libraryIndex(nodes)
+		seen := make(map[string]bool, len(orderedIDs))
 		for i, id := range orderedIDs {
+			if seen[id] {
+				return fmt.Errorf("排序列表中存在重复项")
+			}
+			seen[id] = true
 			node, ok := byID[id]
 			if !ok {
 				return fmt.Errorf("书签或文件夹不存在")
@@ -350,7 +355,7 @@ func (s *BookmarkService) reorderLibrary(parentID *string, orderedIDs []string) 
 
 // ---- instances ------------------------------------------------------
 
-type BookmarkInstanceInfo struct {
+type bookmarkInstanceInfo struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	BookmarkCount int    `json:"bookmarkCount"` // -1 when the count cannot be read
@@ -360,16 +365,16 @@ type BookmarkInstanceInfo struct {
 // counts under the per-instance file lock and stop gate. Unexported
 // because the frontend no longer invokes it via IPC; kept package-private
 // for path-resolution and stop-gate regression tests.
-func (s *BookmarkService) listBookmarkInstances() ([]BookmarkInstanceInfo, error) {
+func (s *BookmarkService) listBookmarkInstances() ([]bookmarkInstanceInfo, error) {
 	c, cancel := ctx()
 	defer cancel()
 	list, err := s.store.ListInstances(c)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]BookmarkInstanceInfo, 0, len(list))
+	out := make([]bookmarkInstanceInfo, 0, len(list))
 	for _, inst := range list {
-		info := BookmarkInstanceInfo{ID: inst.ID, Name: inst.Name, BookmarkCount: -1}
+		info := bookmarkInstanceInfo{ID: inst.ID, Name: inst.Name, BookmarkCount: -1}
 		unlockInst, _, dir, gate, gerr := s.instances.lockBookmarkAccess(inst.ID)
 		if gerr == nil && gate == BookmarkGateStopped {
 			if pdir, rerr := bookmarkProfileDir(dir); rerr == nil {
@@ -474,7 +479,12 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 	}
 	sort.SliceStable(tops, func(i, j int) bool { return tops[i].SortOrder < tops[j].SortOrder })
 
+	seenInst := make(map[string]bool, len(instanceIDs))
 	for _, instanceID := range instanceIDs {
+		if seenInst[instanceID] {
+			continue
+		}
+		seenInst[instanceID] = true
 		one := s.syncToInstance(instanceID, tops, children)
 		result.Instances = append(result.Instances, one)
 		switch one.Status {

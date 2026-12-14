@@ -66,6 +66,9 @@ type InstanceService struct {
 	// can race a browser launch and the browser overwrites it.
 	fileMu   sync.Mutex
 	fileLock map[string]*keyedMutex
+	// nameMu serializes case-insensitive instance name uniqueness checks
+	// with DB inserts/updates (lock order: fileLock -> nameMu -> rtMu).
+	nameMu sync.Mutex
 
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
@@ -297,6 +300,8 @@ func (s *InstanceService) createInstance(input CreateInstanceInput, op *logging.
 	if name == "" {
 		return model.Instance{}, fmt.Errorf("实例名称不能为空")
 	}
+	s.nameMu.Lock()
+	defer s.nameMu.Unlock()
 	c, cancel := ctx()
 	defer cancel()
 	if n, err := s.store.CountInstancesByName(c, name, ""); err != nil {
@@ -385,6 +390,13 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 	if name == "" {
 		return model.Instance{}, fmt.Errorf("实例名称不能为空")
 	}
+	// Lock order: fileLock -> nameMu -> rtMu. Acquiring fileLock before
+	// reading current prevents concurrent rename/swap/start races from
+	// operating on a stale UserDataDir.
+	unlock := s.lockInstanceFiles(input.ID)
+	defer unlock()
+	s.nameMu.Lock()
+	defer s.nameMu.Unlock()
 	c, cancel := ctx()
 	defer cancel()
 	current, err := s.store.GetInstance(c, input.ID)
@@ -407,20 +419,10 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 		return model.Instance{}, fmt.Errorf("实例文件操作无效")
 	}
 	// Instance-file changes are refused unless the instance is
-	// verifiably at rest: renaming or rebinding the folder under
-	// a running browser — or one whose state cannot be
-	// confirmed — could corrupt its data or strand its process.
-	// Only operations that can endanger the profile folder are
-	// gated this way.
+	// verifiably at rest (including profile lockfile check).
 	if profileAction != ProfileActionNone {
-		unlock := s.lockInstanceFiles(current.ID)
-		defer unlock()
-		switch s.effectiveStatus(current) {
-		case model.StatusStopped, model.StatusError:
-		case model.StatusUnknown:
-			return model.Instance{}, fmt.Errorf("实例运行状态无法确认，不能更换实例文件")
-		default:
-			return model.Instance{}, fmt.Errorf("实例正在运行，不能更换实例文件")
+		if err := s.requireInstanceAtRest(current, "更换实例文件"); err != nil {
+			return model.Instance{}, err
 		}
 	}
 	// A kernel change is metadata, like the display name: it

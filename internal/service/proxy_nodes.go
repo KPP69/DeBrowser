@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"gopkg.in/yaml.v3"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -104,6 +105,11 @@ func normalizeYAMLValue(v any) (any, error) {
 			out[i] = nv
 		}
 		return out, nil
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil, fmt.Errorf("不支持非有限数值（NaN/Inf）")
+		}
+		return x, nil
 	default:
 		return v, nil
 	}
@@ -111,7 +117,10 @@ func normalizeYAMLValue(v any) (any, error) {
 
 func looksLikeURIList(data []byte) bool {
 	text := strings.TrimSpace(string(data))
-	if strings.Contains(text, "://") && !strings.Contains(text, "proxies:") {
+	if strings.HasPrefix(text, "{") || strings.Contains(text, "proxies:") || strings.Contains(text, `"proxies":`) {
+		return false
+	}
+	if strings.Contains(text, "://") {
 		return true
 	}
 	// Base64 blobs decode to URI lists; a YAML document never
@@ -191,9 +200,17 @@ func (s *ProxyService) testNodes(nodeIDs []string) ([]NodeTestResultView, error)
 	}
 	ctx, cancel := proxyDBCtx()
 	defer cancel()
+	allNodes, err := s.store.ListProxyNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	existing := make(map[string]bool, len(allNodes))
+	for _, n := range allNodes {
+		existing[n.ID] = true
+	}
 	valid := make([]int, 0, len(nodeIDs))
 	for i, id := range nodeIDs {
-		if _, err := s.store.GetProxyNode(ctx, id); err == nil {
+		if existing[id] {
 			valid = append(valid, i)
 		} // unknown node: result stays not-OK
 	}

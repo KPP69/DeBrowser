@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KPP69/DeBrowser/internal/logging"
 )
@@ -108,5 +109,53 @@ func TestStreamExportAbortsOnSecretWithoutLeavingFiles(t *testing.T) {
 	}
 	if len(leftovers) != 0 {
 		t.Fatalf("aborted export left temp files behind: %d entries", len(leftovers))
+	}
+}
+
+// Property (BUG-4): for any local timezone offset (-12..+14) and any UTC
+// record timestamp, exporting the exact [EarliestDate, LatestDate] reported by
+// GetLogExportInfo must include all reported records.
+func TestLogExportInfoRangeMatchesExportAcrossTimezonesProp(t *testing.T) {
+	origLocal := time.Local
+	defer func() { time.Local = origLocal }()
+
+	offsets := []int{-12, -8, -5, 0, 5, 8, 12, 14}
+	timestamps := []string{
+		"2026-12-14T00:15:00Z",
+		"2026-12-14T12:00:00Z",
+		"2026-12-14T23:45:00Z",
+	}
+	for _, off := range offsets {
+		time.Local = time.FixedZone("TZ", off*3600)
+		for _, ts := range timestamps {
+			f := newDiagFixture(t)
+			f.logs.RecordEvent(logging.Event{
+				EventType: logging.EventTypeRuntime,
+				Category:  logging.EventCategoryRuntime,
+				Timestamp: ts,
+				Module:    "test",
+				Action:    "tz_prop",
+				Status:    logging.StatusSuccess,
+			})
+			info, err := f.svc.GetLogExportInfo("runtime")
+			if err != nil || !info.HasRecords || info.RecordCount != 1 {
+				t.Fatalf("off=%d ts=%s GetLogExportInfo = %+v, %v", off, ts, info, err)
+			}
+			dest := filepath.Join(t.TempDir(), "tz.zip")
+			f.svc.SavePathPicker = func(string) (string, error) { return dest, nil }
+			if _, err := f.svc.ExportRecords("", "runtime", info.EarliestDate, info.LatestDate); err != nil {
+				t.Fatalf("off=%d ts=%s ExportRecords: %v", off, ts, err)
+			}
+			files := openZip(t, dest)
+			var m struct {
+				TotalRecords int `json:"totalRecords"`
+			}
+			if err := json.Unmarshal(files["manifest.json"], &m); err != nil {
+				t.Fatal(err)
+			}
+			if m.TotalRecords < 1 {
+				t.Fatalf("off=%d ts=%s: GetLogExportInfo=[%s,%s] exported 0 records", off, ts, info.EarliestDate, info.LatestDate)
+			}
+		}
 	}
 }

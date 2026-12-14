@@ -2,6 +2,7 @@ package logging
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -92,6 +93,11 @@ func sanitizeAttr(a slog.Attr) (slog.Attr, bool) {
 	if deniedAttrKeys[key] {
 		return slog.Attr{}, false
 	}
+	for _, part := range sensitiveMetaKeyParts {
+		if strings.Contains(key, part) {
+			return slog.Attr{}, false
+		}
+	}
 	v := a.Value.Resolve()
 	switch v.Kind() {
 	case slog.KindGroup:
@@ -109,7 +115,7 @@ func sanitizeAttr(a slog.Attr) (slog.Attr, bool) {
 		if err, isErr := v.Any().(error); isErr {
 			return slog.Attr{Key: a.Key, Value: slog.StringValue(ScrubErrorText(err.Error()))}, true
 		}
-		return a, true
+		return slog.Attr{Key: a.Key, Value: slog.StringValue(scrubCredentials(fmt.Sprint(v.Any())))}, true
 	case slog.KindString:
 		if key == "error" || key == "err" {
 			return slog.Attr{Key: a.Key, Value: slog.StringValue(ScrubErrorText(v.String()))}, true

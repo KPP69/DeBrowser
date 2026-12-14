@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, type ReactNode } from "react";
 
 /**
  * 弹窗统一行为：仅栈顶弹窗响应 Esc、Tab 焦点循环、打开时聚焦
@@ -72,12 +72,14 @@ export function useDialogBehavior(
       if (e.key === "Escape") {
         // 只有栈顶的弹窗响应 Esc；下层弹窗等上层关闭后
         // 再响应，避免一次 Esc 关掉多层弹窗、丢掉输入。
+        if (e.isComposing || e.keyCode === 229) return;
         if (!isTopLayer()) return;
         e.preventDefault();
         closeRef.current();
         return;
       }
       if (e.key === "Enter" && submitRef.current) {
+        if (e.isComposing || e.keyCode === 229) return;
         if (!isTopLayer()) return;
         const target = e.target as HTMLElement | null;
         const tag = target?.tagName;
@@ -106,7 +108,10 @@ export function useDialogBehavior(
       if (list.length === 0) return;
       const firstEl = list[0];
       const lastEl = list[list.length - 1];
-      if (e.shiftKey && document.activeElement === firstEl) {
+      if (!panel.contains(document.activeElement)) {
+        e.preventDefault();
+        (e.shiftKey ? lastEl : firstEl).focus();
+      } else if (e.shiftKey && document.activeElement === firstEl) {
         e.preventDefault();
         lastEl.focus();
       } else if (!e.shiftKey && document.activeElement === lastEl) {
@@ -166,6 +171,7 @@ export function Modal({
   labelledBy,
   hideTitle = false,
   onSubmit,
+  zIndex,
 }: {
   open: boolean;
   title: string;
@@ -175,10 +181,12 @@ export function Modal({
   labelledBy?: string;
   hideTitle?: boolean;
   onSubmit?: () => void;
+  zIndex?: number;
 }) {
-  const titleId = labelledBy ?? "modal-title";
+  const autoId = useId();
+  const titleId = labelledBy ?? autoId;
   return (
-    <DialogLayer open={open} onClose={onClose} onSubmit={onSubmit}>
+    <DialogLayer open={open} onClose={onClose} onSubmit={onSubmit} zIndex={zIndex}>
       <div
         role="dialog"
         aria-modal="true"
@@ -232,7 +240,6 @@ export function ConfirmDialog({
       open={open}
       title={title}
       onClose={busy ? () => undefined : onCancel}
-      labelledBy="confirm-dialog-title"
       footer={
         <>
           <button

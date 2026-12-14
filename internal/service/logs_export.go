@@ -69,8 +69,8 @@ func (s *DataService) GetLogExportInfo(category string) (LogExportInfo, error) {
 		}
 	}
 	if info.HasRecords {
-		info.EarliestDate = earliest.Format("2006-01-02")
-		info.LatestDate = latest.Format("2006-01-02")
+		info.EarliestDate = earliest.In(time.Local).Format("2006-01-02")
+		info.LatestDate = latest.In(time.Local).Format("2006-01-02")
 	}
 	return info, nil
 }
@@ -83,10 +83,16 @@ type LogCapacityView struct {
 }
 
 func (s *DataService) capacityView() LogCapacityView {
+	limit := s.logs.CapacityLimit()
+	used := s.logs.TotalBytes()
+	rem := limit - used
+	if rem < 0 {
+		rem = 0
+	}
 	return LogCapacityView{
-		LimitBytes:     s.logs.CapacityLimit(),
-		UsedBytes:      s.logs.TotalBytes(),
-		RemainingBytes: s.logs.RemainingBytes(),
+		LimitBytes:     limit,
+		UsedBytes:      used,
+		RemainingBytes: rem,
 	}
 }
 

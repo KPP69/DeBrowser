@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { DialogLayer } from "../components/Modal";
+import { Modal } from "../components/Modal";
 import { Activity, Database, Timer } from "lucide-react";
 import {
   DataService,
@@ -9,8 +9,8 @@ import {
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { useAppStore } from "../stores/useAppStore";
 import { usePageRefresh } from "../hooks/usePageRefresh";
-import { notifyError, notifySuccess } from "../stores/useNotificationStore";
-import { newOperationId, recordOperationFeedback } from "../lib/operations";
+import { notifyError } from "../stores/useNotificationStore";
+import { runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 
 type RecordCategory = "all" | "operation" | "error" | "runtime";
@@ -136,29 +136,25 @@ export default function DataManagementPage() {
     if (!exportDialog || exporting || !exportInfo?.hasRecords) return;
     const category = exportDialog;
     const label = RECORD_ROWS.find((r) => r.key === category)?.label ?? category;
-    setExporting(true);
-    setDialogError(null);
-    const opId = newOperationId();
-    DataService.ExportRecords(opId, category, exportStart, exportEnd)
-      .then((res: ExportResult) => {
-        if (res.cancelled) {
-          // 用户主动取消保存对话框：静默关闭，不通知、
-          // 不记录成功或失败的操作反馈。
-          setExportDialog(null);
-        } else {
-          const msg = `${label}导出完成：${res.path}`;
-          notifySuccess(msg, { operationId: opId, important: true });
-          setExportDialog(null);
-          recordOperationFeedback(opId, true, msg, "数据管理", "logs.export");
-          refresh();
-        }
-      })
-      .catch((err: unknown) => {
-        const message = errText(err);
-        notifyError(`导出失败：${message}`, { operationId: opId, important: true });
-        recordOperationFeedback(opId, false, `导出失败：${message}`, "数据管理", "logs.export");
-      })
-      .finally(() => setExporting(false));
+    void runOperation(
+      {
+        module: "数据管理",
+        action: "logs.export",
+        errorPrefix: "导出失败：",
+        onStart: () => {
+          setExporting(true);
+          setDialogError(null);
+        },
+        onSuccess: refresh,
+        onFinally: () => setExporting(false),
+      },
+      async (opId) => {
+        const res: ExportResult = await DataService.ExportRecords(opId, category, exportStart, exportEnd);
+        setExportDialog(null);
+        if (res.cancelled) return;
+        return `${label}导出完成：${res.path}`;
+      },
+    );
   }, [exportDialog, exporting, exportInfo, exportStart, exportEnd, refresh]);
 
   const openCapacityDialog = useCallback(() => {
@@ -188,23 +184,26 @@ export default function DataManagementPage() {
     } else {
       bytes = capChoice;
     }
-    setCapSaving(true);
-    setCapError(null);
-    const opId = newOperationId();
-    DataService.SetLogCapacity(opId, bytes)
-      .then(() => {
-        const msg = `日志容量已设置为 ${formatCapacity(bytes)}。`;
-        notifySuccess(msg, { operationId: opId, important: true });
-        recordOperationFeedback(opId, true, msg, "数据管理", "logs.set_capacity");
-        setCapacityDialog(false);
-        refresh();
-      })
-      .catch((err: unknown) => {
-        const message = errText(err);
-        notifyError(`设置失败：${message}`, { operationId: opId, important: true });
-        recordOperationFeedback(opId, false, `设置失败：${message}`, "数据管理", "logs.set_capacity");
-      })
-      .finally(() => setCapSaving(false));
+    void runOperation(
+      {
+        module: "数据管理",
+        action: "logs.set_capacity",
+        errorPrefix: "设置失败：",
+        onStart: () => {
+          setCapSaving(true);
+          setCapError(null);
+        },
+        onSuccess: () => {
+          setCapacityDialog(false);
+          refresh();
+        },
+        onFinally: () => setCapSaving(false),
+      },
+      async (opId) => {
+        await DataService.SetLogCapacity(opId, bytes);
+        return `日志容量已设置为 ${formatCapacity(bytes)}。`;
+      },
+    );
   }, [capChoice, capCustomMB, capSaving, refresh]);
 
   const totalLogBytes = (view?.categories ?? []).reduce((sum, c) => sum + c.bytes, 0);
@@ -347,54 +346,13 @@ export default function DataManagementPage() {
       </section>
 
       {exportDialog && (
-        <DialogLayer open onClose={closeExportDialog} onSubmit={confirmRecordsExport}>
-          <div className="w-full max-w-md rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl">
-            <h3 className="text-base font-semibold">
-              导出{RECORD_ROWS.find((r) => r.key === exportDialog)?.label}
-            </h3>
-            {exportInfo === null && !dialogError && (
-              <p className="mt-3 text-sm text-(--text-dim)">正在读取当前记录范围…</p>
-            )}
-            {exportInfo && !exportInfo.hasRecords && (
-              <p className="mt-3 text-sm text-(--text-dim)">暂无记录。</p>
-            )}
-            {exportInfo && exportInfo.hasRecords && (
-              <div className="mt-4 space-y-3">
-                <p className="text-sm text-(--text-dim)">
-                  最早记录：{exportInfo.earliestDate} · 最新记录：{exportInfo.latestDate}（共{" "}
-                  {exportInfo.recordCount} 条）
-                </p>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="mb-1 block text-xs text-(--text-dim)">开始日期</label>
-                    <input
-                      type="date"
-                      className="w-full rounded-md border border-(--border) bg-(--input-bg) px-2.5 py-1.5 text-sm text-(--text-main) outline-none"
-                      value={exportStart}
-                      min={exportInfo.earliestDate}
-                      max={exportInfo.latestDate}
-                      onChange={(e) => setExportStart(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs text-(--text-dim)">结束日期</label>
-                    <input
-                      type="date"
-                      className="w-full rounded-md border border-(--border) bg-(--input-bg) px-2.5 py-1.5 text-sm text-(--text-main) outline-none"
-                      value={exportEnd}
-                      min={exportInfo.earliestDate}
-                      max={exportInfo.latestDate}
-                      onChange={(e) => setExportEnd(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <p className="text-xs leading-relaxed text-(--text-faint)">
-                  导出为 ZIP，包含所选日期范围内的记录、清单（含 SHA-256）与说明文件；错误记录导出时会附带其所属操作的关联上下文。
-                </p>
-              </div>
-            )}
-            {dialogError && <div className="mt-3 text-sm text-(--danger)">{dialogError}</div>}
-            <div className="mt-5 flex justify-end gap-2">
+        <Modal
+          open
+          title={`导出${RECORD_ROWS.find((r) => r.key === exportDialog)?.label ?? ""}`}
+          onClose={closeExportDialog}
+          onSubmit={confirmRecordsExport}
+          footer={
+            <>
               <button
                 type="button"
                 disabled={exporting}
@@ -404,84 +362,71 @@ export default function DataManagementPage() {
                 取消
               </button>
               <button
+                type="button"
                 onClick={confirmRecordsExport}
                 disabled={exporting || !exportInfo?.hasRecords}
                 className="rounded-md bg-(--accent) px-3.5 py-1.5 text-sm font-medium text-(--accent-contrast) transition-opacity disabled:opacity-50"
               >
                 {exporting ? "正在导出…" : "导出"}
               </button>
+            </>
+          }
+        >
+          {exportInfo === null && !dialogError && (
+            <p className="text-sm text-(--text-dim)">正在读取当前记录范围…</p>
+          )}
+          {exportInfo && !exportInfo.hasRecords && (
+            <p className="text-sm text-(--text-dim)">暂无记录。</p>
+          )}
+          {exportInfo && exportInfo.hasRecords && (
+            <div className="space-y-3">
+              <p className="text-sm text-(--text-dim)">
+                最早记录：{exportInfo.earliestDate} · 最新记录：{exportInfo.latestDate}（共{" "}
+                {exportInfo.recordCount} 条）
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs text-(--text-dim)">开始日期</label>
+                  <input
+                    type="date"
+                    className="w-full rounded-md border border-(--border) bg-(--input-bg) px-2.5 py-1.5 text-sm text-(--text-main) outline-none"
+                    value={exportStart}
+                    min={exportInfo.earliestDate}
+                    max={exportInfo.latestDate}
+                    onChange={(e) => setExportStart(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-(--text-dim)">结束日期</label>
+                  <input
+                    type="date"
+                    className="w-full rounded-md border border-(--border) bg-(--input-bg) px-2.5 py-1.5 text-sm text-(--text-main) outline-none"
+                    value={exportEnd}
+                    min={exportInfo.earliestDate}
+                    max={exportInfo.latestDate}
+                    onChange={(e) => setExportEnd(e.target.value)}
+                  />
+                </div>
+              </div>
+              <p className="text-xs leading-relaxed text-(--text-faint)">
+                导出为 ZIP，包含所选日期范围内的记录、清单（含 SHA-256）与说明文件；错误记录导出时会附带其所属操作的关联上下文。
+              </p>
             </div>
-          </div>
-        </DialogLayer>
+          )}
+          {dialogError && <div className="mt-3 text-sm text-(--danger)">{dialogError}</div>}
+        </Modal>
       )}
 
       {capacityDialog && view && (
-        <DialogLayer
+        <Modal
           open
+          title="日志存储容量"
           onClose={() => {
             if (!capSaving) setCapacityDialog(false);
           }}
           onSubmit={confirmCapacity}
-        >
-          <div className="w-full max-w-md rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl">
-            <h3 className="text-base font-semibold">日志存储容量</h3>
-            <div className="mt-3 space-y-1 text-sm text-(--text-dim)">
-              <div>容量上限：{formatCapacity(view.logCapacityLimitBytes)}</div>
-              <div>已使用容量：{formatBytes(view.logUsedBytes)}</div>
-              <div>剩余容量：{formatBytes(view.logRemainingBytes)}</div>
-            </div>
-            <div className="mt-2 h-2 overflow-hidden rounded-full bg-(--hover-bg)">
-              <div
-                className="h-full bg-(--accent)"
-                style={{
-                  width: `${
-                    view.logCapacityLimitBytes > 0
-                      ? Math.min(100, Math.round((view.logUsedBytes / view.logCapacityLimitBytes) * 100))
-                      : 0
-                  }%`,
-                }}
-              />
-            </div>
-            <div className="mt-4 space-y-2">
-              {CAPACITY_PRESETS.map((preset) => (
-                <label key={preset.bytes} className="flex items-center gap-2 text-sm text-(--text-main)">
-                  <input
-                    type="radio"
-                    name="log-capacity"
-                    checked={capChoice === preset.bytes}
-                    onChange={() => setCapChoice(preset.bytes)}
-                  />
-                  {preset.label}
-                </label>
-              ))}
-              <label className="flex items-center gap-2 text-sm text-(--text-main)">
-                <input
-                  type="radio"
-                  name="log-capacity"
-                  checked={capChoice === "custom"}
-                  onChange={() => setCapChoice("custom")}
-                />
-                自定义
-                <input
-                  type="number"
-                  min={1}
-                  step={1}
-                  className="w-24 rounded-md border border-(--border) bg-(--input-bg) px-2 py-1 text-sm text-(--text-main) outline-none"
-                  value={capCustomMB}
-                  onChange={(e) => {
-                    setCapCustomMB(e.target.value);
-                    setCapChoice("custom");
-                  }}
-                  placeholder="容量"
-                />
-                MB
-              </label>
-            </div>
-            <p className="mt-3 text-xs leading-relaxed text-(--text-faint)">
-              容量针对全部日志的总占用。修改后立即生效：若当前占用超过新上限，系统会自动清理最早的记录。
-            </p>
-            {capError && <div className="mt-3 text-sm text-(--danger)">{capError}</div>}
-            <div className="mt-5 flex justify-end gap-2">
+          footer={
+            <>
               <button
                 type="button"
                 disabled={capSaving}
@@ -493,15 +438,73 @@ export default function DataManagementPage() {
                 取消
               </button>
               <button
+                type="button"
                 onClick={confirmCapacity}
                 disabled={capSaving}
                 className="rounded-md bg-(--accent) px-3.5 py-1.5 text-sm font-medium text-(--accent-contrast) transition-opacity disabled:opacity-50"
               >
                 {capSaving ? "正在保存…" : "保存"}
               </button>
-            </div>
+            </>
+          }
+        >
+          <div className="space-y-1 text-sm text-(--text-dim)">
+            <div>容量上限：{formatCapacity(view.logCapacityLimitBytes)}</div>
+            <div>已使用容量：{formatBytes(view.logUsedBytes)}</div>
+            <div>剩余容量：{formatBytes(view.logRemainingBytes)}</div>
           </div>
-        </DialogLayer>
+          <div className="mt-2 h-2 overflow-hidden rounded-full bg-(--hover-bg)">
+            <div
+              className="h-full bg-(--accent)"
+              style={{
+                width: `${
+                  view.logCapacityLimitBytes > 0
+                    ? Math.min(100, Math.round((view.logUsedBytes / view.logCapacityLimitBytes) * 100))
+                    : 0
+                }%`,
+              }}
+            />
+          </div>
+          <div className="mt-4 space-y-2">
+            {CAPACITY_PRESETS.map((preset) => (
+              <label key={preset.bytes} className="flex items-center gap-2 text-sm text-(--text-main)">
+                <input
+                  type="radio"
+                  name="log-capacity"
+                  checked={capChoice === preset.bytes}
+                  onChange={() => setCapChoice(preset.bytes)}
+                />
+                {preset.label}
+              </label>
+            ))}
+            <label className="flex items-center gap-2 text-sm text-(--text-main)">
+              <input
+                type="radio"
+                name="log-capacity"
+                checked={capChoice === "custom"}
+                onChange={() => setCapChoice("custom")}
+              />
+              自定义
+              <input
+                type="number"
+                min={1}
+                step={1}
+                className="w-24 rounded-md border border-(--border) bg-(--input-bg) px-2 py-1 text-sm text-(--text-main) outline-none"
+                value={capCustomMB}
+                onChange={(e) => {
+                  setCapCustomMB(e.target.value);
+                  setCapChoice("custom");
+                }}
+                placeholder="容量"
+              />
+              MB
+            </label>
+          </div>
+          <p className="mt-3 text-xs leading-relaxed text-(--text-faint)">
+            容量针对全部日志的总占用。修改后立即生效：若当前占用超过新上限，系统会自动清理最早的记录。
+          </p>
+          {capError && <div className="mt-3 text-sm text-(--danger)">{capError}</div>}
+        </Modal>
       )}
     </div>
   );

@@ -4,7 +4,7 @@
 // its live name preview.
 /** @jsxRuntime automatic */
 import { Dialog } from "../Modal";
-import { inputCls, labelCls } from "./formStyles";
+import { inputCls, labelCls } from "../../lib/uiStyles";
 
 export interface BatchCreateState {
   prefix: string;

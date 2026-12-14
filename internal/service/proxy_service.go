@@ -341,6 +341,11 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 		}
 	} else {
 		if err == nil {
+			// Start completed just as ctx expired/cancelled: stop the
+			// child so we never leave an orphaned core running.
+			if mgr != nil {
+				_ = mgr.Stop()
+			}
 			err = ctx.Err()
 		}
 		switch {

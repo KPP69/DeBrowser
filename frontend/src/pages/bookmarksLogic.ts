@@ -33,11 +33,32 @@ export function parentKeyOf(node: LibraryNodeLike): string {
 export function buildTree(nodes: LibraryNodeLike[]): TreeNode[] {
   const byId = new Map<string, TreeNode>();
   for (const n of nodes) byId.set(n.id, { node: n, children: [] });
+  // Break any parent cycles deterministically so every node appears exactly once
+  // and sortLevel always terminates on arbitrary corrupted parent graphs.
+  const inCycle = new Set<string>();
+  const resolved = new Set<string>();
+  for (const n of nodes) {
+    if (resolved.has(n.id)) continue;
+    const path: string[] = [];
+    const pathIndex = new Map<string, number>();
+    let cur: string | null | undefined = n.id;
+    while (cur && byId.has(cur) && !resolved.has(cur)) {
+      const idx = pathIndex.get(cur);
+      if (idx !== undefined) {
+        for (let i = idx; i < path.length; i++) inCycle.add(path[i]);
+        break;
+      }
+      pathIndex.set(cur, path.length);
+      path.push(cur);
+      cur = byId.get(cur)!.node.parentId;
+    }
+    for (const id of path) resolved.add(id);
+  }
   const roots: TreeNode[] = [];
   for (const n of nodes) {
     const treeNode = byId.get(n.id)!;
-    const parent = n.parentId ? byId.get(n.parentId) : undefined;
-    if (parent) {
+    const parent = n.parentId && !inCycle.has(n.id) ? byId.get(n.parentId) : undefined;
+    if (parent && parent !== treeNode) {
       parent.children.push(treeNode);
     } else {
       roots.push(treeNode);

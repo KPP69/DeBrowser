@@ -123,25 +123,29 @@ func (s *DataService) GetDataView() (DataView, error) {
 			view.DatabaseBytes += fi.Size()
 		}
 	}
-	if instances, err := store.New(s.db).ListInstances(ctx); err == nil {
-		view.InstanceCount = len(instances)
+	if n, err := store.New(s.db).CountInstances(ctx); err == nil {
+		view.InstanceCount = n
 	}
+	var usedBytes int64
 	for _, st := range s.logs.Stats() {
-		cv := CategoryView{
+		usedBytes += st.Bytes
+		view.Categories = append(view.Categories, CategoryView{
 			Category:      string(st.Category),
 			Files:         st.Files,
+			FileNames:     st.FileNames,
 			Bytes:         st.Bytes,
 			RetentionDays: st.Policy.RetentionDays,
 			CleanupErrors: st.CleanupErrors,
-		}
-		for _, f := range s.logs.Files(st.Category) {
-			cv.FileNames = append(cv.FileNames, f.Name)
-		}
-		view.Categories = append(view.Categories, cv)
+		})
 	}
-	view.LogCapacityLimitBytes = s.logs.CapacityLimit()
-	view.LogUsedBytes = s.logs.TotalBytes()
-	view.LogRemainingBytes = s.logs.RemainingBytes()
+	limit := s.logs.CapacityLimit()
+	rem := limit - usedBytes
+	if rem < 0 {
+		rem = 0
+	}
+	view.LogCapacityLimitBytes = limit
+	view.LogUsedBytes = usedBytes
+	view.LogRemainingBytes = rem
 	view.LogWriteErrors = s.logs.WriteErrors()
 	s.mu.Lock()
 	view.LastExport = s.lastExport

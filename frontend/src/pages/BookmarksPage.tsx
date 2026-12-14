@@ -43,11 +43,14 @@ export default function BookmarksPage() {
 
   const [loadError, setLoadError] = useState<string | null>(null);
   const loadedRef = useRef(false);
+  const reloadSeqRef = useRef(0);
 
   // reload 仅刷新资源库，不触碰各实例的 Chromium 书签文件。
   const reload = useCallback(async (onFail?: (message: string) => void): Promise<boolean> => {
+    const seq = ++reloadSeqRef.current;
     try {
       const lib = await BookmarkService.ListLibrary();
+      if (seq !== reloadSeqRef.current) return false;
       const nextLib = lib ?? [];
       setNodes(nextLib);
       const validNodeIds = new Set(nextLib.map((n) => n.id));
@@ -66,13 +69,14 @@ export default function BookmarksPage() {
       setLoadError(null);
       return true;
     } catch (e) {
+      if (seq !== reloadSeqRef.current) return false;
       const message = errText(e);
       if (!loadedRef.current) setLoadError(message);
       if (onFail) onFail(message);
       else notifyWarning("列表刷新失败，请重新加载。");
       return false;
     } finally {
-      setLoading(false);
+      if (seq === reloadSeqRef.current) setLoading(false);
     }
   }, []);
 

@@ -215,11 +215,21 @@ func (s *BookmarkService) ApplySearchEdit(operationID string, token string, grou
 	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.search_edit", "browser_instance", "")
 	trimmedName := strings.TrimSpace(newName)
 	trimmedURL := strings.TrimSpace(newURL)
+	if trimmedName == "" && trimmedURL == "" {
+		err := fmt.Errorf("请填写新的名称或网址")
+		finishOp(op, err)
+		return ApplySearchResult{}, err
+	}
 	if trimmedURL != "" {
 		if err := validateLibraryURL(trimmedURL); err != nil {
 			finishOp(op, err)
 			return ApplySearchResult{}, err
 		}
+	}
+	if session, serr := s.lookupSession(token); serr == nil && session.Kind == model.BookmarkKindFolder && trimmedName == "" {
+		err := fmt.Errorf("文件夹名称不能为空")
+		finishOp(op, err)
+		return ApplySearchResult{}, err
 	}
 	result, err := s.applySearch(token, groupKeys, func(node map[string]any, kind string) error {
 		if kind == model.BookmarkKindBookmark {

@@ -4,7 +4,7 @@
 // keeps the field values.
 /** @jsxRuntime automatic */
 import { ChevronDown } from "lucide-react";
-import { inputCls, labelCls, modeButtonCls, modeGroupCls } from "./formStyles";
+import { inputCls, labelCls, modeButtonCls, modeGroupCls } from "../../lib/uiStyles";
 import { ACTIVE_STATUSES, profileFolderOf } from "../../pages/instancesLogic";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
 

@@ -60,6 +60,8 @@ DeBrowser 是模块化单体：一个 Go 二进制内嵌 React 前端，通过 W
 | `internal/paths` | 便携数据布局的唯一路径来源 |
 | `internal/config`、`internal/settings` | 配置解析与 `config/settings.json` |
 | `internal/singleinstance`、`internal/lifecycle` | 单实例锁与后台循环治理 |
+| `internal/version` | 应用版本与构建元数据 |
+| `internal/archcheck` | 架构分层、安全标签、前端约束与文档一致性的自动化校验测试 |
 | `frontend/src` | 页面、组件、状态、工具 |
 | `frontend/bindings` | Wails 生成的 TypeScript bindings，永不手工编辑 |
 
@@ -91,13 +93,13 @@ model ← store ← service ← app / main
 
 | 服务 | 职责 |
 | --- | --- |
-| `AppService` | 应用状态、主题与日志容量设置 |
+| `AppService` | 应用状态与主题设置 |
 | `InstanceService` | 实例 CRUD、Profile 分配/重命名/换绑、进程启动/关闭/监控、重启对账 |
 | `BrowserService` | 浏览器路径登记与实例内核关联解析 |
 | `BookmarkService` | 书签资源库、实例真实书签分发、聚合搜索、编辑与删除 |
 | `SyncService` | 多开同步会话、窗口排列与镜像 |
 | `ProxyService` | Mihomo 核心、代理源/节点、实例绑定与测速 |
-| `DataService` | 版本、数据库状态、日志查看与导出 |
+| `DataService` | 版本、数据库状态、日志查看、日志容量设置与导出 |
 
 ### 4.3 错误与状态
 
@@ -109,7 +111,7 @@ model ← store ← service ← app / main
 
 ### 4.4 并发与生命周期
 
-- **实例文件锁**：`fileMu` + 每实例锁串行化启动、删除、重命名/换绑和书签文件读写；门禁判断与实际文件操作必须处于同一把实例锁内。
+- **实例文件锁**：`fileMu` + 每实例锁串行化启动、删除、重命名/换绑和书签文件读写；门禁判断与实际文件操作必须处于同一把实例锁内；实例名大小写不敏感查重由 `nameMu` 串行化，锁获取严格遵循 `fileLock → nameMu → rtMu` 顺序。
 - **运行时锁**：`rtMu` 保护运行进程映射、过渡状态和“无法确认”集合；进程监控协程退出时更新状态。
 - **代理锁**：`ProxyService` 的互斥锁串行化核心启动/停止、配置生成、绑定写入与热重载。
 - **同步**：每个会话有自己的状态与关闭流程；跟随实例的输入派发相互隔离，单个 follower 故障不影响主控和其他 follower。
@@ -143,8 +145,8 @@ model ← store ← service ← app / main
 - 边框：`--border`、`--border-strong`
 - 文字：`--text-main`、`--text-dim`、`--text-faint`、`--text-disabled`
 - 主色：`--accent`、`--accent-contrast`、`--accent-soft`
-- 状态：`--ok`、`--warn`、`--warn-bg`、`--danger`、`--danger-bg`、`--danger-border`
-- 其他：`--hover-bg`、`--overlay`、`--scrollbar`
+- 状态：`--ok`、`--warn`、`--warn-bg`、`--danger`、`--danger-bg`、`--danger-border`、`--danger-contrast`
+- 其他：`--badge-bg`、`--hover-bg`、`--overlay`、`--scrollbar`
 
 主题选择由 `AppService.SaveTheme` 持久化到 `config/settings.json`；保存失败时前端回滚到上一个主题并提示。首次启动默认浅色。
 
@@ -179,8 +181,8 @@ model ← store ← service ← app / main
 `main.go` 启动顺序固定：
 
 1. `config`/`paths` 从可执行文件目录解析便携布局，创建目录并探测可写性；不可写时明确报错中止，不回退到 `%AppData%`。
-2. `logging` 打开日志系统（数据库与服务之前；关闭时最后关闭）。
-3. `singleinstance` 取得按安装划分的 `data/app.lock`。锁由操作系统仲裁，持有者退出自动释放；第二次启动写 `data/activate.request` 请已运行实例聚焦窗口，然后不碰数据库直接退出。
+2. `singleinstance` 取得按安装划分的 `data/app.lock`。锁由操作系统仲裁，持有者退出自动释放；第二次启动写 `data/activate.request` 请已运行实例聚焦窗口，然后不碰日志与数据库直接退出。
+3. `logging` 打开日志系统（在单实例锁之后、数据库与服务之前；关闭时在数据库之后、实例锁之前或同阶段安全关闭）。
 4. `database` 打开 SQLite 并应用待执行迁移；升级前先做经验证的备份。
 5. 构建服务：AppService（加载设置并应用日志容量）→ InstanceService（对账运行身份记录）→ BrowserService → BookmarkService → DataService → SyncService → ProxyService（经 `service.WireProxy` 接线实例启动的代理端口查询钩子）。
 6. `app` 组装 Wails 并运行。后台循环：状态事件每 10 秒、激活信号监视每 500 毫秒，由 `lifecycle` 治理。
@@ -204,7 +206,7 @@ model ← store ← service ← app / main
 - 新建：默认顺序编号（P-1、P-2……，只增不减、永不复用）、自定新建、绑定已有未绑定文件夹（不复制内容）。
 - 编辑：重命名当前文件夹（数据随文件夹移动）或更换绑定（原文件夹保留在磁盘）。
 - 删除：默认只删记录、保留文件夹；显式“删除实例及实例文件”才删除，流程为：路径与符号链接/重解析点校验（`verifiedProfileTarget` 证明真实路径严格位于受管 `profiles` 目录内）→ 重命名移入隔离目录 → 删除数据库记录（失败时自动重命名回原路径）→ 清理隔离目录（`os.RemoveAll`，遇只读属性时清除后重试）。
-- 书签解析：实际 Profile 目录由 `chromebookmarks.ResolveProfileDir` 解析，优先 `Local State` 的 `profile.last_used`，缺失/无有效记录时仅在 `Default` 存在时回退；不扫描其他 Profile。
+- 书签解析：实际 Profile 目录由 `chromebookmarks.ResolveProfileDir` 解析，优先 `Local State` 的 `profile.last_used`，缺失/无有效记录时仅在 `Default` 存在时回退；不扫描其他 Profile，并通过 `os.Lstat` 与真实路径解析拒绝指向 `userDataDir` 之外的符号链接或重解析点（junction）。
 
 ### 6.4 代理
 

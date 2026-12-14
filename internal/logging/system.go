@@ -83,6 +83,7 @@ func NewSystem(cfg config.Config) (*System, error) {
 	atomic.StoreInt64(&s.capacityLimit, DefaultCapacityBytes)
 	for _, w := range s.writers {
 		w.onThreshold = s.enforceThrottled
+		w.onRoll = func() { _ = s.enforceCapacity(false) }
 	}
 
 	level := ParseLevel(cfg.LogLevel)
@@ -109,6 +110,7 @@ func (s *System) Dir() string { return s.dir }
 type CategoryStats struct {
 	Category      Category
 	Files         int
+	FileNames     []string
 	Bytes         int64
 	OldestFile    string
 	NewestFile    string
@@ -116,16 +118,22 @@ type CategoryStats struct {
 	CleanupErrors int
 }
 
-// Stats returns per-category file counts and sizes.
+// Stats returns per-category file counts, names and sizes in a single pass.
 func (s *System) Stats() []CategoryStats {
 	out := make([]CategoryStats, 0, 3)
 	for _, cat := range []Category{CategoryRun, CategoryOperation, CategoryError} {
 		w := s.writers[cat]
 		files, _, errN := w.stats()
-		st := CategoryStats{Category: cat, Policy: w.policy, CleanupErrors: errN}
+		st := CategoryStats{
+			Category:      cat,
+			Policy:        w.policy,
+			CleanupErrors: errN,
+			FileNames:     make([]string, 0, len(files)),
+		}
 		for _, f := range files {
 			st.Files++
 			st.Bytes += f.size
+			st.FileNames = append(st.FileNames, f.name)
 		}
 		if len(files) > 0 {
 			st.OldestFile = files[0].name

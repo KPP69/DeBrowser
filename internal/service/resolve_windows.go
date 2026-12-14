@@ -9,6 +9,8 @@ import (
 	"unsafe"
 )
 
+var procGetFinalPathNameByHandleW = syscall.NewLazyDLL("kernel32.dll").NewProc("GetFinalPathNameByHandleW")
+
 // resolveFinalPath returns the fully resolved path of p with EVERY
 // reparse point (symbolic links, junctions, mount points) expanded,
 // using GetFinalPathNameByHandle — the canonical Windows API for
@@ -39,10 +41,9 @@ func resolveFinalPath(p string) (string, error) {
 	}
 	defer func() { _ = syscall.CloseHandle(h) }()
 
-	getFinalPath := syscall.NewLazyDLL("kernel32.dll").NewProc("GetFinalPathNameByHandleW")
 	buf := make([]uint16, syscall.MAX_PATH)
 	for {
-		r1, _, callErr := getFinalPath.Call(
+		r1, _, callErr := procGetFinalPathNameByHandleW.Call(
 			uintptr(h),
 			uintptr(unsafe.Pointer(&buf[0])),
 			uintptr(len(buf)),

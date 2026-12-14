@@ -77,10 +77,3 @@ func nullStr(p *string) sql.NullString {
 	}
 	return sql.NullString{String: *p, Valid: true}
 }
-
-func nullInt(p *int) sql.NullInt64 {
-	if p == nil {
-		return sql.NullInt64{}
-	}
-	return sql.NullInt64{Int64: int64(*p), Valid: true}
-}

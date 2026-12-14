@@ -127,7 +127,12 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 		screen  winmgr.Rect
 	}
 	wins := make([]winRef, 0, len(instanceIDs))
+	seen := make(map[string]bool, len(instanceIDs))
 	for _, id := range instanceIDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
 		hwnd, info, err := s.resolveWindow(id)
 		if err != nil {
 			return fmt.Errorf("实例 %s：%w", id, err)
@@ -159,7 +164,7 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 			}
 		}
 		if screen != nil {
-			if err := winmgr.SetWindowRect(w.hwnd, *screen); err != nil {
+			if err := s.applyWindowRect(w.hwnd, *screen); err != nil {
 				return err
 			}
 		}
@@ -260,8 +265,8 @@ func (s *SyncService) startMirror(sess *syncSession) {
 	sess.mu.Lock()
 	sess.lastMasterPl = &pl
 	sess.lastMasterScr = &scr
-	sess.mu.Unlock()
 	sess.masterHWND = masterHWND
+	sess.mu.Unlock()
 	for id := range sess.followersSnapshot() {
 		if hwnd, _, err := s.resolveWindow(id); err == nil && hwnd != 0 {
 			sess.followerHWNDs[id] = hwnd
@@ -347,10 +352,13 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 	if !s.instances.verifySyncIdentity(sess.master) {
 		return
 	}
-	if s.ownerPID(sess.masterHWND) != sess.master.PID {
+	sess.mu.Lock()
+	masterHWND := sess.masterHWND
+	sess.mu.Unlock()
+	if masterHWND == 0 || s.ownerPID(masterHWND) != sess.master.PID {
 		return
 	}
-	pl, scr, err := s.geometryOf(sess.masterHWND)
+	pl, scr, err := s.geometryOf(masterHWND)
 	if err != nil {
 		return
 	}
@@ -381,4 +389,38 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 			_ = s.setWindowPlacement(hwnd, *placement)
 		}
 	}
+}
+
+// defaultWindowGeometry reads placement and screen rectangle.
+func defaultWindowGeometry(hwnd uintptr) (winmgr.Placement, winmgr.Rect, error) {
+	pl, err := winmgr.GetPlacement(hwnd)
+	if err != nil {
+		return winmgr.Placement{}, winmgr.Rect{}, err
+	}
+	scr, err := winmgr.WindowScreenRect(hwnd)
+	if err != nil {
+		return winmgr.Placement{}, winmgr.Rect{}, err
+	}
+	return pl, scr, nil
+}
+
+func (s *SyncService) geometryOf(hwnd uintptr) (winmgr.Placement, winmgr.Rect, error) {
+	if s.getWindowGeometry != nil {
+		return s.getWindowGeometry(hwnd)
+	}
+	return defaultWindowGeometry(hwnd)
+}
+
+func (s *SyncService) applyWindowRect(hwnd uintptr, r winmgr.Rect) error {
+	if s.setWindowRect != nil {
+		return s.setWindowRect(hwnd, r)
+	}
+	return winmgr.SetWindowRect(hwnd, r)
+}
+
+func (s *SyncService) ownerPID(hwnd uintptr) int {
+	if s.windowOwnerPID != nil {
+		return s.windowOwnerPID(hwnd)
+	}
+	return winmgr.WindowOwnerPID(hwnd)
 }

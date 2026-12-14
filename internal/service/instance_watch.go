@@ -179,20 +179,22 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 }
 
 // detachWatch removes a watch from the tracked map while its
-// watcher goroutine keeps running on the watch itself. It is
-// used when a start ends in the unknown hold: the instance must
-// read "unknown", not "running", yet the watcher still owns the
-// process's eventual exit cleanup (and settles it, once the
-// hold's runtime record makes the watch persisted).
-func (s *InstanceService) detachWatch(id string, w *procWatch, persisted bool) {
+// watcher goroutine keeps running on the watch itself. It reports
+// whether the watcher had already observed the process exit before
+// persisted was set.
+func (s *InstanceService) detachWatch(id string, w *procWatch, persisted bool) bool {
 	s.rtMu.Lock()
+	defer s.rtMu.Unlock()
 	if s.procs[id] == w {
 		delete(s.procs, id)
+	}
+	if w.exited {
+		return true
 	}
 	if persisted {
 		w.persisted = true
 	}
-	s.rtMu.Unlock()
+	return false
 }
 
 // holdUnconfirmedInstance puts an instance whose browser may

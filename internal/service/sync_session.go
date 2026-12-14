@@ -37,7 +37,6 @@ type syncSession struct {
 
 	followersMu sync.RWMutex
 	followers   map[string]*followerWorker
-	order       []string
 
 	// failedFollowers remembers start-time and runtime
 	// failure reasons by follower ID (nil worker entries in
@@ -219,9 +218,6 @@ func (sess *syncSession) addFollowerIfLive(id string, w *followerWorker) bool {
 		return false
 	}
 	sess.followersMu.Lock()
-	if _, dup := sess.followers[id]; !dup && w != nil {
-		sess.order = append(sess.order, id)
-	}
 	sess.followers[id] = w
 	sess.followersMu.Unlock()
 	sess.mu.Unlock()
@@ -252,10 +248,12 @@ func (sess *syncSession) dispatch(ev PageEvent) {
 	// compositionend and then AGAIN as an input increment with
 	// the same text. The twin is dropped exactly once.
 	sess.compMu.Lock()
-	if ev.Kind == "input" && sess.compPending && ev.Text == sess.compText {
+	if ev.Kind == "input" && sess.compPending {
 		sess.compPending = false
-		sess.compMu.Unlock()
-		return
+		if ev.Text == sess.compText {
+			sess.compMu.Unlock()
+			return
+		}
 	}
 	if ev.Kind == "compositionend" {
 		sess.compPending = true
@@ -357,14 +355,23 @@ func (sess *syncSession) refreshActive() {
 	go sess.refreshViewports(active)
 }
 
+func (sess *syncSession) hasMirrorHWND() bool {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.masterHWND != 0
+}
+
 func (sess *syncSession) refreshViewports(masterTarget string) {
-	mw, mh, ok := viewportOf(sess.masterClient, sess.masterTrack, masterTarget)
+	if sess.masterClient == nil || sess.masterTrack == nil {
+		return
+	}
+	mw, mh, ok := viewportOf(sess.ctx, sess.masterClient, sess.masterTrack, masterTarget)
 	if !ok {
 		return
 	}
 	sess.forEachFollower(func(w *followerWorker) {
 		if ft, ok := w.mappedTarget(masterTarget); ok {
-			if fw, fh, ok := viewportOf(w.client, w.track, ft); ok {
+			if fw, fh, ok := viewportOf(sess.ctx, w.client, w.track, ft); ok {
 				w.setViewports(mw, mh, fw, fh)
 			}
 		}
@@ -372,12 +379,15 @@ func (sess *syncSession) refreshViewports(masterTarget string) {
 }
 
 // viewportOf reads one page's CSS layout viewport size.
-func viewportOf(client *cdp.Client, track *pageTracker, targetID string) (float64, float64, bool) {
+func viewportOf(parent context.Context, client *cdp.Client, track *pageTracker, targetID string) (float64, float64, bool) {
 	sid, ok := track.Session(targetID)
 	if !ok {
 		return 0, 0, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
 	raw, err := client.Call(ctx, sid, "Page.getLayoutMetrics", nil)
 	if err != nil {

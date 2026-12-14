@@ -4,7 +4,7 @@
 /** @jsxRuntime automatic */
 import { RefreshCw, Trash2 } from "lucide-react";
 import type { SourceView } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
-import { btnSmall } from "./proxyStyles";
+import { btnSmall } from "../../lib/uiStyles";
 
 export interface SourceCardProps {
   sources: SourceView[];

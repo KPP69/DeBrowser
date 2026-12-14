@@ -7,11 +7,9 @@ import {
 import { notifyError, notifyWarning } from "../stores/useNotificationStore";
 import { runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
+import { PICKER_CANCELLED } from "../lib/constants";
+import { btnDanger, btnSecondary } from "../lib/uiStyles";
 import { usePageRefresh } from "../hooks/usePageRefresh";
-
-// 用户在系统文件选择器中取消选择时，后端以「未选择文件」
-// 返回。这不是错误：静默结束，不显示任何提示。
-const PICKER_CANCELLED = "未选择文件";
 
 // 浏览器内核页面：布局与「浏览器实例」页面一致（顶部说明 +
 // 主按钮、下方统一列表）。登记的内核供创建浏览器实例时选择。
@@ -29,23 +27,27 @@ export default function KernelsPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const loadedRef = useRef(false);
+  const reloadSeqRef = useRef(0);
 
   // 返回错误信息（成功返回 null）。失败保留已有列表。
   const reload = useCallback(async (): Promise<string | null> => {
+    const seq = ++reloadSeqRef.current;
     try {
       const list = await BrowserService.ListBrowsers();
+      if (seq !== reloadSeqRef.current) return null;
       setBrowsers(list ?? []);
       loadedRef.current = true;
       setLoadError(null);
       setRefreshError(null);
       return null;
     } catch (e) {
+      if (seq !== reloadSeqRef.current) return null;
       const message = errText(e);
       if (!loadedRef.current) setLoadError(message);
       else setRefreshError(message);
       return message;
     } finally {
-      setLoading(false);
+      if (seq === reloadSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -102,11 +104,6 @@ export default function KernelsPage() {
       setConfirmRemove(null);
       return `已移除登记：${b.name}（浏览器本身未被删除或修改）`;
     });
-
-  const btnSecondary =
-    "inline-flex h-9 items-center gap-1.5 rounded-md border border-(--border-strong) bg-(--input-bg) px-3 text-sm text-(--text-main) transition hover:bg-(--hover-bg) disabled:opacity-50";
-  const btnDanger =
-    "inline-flex h-9 items-center gap-1.5 rounded-md bg-(--danger) px-3 text-sm font-medium text-(--danger-contrast) transition hover:opacity-90 disabled:opacity-50";
 
   return (
     <div className="mx-auto max-w-5xl px-6 py-6">

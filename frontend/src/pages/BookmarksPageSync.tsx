@@ -80,7 +80,12 @@ export default function SyncDialog(props: {
 
   return (
     <DialogLayer open onClose={props.onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-lg bg-(--panel-bg) p-4 shadow-xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="同步"
+        className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-lg bg-(--panel-bg) p-4 shadow-xl"
+      >
         <div className="flex items-center gap-2">
           <h3 className="text-base font-semibold">同步</h3>
           <div className="ml-2 flex rounded-md bg-(--hover-bg) p-0.5">
@@ -430,12 +435,14 @@ function SearchTab(props: {
   const [newUrl, setNewUrl] = useState("");
   const [armDelete, setArmDelete] = useState(false);
   const searchSeqRef = useRef(0);
+  const lastQueryRef = useRef("");
 
   const doSearch = () => {
     if (props.busy) return;
     const seq = ++searchSeqRef.current;
     const targetQuery = query;
     const targetKind = kind;
+    lastQueryRef.current = targetQuery;
     void props.run("搜索实例书签", async (opId) => {
       const res = await BookmarkService.SearchInstanceBookmarks(opId, targetQuery, targetKind);
       if (seq !== searchSeqRef.current) return;
@@ -475,7 +482,7 @@ function SearchTab(props: {
     setArmDelete(false);
     const refreshSeq = ++searchSeqRef.current;
     try {
-      const fresh = await BookmarkService.SearchInstanceBookmarks(newOperationId(), query, kind);
+      const fresh = await BookmarkService.SearchInstanceBookmarks(newOperationId(), lastQueryRef.current, kind);
       if (refreshSeq === searchSeqRef.current) setSearch(fresh);
     } catch {
       // 操作结果已按上方通知为准；刷新失败单独提示（仅通知台）。
@@ -525,7 +532,7 @@ function SearchTab(props: {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !props.busy) doSearch();
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && !props.busy) doSearch();
             }}
           />
         </label>
@@ -609,7 +616,13 @@ function SearchTab(props: {
               onClick={() =>
                 void props.run("同步编辑", async (opId) => {
                   return applyAndRefresh(opId, () =>
-                    BookmarkService.ApplySearchEdit(opId, search.token, [...picked], newName, newUrl),
+                    BookmarkService.ApplySearchEdit(
+                      opId,
+                      search.token,
+                      [...picked],
+                      newName,
+                      kind === "bookmark" ? newUrl : "",
+                    ),
                   );
                 })
               }

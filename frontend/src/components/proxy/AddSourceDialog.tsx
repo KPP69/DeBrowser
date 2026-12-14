@@ -9,8 +9,8 @@
 /** @jsxRuntime automatic */
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
-import { DialogLayer } from "../Modal";
-import { btnPrimary, btnSecondary, inputCls, labelCls } from "./proxyStyles";
+import { Modal } from "../Modal";
+import { btnPrimary, btnSecondary, inputCls, labelCls } from "../../lib/uiStyles";
 import { errText } from "../../lib/errors";
 
 export type AddSourceTab = "subscription" | "file";
@@ -58,49 +58,17 @@ export default function AddSourceDialog({
   };
 
   return (
-    <DialogLayer
+    <Modal
       open={open}
+      title="添加代理配置"
       onClose={() => {
         if (!busy) onClose();
       }}
       onSubmit={() => {
         if (!busy) void submit();
       }}
-    >
-      <div className="w-full max-w-md rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl">
-        <h3 className="text-base font-semibold">添加代理配置</h3>
-        <div className="mt-4 inline-flex overflow-hidden rounded-md border border-(--border-strong)">
-          <button
-            type="button"
-            className={`h-8 px-3.5 text-sm transition-colors ${tab === "subscription" ? "bg-(--accent) font-medium text-(--accent-contrast)" : "text-(--text-main) hover:bg-(--hover-bg)"}`}
-            onClick={() => { setTab("subscription"); setError(null); }}
-          >
-            添加订阅
-          </button>
-          <button
-            type="button"
-            className={`h-8 px-3.5 text-sm transition-colors ${tab === "file" ? "bg-(--accent) font-medium text-(--accent-contrast)" : "text-(--text-main) hover:bg-(--hover-bg)"}`}
-            onClick={() => { setTab("file"); setError(null); }}
-          >
-            本地添加
-          </button>
-        </div>
-        <div className="mt-4 space-y-3">
-          <div>
-            <label className={labelCls}>名称</label>
-            <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：我的订阅" />
-          </div>
-          {tab === "subscription" ? (
-            <div>
-              <label className={labelCls}>订阅地址</label>
-              <input className={inputCls} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" />
-            </div>
-          ) : (
-            <p className="text-sm text-(--text-dim)">点击「添加」后将打开系统文件选择窗口，请选择 Clash/Mihomo 的 YAML 配置文件。</p>
-          )}
-          {error && <p className="text-sm text-(--danger)">{error}</p>}
-        </div>
-        <div className="mt-5 flex justify-end gap-2">
+      footer={
+        <>
           <button type="button" className={btnSecondary} disabled={busy} onClick={onClose}>
             取消
           </button>
@@ -108,8 +76,40 @@ export default function AddSourceDialog({
             {submitting ? <Loader2 size={15} className="animate-spin" /> : null}
             添加
           </button>
-        </div>
+        </>
+      }
+    >
+      <div className="inline-flex overflow-hidden rounded-md border border-(--border-strong)">
+        <button
+          type="button"
+          className={`h-8 px-3.5 text-sm transition-colors ${tab === "subscription" ? "bg-(--accent) font-medium text-(--accent-contrast)" : "text-(--text-main) hover:bg-(--hover-bg)"}`}
+          onClick={() => { setTab("subscription"); setError(null); }}
+        >
+          添加订阅
+        </button>
+        <button
+          type="button"
+          className={`h-8 px-3.5 text-sm transition-colors ${tab === "file" ? "bg-(--accent) font-medium text-(--accent-contrast)" : "text-(--text-main) hover:bg-(--hover-bg)"}`}
+          onClick={() => { setTab("file"); setError(null); }}
+        >
+          本地添加
+        </button>
       </div>
-    </DialogLayer>
+      <div className="mt-4 space-y-3">
+        <div>
+          <label className={labelCls}>名称</label>
+          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：我的订阅" />
+        </div>
+        {tab === "subscription" ? (
+          <div>
+            <label className={labelCls}>订阅地址</label>
+            <input className={inputCls} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" />
+          </div>
+        ) : (
+          <p className="text-sm text-(--text-dim)">点击「添加」后将打开系统文件选择窗口，请选择 Clash/Mihomo 的 YAML 配置文件。</p>
+        )}
+        {error && <p className="text-sm text-(--danger)">{error}</p>}
+      </div>
+    </Modal>
   );
 }

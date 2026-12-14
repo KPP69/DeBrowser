@@ -4,6 +4,7 @@ package service
 
 import (
 	"os"
+	"runtime"
 	"syscall"
 	"time"
 	"unsafe"
@@ -30,6 +31,11 @@ func fakeBrowserBlock() {
 			time.Sleep(time.Hour)
 		}
 	}
+	// Win32 windows and their message queues are strictly thread-affine:
+	// pin this goroutine to one OS thread so CreateWindowExW and GetMessageW
+	// always run on the same thread even under heavy CPU contention.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	user32 := windows.NewLazySystemDLL("user32.dll")
 	createWindowEx := user32.NewProc("CreateWindowExW")
 	setWindowLongPtr := user32.NewProc("SetWindowLongPtrW")

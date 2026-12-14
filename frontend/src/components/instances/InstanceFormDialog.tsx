@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Dialog } from "../Modal";
 import ProxyNodePicker from "../ProxyNodePicker";
-import { inputCls, labelCls } from "./formStyles";
+import { inputCls, labelCls } from "../../lib/uiStyles";
 import ProfileFileField from "./ProfileFileField";
 import { kernelOptionLabels } from "../../pages/instancesLogic";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";

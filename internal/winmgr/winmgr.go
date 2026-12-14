@@ -27,13 +27,8 @@
 package winmgr
 
 import (
-	"errors"
 	"fmt"
 )
-
-// ErrUnsupported marks window operations on non-Windows
-// platforms.
-var ErrUnsupported = errors.New("当前平台不支持窗口管理")
 
 var (
 	errNoWindow        = fmt.Errorf("未找到实例的浏览器窗口")

@@ -16,6 +16,10 @@ import (
 	"github.com/KPP69/DeBrowser/internal/store"
 )
 
+// browserCtxTimeout bounds DB calls in BrowserService (a var so tests
+// can shorten it to verify picker waits never exhaust DB deadlines).
+var browserCtxTimeout = 10 * time.Second
+
 // BrowserService is the browser registration service exposed to
 // the frontend over Wails bindings.
 //
@@ -38,9 +42,7 @@ import (
 //
 // This service never launches a browser process.
 type BrowserService struct {
-	store  *store.Store
-	layout paths.Layout
-	log    *slog.Logger
+	store *store.Store
 
 	// Auditor, when set, receives structured operation records
 	// for user-initiated mutations.
@@ -63,12 +65,8 @@ type BrowserView struct {
 }
 
 // NewBrowserService builds the service.
-func NewBrowserService(db *database.DB, layout paths.Layout, log *slog.Logger) *BrowserService {
-	return &BrowserService{
-		store:  store.New(db),
-		layout: layout,
-		log:    log,
-	}
+func NewBrowserService(db *database.DB, _ paths.Layout, _ *slog.Logger) *BrowserService {
+	return &BrowserService{store: store.New(db)}
 }
 
 // manualView renders one persisted manual registration. It is a
@@ -160,9 +158,9 @@ func (s *BrowserService) UpdateBrowserPath(operationID string, id string) (Brows
 		err = fmt.Errorf("文件选择器不可用")
 		return BrowserView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	b, gerr := s.store.GetExternalBrowser(ctx, id)
+	checkCtx, checkCancel := context.WithTimeout(context.Background(), browserCtxTimeout)
+	b, gerr := s.store.GetExternalBrowser(checkCtx, id)
+	checkCancel()
 	if gerr != nil {
 		if errors.Is(gerr, store.ErrNotFound) {
 			err = fmt.Errorf("未找到该浏览器登记")
@@ -180,6 +178,8 @@ func (s *BrowserService) UpdateBrowserPath(operationID string, id string) (Brows
 		err = fmt.Errorf("未选择文件")
 		return BrowserView{}, err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), browserCtxTimeout)
+	defer cancel()
 	if other, oerr := s.store.GetExternalBrowserByPath(ctx, path); oerr == nil && other.ID != id {
 		err = fmt.Errorf("该路径已登记为其他浏览器")
 		return BrowserView{}, err
@@ -246,20 +246,4 @@ func (s *BrowserService) ListBrowsers() ([]BrowserView, error) {
 		out = append(out, s.manualView(b))
 	}
 	return out, nil
-}
-
-// GetBrowserDetails returns one manual registration exactly as
-// stored (it is a pure path record — there is nothing to
-// re-verify).
-func (s *BrowserService) getBrowserDetails(id string) (BrowserView, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	b, err := s.store.GetExternalBrowser(ctx, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return BrowserView{}, fmt.Errorf("未找到该浏览器记录")
-		}
-		return BrowserView{}, err
-	}
-	return s.manualView(b), nil
 }

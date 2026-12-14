@@ -140,28 +140,42 @@ func (s *ProxyService) AddFileSource(operationID, name string) (SourceView, erro
 	return view, err
 }
 
+func (s *ProxyService) warnLog(msg string, args ...any) {
+	if s.log != nil {
+		s.log.Warn(msg, args...)
+	}
+}
+
+func (s *ProxyService) pickAndParseSourceFile(parseErrPrefix string) ([]byte, []parsedNode, error) {
+	if s.SourceFilePicker == nil {
+		return nil, nil, fmt.Errorf("文件选择不可用")
+	}
+	path, err := s.SourceFilePicker()
+	if err != nil {
+		return nil, nil, fmt.Errorf("选择文件失败：%w", err)
+	}
+	if path == "" {
+		return nil, nil, fmt.Errorf("未选择文件")
+	}
+	data, err := readBoundedSourceFile(path, proxyMaxSourceBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	nodes, err := parseProxyNodes(data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s：%w", parseErrPrefix, err)
+	}
+	return data, nodes, nil
+}
+
 func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return SourceView{}, fmt.Errorf("请填写配置名称")
 	}
-	if s.SourceFilePicker == nil {
-		return SourceView{}, fmt.Errorf("文件选择不可用")
-	}
-	path, err := s.SourceFilePicker()
-	if err != nil {
-		return SourceView{}, fmt.Errorf("选择文件失败：%w", err)
-	}
-	if path == "" {
-		return SourceView{}, fmt.Errorf("未选择文件")
-	}
-	data, err := readBoundedSourceFile(path, proxyMaxSourceBytes)
+	data, nodes, err := s.pickAndParseSourceFile("解析配置文件失败")
 	if err != nil {
 		return SourceView{}, err
-	}
-	nodes, err := parseProxyNodes(data)
-	if err != nil {
-		return SourceView{}, fmt.Errorf("解析配置文件失败：%w", err)
 	}
 	id, err := store.NewID()
 	if err != nil {
@@ -236,23 +250,9 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 	if src.Kind != model.ProxySourceKindFile {
 		return SourceView{}, fmt.Errorf("订阅请使用「更新」在线刷新")
 	}
-	if s.SourceFilePicker == nil {
-		return SourceView{}, fmt.Errorf("文件选择不可用")
-	}
-	path, err := s.SourceFilePicker()
-	if err != nil {
-		return SourceView{}, fmt.Errorf("选择文件失败：%w", err)
-	}
-	if path == "" {
-		return SourceView{}, fmt.Errorf("未选择文件")
-	}
-	data, err := readBoundedSourceFile(path, proxyMaxSourceBytes)
+	data, nodes, err := s.pickAndParseSourceFile("解析配置文件失败（已保留原有节点）")
 	if err != nil {
 		return SourceView{}, err
-	}
-	nodes, err := parseProxyNodes(data)
-	if err != nil {
-		return SourceView{}, fmt.Errorf("解析配置文件失败（已保留原有节点）：%w", err)
 	}
 	ctx, cancel := proxyDBCtx()
 	defer cancel()
@@ -276,7 +276,7 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 		if err := os.WriteFile(tmp, data, 0o640); err == nil {
 			if err := os.Rename(tmp, filepath.Join(s.sourcesDir(), src.FileName)); err != nil {
 				_ = os.Remove(tmp)
-				s.log.Warn("proxy: refresh source file copy", "source", id, "error", err)
+				s.warnLog("proxy: refresh source file copy", "source", id, "error", err)
 			}
 		}
 	}
@@ -416,11 +416,12 @@ func (s *ProxyService) deleteSource(id string) error {
 	deleted = true
 	if src.Kind == model.ProxySourceKindFile && src.FileName != "" {
 		if err := os.Remove(filepath.Join(s.sourcesDir(), src.FileName)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			s.log.Warn("proxy: source file copy cleanup failed after deletion", "source", id, "error", err)
+			s.warnLog("proxy: source file copy cleanup failed after deletion", "source", id, "error", err)
 		}
 	}
 	if err := s.reloadLocked(ctx); err != nil {
-		s.log.Warn("proxy: core reload after source deletion failed", "source", id, "error", err)
+		s.warnLog("proxy: core reload after source deletion failed", "source", id, "error", err)
+		return err
 	}
 	return nil
 }

@@ -21,6 +21,7 @@ package mihomo
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 )
@@ -113,7 +114,7 @@ func yamlScalar(s string) string {
 		case '\t':
 			b.WriteString("\\t")
 		default:
-			if r < 0x20 {
+			if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029 {
 				fmt.Fprintf(&b, "\\u%04x", r)
 			} else {
 				b.WriteRune(r)
@@ -156,7 +157,10 @@ func yamlValue(v any) string {
 	case int64:
 		return fmt.Sprint(t)
 	case float64:
-		if t == float64(int64(t)) {
+		if math.IsNaN(t) || math.IsInf(t, 0) {
+			return "null"
+		}
+		if t >= -9007199254740992 && t <= 9007199254740992 && t == float64(int64(t)) {
 			return fmt.Sprint(int64(t))
 		}
 		return fmt.Sprint(t)

@@ -11,11 +11,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -33,14 +35,19 @@ func NewClient(port int, secret string) *Client {
 	}
 }
 
-func (c *Client) do(ctx context.Context, method, path string) (int, error) {
-	return c.doBody(ctx, method, path, nil)
+func unwrapTransportErr(method, path string, err error) error {
+	var uerr *url.Error
+	if errors.As(err, &uerr) && uerr.Err != nil {
+		err = uerr.Err
+	}
+	cleanPath, _, _ := strings.Cut(path, "?")
+	return fmt.Errorf("%s %s: %w", method, cleanPath, err)
 }
 
-func (c *Client) doBody(ctx context.Context, method, path string, body io.Reader) (int, error) {
+func (c *Client) doRequest(ctx context.Context, method, path string, body io.Reader, readBody bool) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
-		return 0, err
+		return 0, nil, unwrapTransportErr(method, path, err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -50,11 +57,28 @@ func (c *Client) doBody(ctx context.Context, method, path string, body io.Reader
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, nil, unwrapTransportErr(method, path, err)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	return resp.StatusCode, nil
+	if !readBody {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, nil, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return 0, nil, unwrapTransportErr(method, path, err)
+	}
+	return resp.StatusCode, data, nil
+}
+
+func (c *Client) do(ctx context.Context, method, path string) (int, error) {
+	status, _, err := c.doRequest(ctx, method, path, nil, false)
+	return status, err
+}
+
+func (c *Client) doBody(ctx context.Context, method, path string, body io.Reader) (int, error) {
+	status, _, err := c.doRequest(ctx, method, path, body, false)
+	return status, err
 }
 
 // Version reports whether the core answers its version
@@ -74,23 +98,7 @@ func (c *Client) Version(ctx context.Context) error {
 
 // doRead is doBody but returns the response body (bounded).
 func (c *Client) doRead(ctx context.Context, method, path string) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, nil)
-	if err != nil {
-		return 0, nil, err
-	}
-	if c.secret != "" {
-		req.Header.Set("Authorization", "Bearer "+c.secret)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	if err != nil {
-		return 0, nil, err
-	}
-	return resp.StatusCode, body, nil
+	return c.doRequest(ctx, method, path, nil, true)
 }
 
 // Delay measures the named proxy's connection delay against

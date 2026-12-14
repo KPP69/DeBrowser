@@ -51,7 +51,6 @@ type pageTracker struct {
 	attaching map[string]*attachCall
 	ready     map[string]bool
 	visible   map[string]bool
-	urls      map[string]string
 
 	// log is the run-category logger (logging.System.Logger),
 	// set by the owning service when one exists; nil in tests
@@ -78,12 +77,10 @@ func newPageTracker(client *cdp.Client, master bool, onEvent func(string, PageEv
 		attaching:  map[string]*attachCall{},
 		ready:      map[string]bool{},
 		visible:    map[string]bool{},
-		urls:       map[string]string{},
 	}
 	if client != nil {
 		client.On("Runtime.bindingCalled", t.onBindingCalled)
 		client.On("Runtime.executionContextCreated", t.onContextCreated)
-		client.On("Page.frameNavigated", t.onFrameNavigated)
 	}
 	return t
 }
@@ -96,12 +93,24 @@ func (t *pageTracker) Session(targetID string) (string, bool) {
 	return s, ok
 }
 
+func (t *pageTracker) targetOfSessionLocked(sessionID string) string {
+	if tid, ok := t.bySession[sessionID]; ok {
+		return tid
+	}
+	for id, sid := range t.sessions {
+		if sid == sessionID {
+			return id
+		}
+	}
+	return ""
+}
+
 // TargetOfSession resolves an attached CDP session ID back to its target ID.
 func (t *pageTracker) TargetOfSession(sessionID string) (string, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	tid, ok := t.bySession[sessionID]
-	return tid, ok
+	tid := t.targetOfSessionLocked(sessionID)
+	return tid, tid != ""
 }
 
 // IsReady reports whether the target's page is attached and
@@ -171,14 +180,6 @@ func (t *pageTracker) mainFrameOf(targetID string) string {
 	return t.mainFrames[targetID]
 }
 
-// URL returns the last known main-frame URL of a target
-// (session memory only; never logged).
-func (t *pageTracker) URL(targetID string) string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.urls[targetID]
-}
-
 // Forget drops all bookkeeping for a destroyed target,
 // including its isolated-world context set, so long-running
 // sessions do not accumulate stale entries.
@@ -194,7 +195,6 @@ func (t *pageTracker) Forget(targetID string) string {
 	delete(t.mainFrames, targetID)
 	delete(t.ready, targetID)
 	delete(t.visible, targetID)
-	delete(t.urls, targetID)
 	return sid
 }
 
@@ -227,16 +227,6 @@ func (t *pageTracker) Attach(ctx context.Context, targetID string) error {
 	delete(t.attaching, targetID)
 	call.err = err
 	close(call.done)
-	if err != nil {
-		// The attach defer already dropped this target's
-		// isoCtx entry (if any) together with the session.
-		if sid, ok := t.sessions[targetID]; ok {
-			delete(t.bySession, sid)
-		}
-		delete(t.sessions, targetID)
-		delete(t.mainFrames, targetID)
-		delete(t.ready, targetID)
-	}
 	t.mu.Unlock()
 	return err
 }
@@ -349,7 +339,7 @@ func (t *pageTracker) installInExistingWorld(ctx context.Context, targetID, sid 
 		return fmt.Errorf("页面主框架未知")
 	}
 	raw, err := t.client.Call(ctx, sid, "Page.createIsolatedWorld", map[string]any{
-		"frameId": frameID, "worldName": "debrowser-sync", "grantUniveralAccess": false,
+		"frameId": frameID, "worldName": syncWorldName, "grantUniveralAccess": false,
 	})
 	if err != nil {
 		return err
@@ -409,41 +399,13 @@ func (t *pageTracker) onContextCreated(ev cdp.Event) {
 	// Only record contexts for sessions this tracker owns;
 	// anything else is a stray event from a session that was
 	// never attached or already forgotten.
-	known := false
-	for _, sid := range t.sessions {
-		if sid == ev.SessionID {
-			known = true
-			break
-		}
-	}
-	if !known {
+	if t.targetOfSessionLocked(ev.SessionID) == "" {
 		return
 	}
 	if t.isoCtx[ev.SessionID] == nil {
 		t.isoCtx[ev.SessionID] = map[int]bool{}
 	}
 	t.isoCtx[ev.SessionID][p.Context.ID] = true
-}
-
-func (t *pageTracker) onFrameNavigated(ev cdp.Event) {
-	var p struct {
-		Frame struct {
-			ID       string `json:"id"`
-			LoaderID string `json:"loaderId"`
-			URL      string `json:"url"`
-		} `json:"frame"`
-	}
-	if err := json.Unmarshal(ev.Params, &p); err != nil {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for targetID, frameID := range t.mainFrames {
-		if frameID == p.Frame.ID {
-			t.urls[targetID] = p.Frame.URL
-			return
-		}
-	}
 }
 
 func (t *pageTracker) onBindingCalled(ev cdp.Event) {
@@ -460,13 +422,7 @@ func (t *pageTracker) onBindingCalled(ev cdp.Event) {
 		return
 	}
 	t.mu.Lock()
-	targetID := ""
-	for id, sid := range t.sessions {
-		if sid == ev.SessionID {
-			targetID = id
-			break
-		}
-	}
+	targetID := t.targetOfSessionLocked(ev.SessionID)
 	if targetID == "" {
 		t.mu.Unlock()
 		return

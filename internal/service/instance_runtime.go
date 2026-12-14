@@ -271,11 +271,16 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 			s.detachWatch(id, w, false)
 			return fail(fmt.Errorf("严重错误：无法确认浏览器进程是否已退出，且运行记录写入失败，重启后可能无法恢复该实例的保护状态：%w", herr))
 		}
-		// The hold is durable: the watcher keeps owning this
-		// process's exit (now with a record to settle), but the
-		// instance must read "unknown", not "running", until a
-		// startup reconciliation re-verifies it.
-		s.detachWatch(id, w, true)
+		// The hold is durable: hand off exit cleanup to the watcher.
+		// If the watcher already observed the exit while persisted was
+		// still false, it skipped cleanup — settle the record right now
+		// so the dead process can never wedge in StatusUnknown.
+		if s.detachWatch(id, w, true) {
+			_ = s.store.DeleteInstanceRuntime(c, id)
+			_ = s.store.SetInstanceStatus(c, id, model.StatusStopped)
+			s.clearUnverifiedMark(id)
+			return fail(err)
+		}
 		return fail(fmt.Errorf("无法确认浏览器进程是否已退出，实例已进入无法确认状态：%w", err))
 	}
 	select {

@@ -425,9 +425,9 @@ func (c *Client) CallString(ctx context.Context, sessionID, method string, param
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return "", err
 	}
-	var v string
-	if err := json.Unmarshal(out[field], &v); err != nil {
+	var v *string
+	if err := json.Unmarshal(out[field], &v); err != nil || v == nil {
 		return "", fmt.Errorf("调试命令 %s 的响应缺少字段 %s", method, field)
 	}
-	return v, nil
+	return *v, nil
 }

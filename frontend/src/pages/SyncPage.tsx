@@ -108,9 +108,12 @@ export default function SyncPage() {
   // 显示器列表在挂载与切回本页时读取（不是轮询）；
   // 加载失败时通过全局通知显示真实原因，不静默吞掉，
   // 并保留失败原因供页面区分读取失败与真实空列表。
+  const monitorsSeqRef = useRef(0);
   const loadMonitors = useCallback(() => {
+    const seq = ++monitorsSeqRef.current;
     SyncService.ListSyncMonitors()
       .then((ms) => {
+        if (seq !== monitorsSeqRef.current) return;
         const list = ms ?? [];
         setMonitors(list);
         setMonitorsError(null);
@@ -123,6 +126,7 @@ export default function SyncPage() {
         });
       })
       .catch((err: unknown) => {
+        if (seq !== monitorsSeqRef.current) return;
         const message = errText(err);
         setMonitorsError(message);
         notifyError(`加载显示器列表失败：${message}`);

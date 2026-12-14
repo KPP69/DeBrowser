@@ -87,31 +87,6 @@ func (s *System) DateRange(category string) (earliest, latest time.Time, count i
 	return earliest, latest, count, damaged, ok
 }
 
-// CollectLines returns the raw lines of one unified category whose
-// record timestamps fall inside [from, to] (inclusive; a zero bound
-// is open), oldest first, together with their refs and the number
-// of damaged lines skipped.
-func (s *System) CollectLines(category string, from, to time.Time) (lines [][]byte, refs []RecordRef, damaged int) {
-	stream, valid := streamFor(category)
-	if !valid || s == nil {
-		return nil, nil, 0
-	}
-	damaged = s.scanStream(stream, func(line []byte, ref RecordRef) bool {
-		if !from.IsZero() && ref.Timestamp.Before(from) {
-			return true
-		}
-		if !to.IsZero() && ref.Timestamp.After(to) {
-			return true
-		}
-		cp := make([]byte, len(line))
-		copy(cp, line)
-		lines = append(lines, cp)
-		refs = append(refs, ref)
-		return true
-	})
-	return lines, refs, damaged
-}
-
 // StreamLines visits each raw line of one unified category whose record
 // timestamp falls inside [from, to] (inclusive; a zero bound is open),
 // oldest first, without buffering the whole stream in memory. Returning

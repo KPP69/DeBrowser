@@ -19,8 +19,8 @@ import AddSourceDialog, { type AddSourceTab } from "../components/proxy/AddSourc
 import SourceCard from "../components/proxy/SourceCard";
 import BindingCard from "../components/proxy/BindingCard";
 import DeleteSourceDialog from "../components/proxy/DeleteSourceDialog";
-import { btnPrimary, btnSecondary } from "../components/proxy/proxyStyles";
-import { PICKER_CANCELLED } from "../components/proxy/proxyUtils";
+import { btnPrimary, btnSecondary } from "../lib/uiStyles";
+import { PICKER_CANCELLED } from "../lib/constants";
 import { errText } from "../lib/errors";
 import { coreToggleMeta, describeCoreStatus, isCoreStarting, isCoreToggleDisabled } from "./proxyLogic";
 
@@ -48,8 +48,12 @@ export default function ProxyConfigPage() {
   const [testResults, setTestResults] = useState<Record<string, NodeTestResultView>>({});
   const loadedRef = useRef(false);
   const lastStatusJSONRef = useRef("");
+  const reloadSeqRef = useRef(0);
+  const statusSeqRef = useRef(0);
 
   const reload = useCallback(async (): Promise<string | null> => {
+    const seq = ++reloadSeqRef.current;
+    const stSeq = ++statusSeqRef.current;
     try {
       const [st, srcs, nds, bds, insts] = await Promise.all([
         ProxyService.GetCoreStatus(),
@@ -58,8 +62,11 @@ export default function ProxyConfigPage() {
         ProxyService.ListBindings(),
         InstanceService.ListInstances(),
       ]);
-      lastStatusJSONRef.current = JSON.stringify(st);
-      setStatus(st);
+      if (seq !== reloadSeqRef.current) return null;
+      if (stSeq === statusSeqRef.current) {
+        lastStatusJSONRef.current = JSON.stringify(st);
+        setStatus(st);
+      }
       setSources(srcs ?? []);
       setNodes(nds ?? []);
       setBindings(bds ?? []);
@@ -68,11 +75,12 @@ export default function ProxyConfigPage() {
       setLoadError(null);
       return null;
     } catch (e) {
+      if (seq !== reloadSeqRef.current) return null;
       const message = errText(e);
       if (!loadedRef.current) setLoadError(message);
       return message;
     } finally {
-      setLoading(false);
+      if (seq === reloadSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -84,8 +92,10 @@ export default function ProxyConfigPage() {
   // 轮询只刷新核心状态：节点、绑定、实例列表在操作后刷新，
   // 避免每 3 秒整页重渲染。
   const reloadStatus = useCallback(async () => {
+    const seq = ++statusSeqRef.current;
     try {
       const next = await ProxyService.GetCoreStatus();
+      if (seq !== statusSeqRef.current) return;
       const nextJSON = JSON.stringify(next);
       if (nextJSON !== lastStatusJSONRef.current) {
         lastStatusJSONRef.current = nextJSON;
@@ -122,50 +132,55 @@ export default function ProxyConfigPage() {
   const runTest = async () => {
     const nodeIds = nodes.map((n) => n.id);
     if (testing || nodeIds.length === 0) return;
-    setTesting(true);
-    const opId = newOperationId();
-    try {
-      const results = await ProxyService.TestNodes(opId, nodeIds);
-      setTestResults((prev) => ({ ...prev, ...Object.fromEntries((results ?? []).map((r) => [r.nodeId, r])) }));
-      const okCount = (results ?? []).filter((r) => r.ok).length;
-      notifySuccess(`测速完成：${okCount}/${nodeIds.length} 个节点可用`, { operationId: opId, important: true });
-      recordOperationFeedback(opId, true, "节点测速完成", "代理", "proxy.node_test");
-    } catch (e) {
-      const message = errText(e);
-      notifyError(`测速失败：${message}`, { operationId: opId, important: true });
-      recordOperationFeedback(opId, false, `测速失败：${message}`, "代理", "proxy.node_test");
-    } finally {
-      setTesting(false);
-    }
+    await runOperation(
+      {
+        module: "代理",
+        action: "proxy.node_test",
+        errorPrefix: "测速失败：",
+        onStart: () => setTesting(true),
+        onFinally: () => setTesting(false),
+      },
+      async (opId) => {
+        const results = await ProxyService.TestNodes(opId, nodeIds);
+        setTestResults((prev) => ({ ...prev, ...Object.fromEntries((results ?? []).map((r) => [r.nodeId, r])) }));
+        const okCount = (results ?? []).filter((r) => r.ok).length;
+        return `测速完成：${okCount}/${nodeIds.length} 个节点可用`;
+      },
+    );
   };
 
   const updateSource = (src: SourceView) => {
     if (src.kind === "subscription") {
-      void run(`refresh-${src.id}`, "proxy.source_refresh", `订阅「${src.name}」已更新`, async (opId) => {
-        await ProxyService.RefreshSource(opId, src.id);
-      });
+      void run(
+        `refresh-${src.id}`,
+        "proxy.source_refresh",
+        `订阅「${src.name}」已更新`,
+        async (opId) => {
+          await ProxyService.RefreshSource(opId, src.id);
+        },
+        `更新订阅「${src.name}」失败：`,
+      );
       return;
     }
     // 本地文件：重新选择文件更新；取消选择静默结束。
     if (busy) return;
-    setBusy(`refresh-${src.id}`);
-    const opId = newOperationId();
-    void (async () => {
-      try {
+    void runOperation(
+      {
+        module: "代理",
+        action: "proxy.source_reimport",
+        successMessage: `本地配置「${src.name}」已更新`,
+        errorPrefix: `更新本地配置「${src.name}」失败：`,
+        ignoreError: PICKER_CANCELLED,
+        onStart: () => setBusy(`refresh-${src.id}`),
+        onFinally: async () => {
+          await reload();
+          setBusy(null);
+        },
+      },
+      async (opId) => {
         await ProxyService.ReimportFileSource(opId, src.id);
-        notifySuccess(`本地配置「${src.name}」已更新`, { operationId: opId, important: true });
-        recordOperationFeedback(opId, true, `本地配置「${src.name}」已更新`, "代理", "proxy.source_reimport");
-      } catch (e) {
-        const message = errText(e);
-        if (message !== PICKER_CANCELLED) {
-          notifyError(`更新本地配置失败：${message}`, { operationId: opId, important: true });
-          recordOperationFeedback(opId, false, `更新本地配置失败：${message}`, "代理", "proxy.source_reimport");
-        }
-      } finally {
-        await reload();
-        setBusy(null);
-      }
-    })();
+      },
+    );
   };
 
   const run = async (
@@ -252,10 +267,17 @@ export default function ProxyConfigPage() {
 
   const changeBinding = (instance: Instance, nodeID: string) => {
     const label = nodeID === "" ? `实例「${instance.name}」已取消代理` : `实例「${instance.name}」的代理已更新`;
-    void run(`bind-${instance.id}`, "proxy.binding_set", label, async (opId) => {
-      if (nodeID === "") await ProxyService.ClearBinding(opId, instance.id);
-      else await ProxyService.SetBinding(opId, instance.id, nodeID);
-    });
+    const errPrefix = nodeID === "" ? `取消实例「${instance.name}」代理失败：` : `更新实例「${instance.name}」代理失败：`;
+    void run(
+      `bind-${instance.id}`,
+      "proxy.binding_set",
+      label,
+      async (opId) => {
+        if (nodeID === "") await ProxyService.ClearBinding(opId, instance.id);
+        else await ProxyService.SetBinding(opId, instance.id, nodeID);
+      },
+      errPrefix,
+    );
   };
 
   const startingNow = isCoreStarting(status, coreStarting);
@@ -344,9 +366,15 @@ export default function ProxyConfigPage() {
         onCancel={() => setConfirmDeleteSource(null)}
         onConfirm={(src) => {
           setConfirmDeleteSource(null);
-          void run(`delete-${src.id}`, "proxy.source_delete", `代理配置「${src.name}」已删除`, async (opId) => {
-            await ProxyService.DeleteSource(opId, src.id);
-          });
+          void run(
+            `delete-${src.id}`,
+            "proxy.source_delete",
+            `代理配置「${src.name}」已删除`,
+            async (opId) => {
+              await ProxyService.DeleteSource(opId, src.id);
+            },
+            `删除代理配置「${src.name}」失败：`,
+          );
         }}
       />
     </div>
