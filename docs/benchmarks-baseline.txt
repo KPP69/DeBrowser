@@ -12,10 +12,17 @@
 #   go test -run=^$ -bench=. -benchmem -count=5 ./internal/archcheck ./internal/capture ./internal/cdp ./internal/chromebookmarks ./internal/config ./internal/database ./internal/lifecycle ./internal/logging ./internal/mihomo ./internal/model ./internal/paths ./internal/settings ./internal/store ./internal/version
 #
 # Note:
+#   This file is a Linux x86_64 (2 vCPUs) cross-platform baseline and MUST NOT be directly
+#   compared against Windows benchmark results via benchstat (re-capture on the same host/OS
+#   for cross-OS comparisons).
 #   Windows-only packages (root GUI main, internal/app, internal/runner, internal/service,
-#   internal/singleinstance, internal/winmgr) require Windows APIs / WebView2 and cannot run
-#   native benchmarks on Linux. All 4 benchmark suites in the repository reside in the
-#   cross-platform packages captured below (chromebookmarks, logging, mihomo, store).
+#   internal/singleinstance, internal/winmgr) require Windows APIs / WebView2 and were NOT
+#   captured on Linux — specifically, 3 benchmarks across 2 files in internal/service are
+#   excluded from this Linux baseline:
+#     - internal/service/core_bench_test.go:     BenchmarkLogExportFilterAndStream
+#     - internal/service/protocol_bench_test.go: BenchmarkSyncEventDispatch, BenchmarkProxyParseNodes
+#   The 4 cross-platform benchmark suites (5 benchmarks) captured below cover chromebookmarks,
+#   logging, mihomo, and store.
 
 PASS
 ok  	github.com/KPP69/DeBrowser/internal/archcheck	0.005s

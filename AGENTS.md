@@ -29,7 +29,7 @@
 ## 3. 机械校验与提交前检查
 
 提交前运行与改动相称的检查（详见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)）：
-- 后端：`gofmt -l .`、`go vet ./...`、`go test ./...`（含 `internal/archcheck` 自动校验分层、`json:"-"`、便携路径、迁移编号、前端 token/中文/测试清单、文档链接与 CI 一致性）、`go build ./...`。Go 测试必须使用 `t.TempDir()`。
+- 后端：`gofmt -l .`、`go vet ./...`、`go test -race ./...`（含 `internal/archcheck` 自动校验分层、`json:"-"`、便携路径、迁移编号、前端 token/中文/测试清单、文档链接与 CI 一致性）、`go build ./...`。Go 测试必须使用 `t.TempDir()`。
 - 前端（`frontend/`）：`npm run typecheck`、`npm test`、`npm run build`。修改导出 Go 服务方法或类型后执行 `wails3 generate bindings -clean=true -ts -i` 并提交，永不手改 `frontend/bindings`。
 - 汇报时区分本地检查、CI 结果与 Windows 11 实机验收，不以 CI 全绿冒充实机验收。
 
