@@ -1,26 +1,5 @@
 package service
 
-// ProxyService is the redesigned proxy module: one Mihomo core,
-// imported configuration sources (subscriptions and local
-// files), the nodes parsed out of them, and the one
-// authoritative instance -> node binding shared by the proxy
-// page and the instance pages.
-//
-// The design is deliberately small:
-//   - Import parses the source's `proxies:` list in Go and
-//     stores each node's definition in the database; the node
-//     list is therefore plain data, available whether or not
-//     the core runs.
-//   - The generated core configuration is just every node plus
-//     one loopback listener per binding, each listener naming
-//     its instance's node via the core's native per-listener
-//     `proxy:` selection. No rules, no groups, no providers.
-//   - The database is authoritative. Changes made while the
-//     core runs are pushed by regenerating the configuration
-//     and asking the core to reload; a reload failure is
-//     reported (the change stays, and the launch gate's live
-//     probe keeps any unserved binding from being used).
-
 import (
 	"context"
 	"crypto/rand"
@@ -28,27 +7,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/KPP69/DeBrowser/internal/database"
-	"github.com/KPP69/DeBrowser/internal/logging"
-	"github.com/KPP69/DeBrowser/internal/mihomo"
-	"github.com/KPP69/DeBrowser/internal/paths"
-	"github.com/KPP69/DeBrowser/internal/store"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/KPP69/DeBrowser/internal/database"
+	"github.com/KPP69/DeBrowser/internal/logging"
+	"github.com/KPP69/DeBrowser/internal/mihomo"
+	"github.com/KPP69/DeBrowser/internal/paths"
+	"github.com/KPP69/DeBrowser/internal/store"
 )
 
 const (
 	proxyControllerPort = 19097
-	// Node connectivity test: one fixed public target, one
-	// fixed timeout, a small fixed parallelism. No settings —
-	// the test answers "can this node connect right now".
-	nodeTestURL       = "http://www.gstatic.com/generate_204"
-	nodeTestTimeoutMs = 5000
-	proxyDBTimeout    = 10 * time.Second
+	nodeTestURL         = "http://www.gstatic.com/generate_204"
+	nodeTestTimeoutMs   = 5000
+	proxyDBTimeout      = 10 * time.Second
 )
 
 type coreState uint8
@@ -63,25 +40,27 @@ func proxyDBCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), proxyDBTimeout)
 }
 
-// ProxyService runs the proxy module. Its exported methods are
-// the Wails-bound API used by the proxy page and the instance
-// pages alike.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// ProxyService manages the Mihomo proxy core, imported sources/nodes,
+// and per-instance proxy bindings.
 type ProxyService struct {
-	store  *store.Store
-	layout paths.Layout
-	log    *slog.Logger
-
-	// Auditor, when set, receives one operation-audit record
-	// per user-initiated mutation.
-	Auditor *logging.System
-
-	// SourceFilePicker supplies the local file for AddFileSource
-	// (wired to the native dialog in internal/app; a field so
-	// the service layer stays GUI-free and testable).
+	store            *store.Store
+	layout           paths.Layout
+	log              *slog.Logger
+	Auditor          *logging.System
 	SourceFilePicker func() (string, error)
-
-	// OnStateChange is invoked when proxy core or binding state changes.
-	OnStateChange func()
+	OnStateChange    func()
 
 	cancelMu    sync.Mutex
 	startCancel context.CancelFunc
@@ -95,13 +74,8 @@ type ProxyService struct {
 	startCoreFn func(ctx context.Context) error
 	reloadFn    func(ctx context.Context) error
 
-	// fetchSubscription downloads a subscription body; a field
-	// so tests can serve fixtures without a network.
 	fetchSubscription func(ctx context.Context, rawURL string) ([]byte, error)
-
-	// delayNode measures one node's delay through the running
-	// core; a field so tests can fake the core's answers.
-	delayNode func(ctx context.Context, coreName string) (int, error)
+	delayNode         func(ctx context.Context, coreName string) (int, error)
 }
 
 func NewProxyService(db *database.DB, layout paths.Layout, log *slog.Logger) *ProxyService {
@@ -117,13 +91,9 @@ func NewProxyService(db *database.DB, layout paths.Layout, log *slog.Logger) *Pr
 	return s
 }
 
-// ServiceShutdown stops the managed core when DeBrowser exits.
-// Browsers the user started are not touched — only the core
-// process DeBrowser itself started.
 func (s *ProxyService) cancelAndWaitStart() {
 	s.cancelMu.Lock()
-	cancel := s.startCancel
-	done := s.startDone
+	cancel, done := s.startCancel, s.startDone
 	s.cancelMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -135,7 +105,6 @@ func (s *ProxyService) cancelAndWaitStart() {
 
 func (s *ProxyService) ServiceShutdown() error {
 	s.cancelAndWaitStart()
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state = coreStopped
@@ -147,7 +116,6 @@ func (s *ProxyService) ServiceShutdown() error {
 
 // --- views ---
 
-// CoreStatusView is the core's state for the page header.
 type CoreStatusView struct {
 	Running  bool   `json:"running"`
 	Starting bool   `json:"starting"`
@@ -155,7 +123,6 @@ type CoreStatusView struct {
 	Message  string `json:"message"`
 }
 
-// SourceView is one imported source plus its node count.
 type SourceView struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -164,9 +131,6 @@ type SourceView struct {
 	CreatedAt string `json:"createdAt"`
 }
 
-// NodeView is one node for the node list; the source name rides
-// along so same-named nodes from different sources stay
-// distinguishable.
 type NodeView struct {
 	ID         string `json:"id"`
 	SourceID   string `json:"sourceId"`
@@ -175,8 +139,6 @@ type NodeView struct {
 	Type       string `json:"type"`
 }
 
-// BindingView is one instance's binding for display: the node
-// it uses and the listener port dedicated to it.
 type BindingView struct {
 	InstanceID string `json:"instanceId"`
 	NodeID     string `json:"nodeId"`
@@ -185,9 +147,6 @@ type BindingView struct {
 	ListenPort int    `json:"listenPort"`
 }
 
-// NodeTestResultView is one node's connectivity test outcome:
-// OK with the measured delay, or not OK (unreachable or timed
-// out). Results are display data only — nothing is persisted.
 type NodeTestResultView struct {
 	NodeID  string `json:"nodeId"`
 	OK      bool   `json:"ok"`
@@ -225,8 +184,6 @@ func (s *ProxyService) client() *mihomo.Client {
 	return mihomo.NewClient(proxyControllerPort, s.secret)
 }
 
-// coreRunningLocked reports whether DeBrowser's own core is up
-// and answering with the shared secret.
 func (s *ProxyService) coreRunningLocked() bool {
 	if s.manager == nil || !s.manager.Running() {
 		return false
@@ -236,9 +193,6 @@ func (s *ProxyService) coreRunningLocked() bool {
 	return s.client().Version(ctx) == nil
 }
 
-// GetCoreStatus reports the core's state. A core process that
-// is running but not answering is reported as an error state,
-// never as "running".
 func (s *ProxyService) GetCoreStatus() CoreStatusView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -260,15 +214,9 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 		}
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: msg}
 	}
-	// Not ours, but something answers with our secret? Cannot
-	// happen (the secret is private to this installation). If
-	// the port is occupied by a foreign program, starting will
-	// say so; the stopped state stays plain.
 	return CoreStatusView{Version: mihomo.CoreVersion}
 }
 
-// StartCore generates the configuration from the current
-// database state and starts the core.
 func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_start", "proxy_core", "")
 	s.mu.Lock()
@@ -300,13 +248,9 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	done := make(chan struct{})
 	s.state = coreStarting
-	gen := s.configGen
-	startFn := s.startCoreFn
-	mgr := s.manager
-	cl := s.client()
+	gen, startFn, mgr, cl := s.configGen, s.startCoreFn, s.manager, s.client()
 	s.cancelMu.Lock()
-	s.startCancel = cancel
-	s.startDone = done
+	s.startCancel, s.startDone = cancel, done
 	s.cancelMu.Unlock()
 	s.mu.Unlock()
 
@@ -319,30 +263,22 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 
 	s.mu.Lock()
 	s.cancelMu.Lock()
-	s.startCancel = nil
-	s.startDone = nil
+	s.startCancel, s.startDone = nil, nil
 	s.cancelMu.Unlock()
 	var postReloadMsg string
 	if err == nil && ctx.Err() == nil {
 		s.state = coreRunning
-		// If sources or bindings changed while mgr.Start was running
-		// outside s.mu, the core booted with the earlier config.yaml;
-		// push a fresh reload now that the control API is up.
 		if s.configGen != gen {
 			rctx, rcancel := proxyDBCtx()
 			rerr := s.reloadLocked(rctx)
 			rcancel()
 			if rerr != nil {
 				postReloadMsg = rerr.Error()
-				if s.log != nil {
-					s.log.Warn("proxy: post-start config reload failed", "error", rerr)
-				}
+				s.warnLog("proxy: post-start config reload failed", "error", rerr)
 			}
 		}
 	} else {
 		if err == nil {
-			// Start completed just as ctx expired/cancelled: stop the
-			// child so we never leave an orphaned core running.
 			if mgr != nil {
 				_ = mgr.Stop()
 			}
@@ -374,7 +310,6 @@ func (s *ProxyService) notifyStateChange() {
 	}
 }
 
-// StopCore stops the managed core.
 func (s *ProxyService) StopCore(operationID string) (CoreStatusView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_stop", "proxy_core", "")
 	defer s.notifyStateChange()
@@ -395,18 +330,10 @@ func (s *ProxyService) StopCore(operationID string) (CoreStatusView, error) {
 
 // --- configuration generation ---
 
-func coreNodeName(nodeID string) string { return "n-" + nodeID }
+func coreNodeName(nodeID string) string    { return "n-" + nodeID }
+func (s *ProxyService) configPath() string { return filepath.Join(s.layout.Mihomo, "config.yaml") }
+func (s *ProxyService) sourcesDir() string { return filepath.Join(s.layout.Mihomo, "sources") }
 
-func (s *ProxyService) configPath() string {
-	return filepath.Join(s.layout.Mihomo, "config.yaml")
-}
-
-func (s *ProxyService) sourcesDir() string {
-	return filepath.Join(s.layout.Mihomo, "sources")
-}
-
-// regenerateLocked rewrites the core configuration from the
-// database. Callers hold s.mu.
 func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 	if err := s.initCoreLocked(); err != nil {
 		return err
@@ -435,26 +362,18 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 	if err := os.MkdirAll(s.layout.Mihomo, 0o750); err != nil {
 		return err
 	}
-	tmp := s.configPath() + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o640); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, s.configPath()); err != nil {
-		_ = os.Remove(tmp)
+	if err := writeFileAtomic(s.configPath(), []byte(content), 0o640); err != nil {
 		return err
 	}
 	s.configGen++
 	return nil
 }
 
-// reloadLocked regenerates the configuration and, when the core
-// is running, asks it to reload. Callers hold s.mu.
 func (s *ProxyService) reloadLocked(ctx context.Context) error {
 	if err := s.regenerateLocked(ctx); err != nil {
 		return err
 	}
 	if s.reloadFn != nil {
-		// Hook for tests to observe post-start / live reloads without spawning mihomo.
 		if s.state != coreRunning && !s.coreRunningLocked() {
 			return nil
 		}
@@ -472,5 +391,3 @@ func (s *ProxyService) reloadLocked(ctx context.Context) error {
 	}
 	return nil
 }
-
-// --- source import ---

@@ -1,22 +1,22 @@
 package service
 
-// Proxy source management: importing subscription and local-file
-// sources, refreshing them, and deleting them.
-
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/KPP69/DeBrowser/internal/model"
-	"github.com/KPP69/DeBrowser/internal/store"
 	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/KPP69/DeBrowser/internal/model"
+	"github.com/KPP69/DeBrowser/internal/store"
 )
+
+const proxyMaxSourceBytes = 32 << 20
 
 func readBoundedSourceFile(path string, maxBytes int64) ([]byte, error) {
 	info, err := os.Stat(path)
@@ -44,13 +44,6 @@ func readBoundedSourceFile(path string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-const (
-	proxyMaxSourceBytes = 32 << 20
-)
-
-// insertSourceLocked stores a parsed source and its nodes in
-// one transaction. Callers hold s.mu and have already arranged
-// any file copy the row points at.
 func (s *ProxyService) insertSourceLocked(ctx context.Context, src model.ProxySource, nodes []parsedNode) error {
 	return s.store.WithTx(ctx, func(tx *store.Store) error {
 		if err := tx.CreateProxySource(ctx, src); err != nil {
@@ -73,71 +66,6 @@ func (s *ProxyService) insertSourceLocked(ctx context.Context, src model.ProxySo
 		}
 		return nil
 	})
-}
-
-// AddSubscriptionSource downloads a subscription, parses its
-// nodes, and only then records anything: a failed download or
-// parse leaves no trace.
-func (s *ProxyService) AddSubscriptionSource(operationID, name, rawURL string) (SourceView, error) {
-	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_add_subscription", "proxy_source", "")
-	view, err := s.addSubscriptionSource(name, rawURL)
-	finishOp(op, err)
-	return view, err
-}
-
-func (s *ProxyService) addSubscriptionSource(name, rawURL string) (SourceView, error) {
-	name = strings.TrimSpace(name)
-	rawURL = strings.TrimSpace(rawURL)
-	if name == "" {
-		return SourceView{}, fmt.Errorf("请填写配置名称")
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return SourceView{}, fmt.Errorf("订阅地址无效，请填写完整的 http/https 地址")
-	}
-	dctx, dcancel := context.WithTimeout(context.Background(), 45*time.Second)
-	data, err := s.fetchSubscription(dctx, rawURL)
-	dcancel()
-	if err != nil {
-		return SourceView{}, fmt.Errorf("下载订阅失败：%w", err)
-	}
-	nodes, err := parseProxyNodes(data)
-	if err != nil {
-		return SourceView{}, fmt.Errorf("解析订阅失败：%w", err)
-	}
-	id, err := store.NewID()
-	if err != nil {
-		return SourceView{}, err
-	}
-	src := model.ProxySource{ID: id, Name: name, Kind: model.ProxySourceKindSubscription, SubscriptionURL: rawURL}
-	ctx, cancel := proxyDBCtx()
-	defer cancel()
-	s.mu.Lock()
-	err = s.insertSourceLocked(ctx, src, nodes)
-	if err != nil {
-		s.mu.Unlock()
-		return SourceView{}, err
-	}
-	err = s.reloadLocked(ctx)
-	s.mu.Unlock()
-	s.notifyStateChange()
-	if err != nil {
-		// The source is recorded and valid; only the running
-		// core did not pick it up yet (reloadLocked's message
-		// says exactly that).
-		return SourceView{}, err
-	}
-	return SourceView{ID: id, Name: name, Kind: src.Kind, NodeCount: len(nodes)}, nil
-}
-
-// AddFileSource imports a local Clash/Mihomo YAML file chosen
-// through the native file dialog. DeBrowser keeps its own copy
-// of the file; the original is never modified.
-func (s *ProxyService) AddFileSource(operationID, name string) (SourceView, error) {
-	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_add_file", "proxy_source", "")
-	view, err := s.addFileSource(name)
-	finishOp(op, err)
-	return view, err
 }
 
 func (s *ProxyService) warnLog(msg string, args ...any) {
@@ -168,6 +96,60 @@ func (s *ProxyService) pickAndParseSourceFile(parseErrPrefix string) ([]byte, []
 	return data, nodes, nil
 }
 
+func (s *ProxyService) AddSubscriptionSource(operationID, name, rawURL string) (SourceView, error) {
+	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_add_subscription", "proxy_source", "")
+	view, err := s.addSubscriptionSource(name, rawURL)
+	finishOp(op, err)
+	return view, err
+}
+
+func (s *ProxyService) addSubscriptionSource(name, rawURL string) (SourceView, error) {
+	name, rawURL = strings.TrimSpace(name), strings.TrimSpace(rawURL)
+	if name == "" {
+		return SourceView{}, fmt.Errorf("请填写配置名称")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return SourceView{}, fmt.Errorf("订阅地址无效，请填写完整的 http/https 地址")
+	}
+	dctx, dcancel := context.WithTimeout(context.Background(), 45*time.Second)
+	data, err := s.fetchSubscription(dctx, rawURL)
+	dcancel()
+	if err != nil {
+		return SourceView{}, fmt.Errorf("下载订阅失败：%w", err)
+	}
+	nodes, err := parseProxyNodes(data)
+	if err != nil {
+		return SourceView{}, fmt.Errorf("解析订阅失败：%w", err)
+	}
+	id, err := store.NewID()
+	if err != nil {
+		return SourceView{}, err
+	}
+	src := model.ProxySource{ID: id, Name: name, Kind: model.ProxySourceKindSubscription, SubscriptionURL: rawURL}
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
+	s.mu.Lock()
+	if err := s.insertSourceLocked(ctx, src, nodes); err != nil {
+		s.mu.Unlock()
+		return SourceView{}, err
+	}
+	err = s.reloadLocked(ctx)
+	s.mu.Unlock()
+	s.notifyStateChange()
+	if err != nil {
+		return SourceView{}, err
+	}
+	return SourceView{ID: id, Name: name, Kind: src.Kind, NodeCount: len(nodes)}, nil
+}
+
+func (s *ProxyService) AddFileSource(operationID, name string) (SourceView, error) {
+	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_add_file", "proxy_source", "")
+	view, err := s.addFileSource(name)
+	finishOp(op, err)
+	return view, err
+}
+
 func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -195,17 +177,13 @@ func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 		return SourceView{}, err
 	}
 	fileName := id + ".yaml"
-	tmp := filepath.Join(s.sourcesDir(), fileName+".tmp")
-	if err := os.WriteFile(tmp, data, 0o640); err != nil {
-		return SourceView{}, fmt.Errorf("保存配置文件副本失败：%w", err)
-	}
-	if err := os.Rename(tmp, filepath.Join(s.sourcesDir(), fileName)); err != nil {
-		_ = os.Remove(tmp)
+	filePath := filepath.Join(s.sourcesDir(), fileName)
+	if err := writeFileAtomic(filePath, data, 0o640); err != nil {
 		return SourceView{}, fmt.Errorf("保存配置文件副本失败：%w", err)
 	}
 	src := model.ProxySource{ID: id, Name: name, Kind: model.ProxySourceKindFile, FileName: fileName}
 	if err := s.insertSourceLocked(ctx, src, nodes); err != nil {
-		_ = os.Remove(filepath.Join(s.sourcesDir(), fileName))
+		_ = os.Remove(filePath)
 		return SourceView{}, err
 	}
 	changed = true
@@ -215,11 +193,6 @@ func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 	return SourceView{ID: id, Name: name, Kind: src.Kind, NodeCount: len(nodes)}, nil
 }
 
-// RefreshSource re-downloads a subscription and replaces its
-// node set. A failed download or parse keeps the old nodes.
-// Bindings to nodes that no longer exist are removed with
-// them (the database cascades), which the pages then show as
-// 未设置.
 func (s *ProxyService) RefreshSource(operationID, id string) (SourceView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_refresh", "proxy_source", id)
 	view, err := s.refreshSource(id)
@@ -227,17 +200,35 @@ func (s *ProxyService) RefreshSource(operationID, id string) (SourceView, error)
 	return view, err
 }
 
-// ReimportFileSource is the local-file counterpart of
-// RefreshSource: the user picks the (possibly updated) file
-// again and its nodes replace the source's current nodes.
-// The file is read and parsed completely before anything is
-// written, so cancelling the picker or picking an invalid
-// file leaves the source exactly as it was.
 func (s *ProxyService) ReimportFileSource(operationID, id string) (SourceView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_reimport", "proxy_source", id)
 	view, err := s.reimportFileSource(id)
 	finishOp(op, err)
 	return view, err
+}
+
+func (s *ProxyService) commitReplacedNodes(src model.ProxySource, nodes []parsedNode, afterReplace func()) (SourceView, error) {
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
+	changed := false
+	defer func() {
+		if changed {
+			s.notifyStateChange()
+		}
+	}()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.replaceNodesLocked(ctx, src.ID, nodes); err != nil {
+		return SourceView{}, err
+	}
+	changed = true
+	if afterReplace != nil {
+		afterReplace()
+	}
+	if err := s.reloadLocked(ctx); err != nil {
+		return SourceView{}, err
+	}
+	return SourceView{ID: src.ID, Name: src.Name, Kind: src.Kind, NodeCount: len(nodes)}, nil
 }
 
 func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
@@ -254,36 +245,13 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 	if err != nil {
 		return SourceView{}, err
 	}
-	ctx, cancel := proxyDBCtx()
-	defer cancel()
-	changed := false
-	defer func() {
-		if changed {
-			s.notifyStateChange()
-		}
-	}()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.replaceNodesLocked(ctx, id, nodes); err != nil {
-		return SourceView{}, err
-	}
-	changed = true
-	// Refresh the stored copy so it matches the nodes now in
-	// use. The database is the runtime truth; a copy that
-	// cannot be rewritten is logged, not fatal.
-	if err := os.MkdirAll(s.sourcesDir(), 0o750); err == nil {
-		tmp := filepath.Join(s.sourcesDir(), src.FileName+".tmp")
-		if err := os.WriteFile(tmp, data, 0o640); err == nil {
-			if err := os.Rename(tmp, filepath.Join(s.sourcesDir(), src.FileName)); err != nil {
-				_ = os.Remove(tmp)
+	return s.commitReplacedNodes(src, nodes, func() {
+		if err := os.MkdirAll(s.sourcesDir(), 0o750); err == nil {
+			if err := writeFileAtomic(filepath.Join(s.sourcesDir(), src.FileName), data, 0o640); err != nil {
 				s.warnLog("proxy: refresh source file copy", "source", id, "error", err)
 			}
 		}
-	}
-	if err := s.reloadLocked(ctx); err != nil {
-		return SourceView{}, err
-	}
-	return SourceView{ID: src.ID, Name: src.Name, Kind: src.Kind, NodeCount: len(nodes)}, nil
+	})
 }
 
 func (s *ProxyService) refreshSource(id string) (SourceView, error) {
@@ -309,33 +277,9 @@ func (s *ProxyService) refreshSource(id string) (SourceView, error) {
 	if err != nil {
 		return SourceView{}, fmt.Errorf("解析订阅失败（已保留原有节点）：%w", err)
 	}
-	ctx, cancel := proxyDBCtx()
-	defer cancel()
-	changed := false
-	defer func() {
-		if changed {
-			s.notifyStateChange()
-		}
-	}()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.replaceNodesLocked(ctx, id, nodes); err != nil {
-		return SourceView{}, err
-	}
-	changed = true
-	if err := s.reloadLocked(ctx); err != nil {
-		return SourceView{}, err
-	}
-	return SourceView{ID: src.ID, Name: src.Name, Kind: src.Kind, NodeCount: len(nodes)}, nil
+	return s.commitReplacedNodes(src, nodes, nil)
 }
 
-// replaceNodesLocked reconciles one source's node set with the parsed
-// nodes in a single transaction. Caller holds s.mu and has fully parsed
-// the new content already, so a failed update never reaches this point
-// and the old nodes stay untouched. Nodes are matched by name: a node
-// that still exists keeps its ID (and therefore its instance bindings),
-// only its definition is refreshed; nodes that really disappeared are
-// deleted, and their bindings cascade away with them.
 func (s *ProxyService) replaceNodesLocked(ctx context.Context, sourceID string, nodes []parsedNode) error {
 	return s.store.WithTx(ctx, func(tx *store.Store) error {
 		existing, err := tx.ListProxyNodesOfSource(ctx, sourceID)
@@ -373,21 +317,16 @@ func (s *ProxyService) replaceNodesLocked(ctx context.Context, sourceID string, 
 			}
 		}
 		for _, old := range existing {
-			if kept[old.ID] {
-				continue
-			}
-			if err := tx.DeleteProxyNode(ctx, old.ID); err != nil {
-				return err
+			if !kept[old.ID] {
+				if err := tx.DeleteProxyNode(ctx, old.ID); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
 	})
 }
 
-// DeleteSource removes a source, its nodes and any bindings to
-// them (database cascades). The file copy is cleaned up
-// afterwards; its failure is logged, not reported as a failed
-// deletion — the deletion has committed.
 func (s *ProxyService) DeleteSource(operationID, id string) error {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.source_delete", "proxy_source", id)
 	err := s.deleteSource(id)
@@ -426,9 +365,6 @@ func (s *ProxyService) deleteSource(id string) error {
 	return nil
 }
 
-// --- reads ---
-
-// ListSources returns all imported sources with node counts.
 func (s *ProxyService) ListSources() ([]SourceView, error) {
 	ctx, cancel := proxyDBCtx()
 	defer cancel()

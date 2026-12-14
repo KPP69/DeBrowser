@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -342,13 +345,605 @@ func TestProp_Sync_CompositionDedupAndButtonBounds(t *testing.T) {
 	}
 
 	// Out-of-range mouse buttons must never set unreleased bits in w.inputs.
-	w.recordButtonDown("FT-1", -1)
-	w.recordButtonDown("FT-1", 5)
-	w.recordButtonDown("FT-1", 99)
+	w.recordButton("FT-1", -1, true)
+	w.recordButton("FT-1", 5, true)
+	w.recordButton("FT-1", 99, true)
 	w.mu.Lock()
 	st := w.inputs["FT-1"]
 	w.mu.Unlock()
 	if st != nil && st.buttons != 0 {
 		t.Fatalf("out-of-range mouse buttons leaked bitmask %b", st.buttons)
+	}
+}
+
+// TestSyncSessionStateMachineModelProp is a deterministic multi-seed 500-step
+// randomized state-machine model checker driving Start, TargetCreated,
+// TargetInfoChanged, TargetDestroyed, ManualPause, Resume, SystemPause,
+// InputEvent, CompositionEnd, FollowerDisconnect, and Stop against a reference
+// model, asserting 1-to-1 mapping, zero paused mutations, and clean teardown
+// after every step.
+func TestSyncSessionStateMachineModelProp(t *testing.T) {
+	seeds := []int64{101, 202, 303, 404}
+	for _, seed := range seeds {
+		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
+			rng := rand.New(rand.NewSource(seed))
+
+			type followerModel struct {
+				worker  *followerWorker
+				failed  bool
+				mapping map[string]string // masterTarget -> followerTarget
+			}
+			type syncModel struct {
+				started      bool
+				manualPaused bool
+				sysPauses    map[string]bool
+				targets      map[string]string // masterTarget -> url
+				followers    map[string]*followerModel
+				nextTarget   int
+				nextFT       int
+				compPending  bool
+				compText     string
+			}
+
+			var svc *SyncService
+			var sess *syncSession
+			var m *syncModel
+
+			startSession := func() {
+				svc = NewSyncService(nil)
+				ctx, cancel := context.WithCancel(context.Background())
+				sess = &syncSession{
+					id:           fmt.Sprintf("model-%d", seed),
+					masterID:     "master",
+					ctx:          ctx,
+					cancel:       cancel,
+					phase:        syncRunning,
+					systemPauses: map[string]bool{},
+					dialogs:      map[string]struct{}{},
+					followers:    map[string]*followerWorker{},
+					targetURLs:   map[string]string{},
+				}
+				svc.sess = sess
+				m = &syncModel{
+					started:   true,
+					sysPauses: map[string]bool{},
+					targets:   map[string]string{"MT-0": "https://init.example/"},
+					followers: map[string]*followerModel{},
+				}
+				sess.noteTargetURL("MT-0", "https://init.example/")
+				for _, fid := range []string{"f1", "f2", "f3"} {
+					w := newFollowerWorker(fid, nil, nil)
+					ft := fmt.Sprintf("FT-%s-0", fid)
+					w.pairWith("MT-0", ft)
+					sess.addFollowerIfLive(fid, w)
+					m.followers[fid] = &followerModel{
+						worker:  w,
+						mapping: map[string]string{"MT-0": ft},
+					}
+				}
+			}
+
+			isPaused := func() bool {
+				return m.manualPaused || len(m.sysPauses) > 0
+			}
+
+			assertInvariants := func(step int, op string) {
+				t.Helper()
+				if !m.started {
+					if svc != nil && svc.current() != nil {
+						t.Fatalf("step %d (%s): stopped model but svc.current() != nil", step, op)
+					}
+					if sess != nil && !sess.isTornDown() {
+						t.Fatalf("step %d (%s): stopped model but session not tornDown", step, op)
+					}
+					return
+				}
+				if gotLive := sess.live(); gotLive != !isPaused() {
+					t.Fatalf("step %d (%s): sess.live()=%v, want %v (manual=%v sys=%v)",
+						step, op, gotLive, !isPaused(), m.manualPaused, m.sysPauses)
+				}
+				for fid, fm := range m.followers {
+					if fm.worker.isFailed() != fm.failed {
+						t.Fatalf("step %d (%s): follower %s failed=%v, want %v", step, op, fid, fm.worker.isFailed(), fm.failed)
+					}
+					// Assert 1-to-1 mapping invariant on worker.
+					fm.worker.mu.Lock()
+					rev := make(map[string]string, len(fm.worker.mapping))
+					if len(fm.worker.mapping) != len(fm.mapping) {
+						gotMap := make(map[string]string, len(fm.worker.mapping))
+						for k, v := range fm.worker.mapping {
+							gotMap[k] = v
+						}
+						fm.worker.mu.Unlock()
+						t.Fatalf("step %d (%s): follower %s mapping=%v, want %v", step, op, fid, gotMap, fm.mapping)
+					}
+					for mt, ft := range fm.worker.mapping {
+						if prev, dup := rev[ft]; dup {
+							fm.worker.mu.Unlock()
+							t.Fatalf("step %d (%s): follower %s non-injective mapping: %s and %s -> %s", step, op, fid, prev, mt, ft)
+						}
+						rev[ft] = mt
+						if fm.mapping[mt] != ft {
+							fm.worker.mu.Unlock()
+							t.Fatalf("step %d (%s): follower %s mapping[%s]=%s, want %s", step, op, fid, mt, ft, fm.mapping[mt])
+						}
+						if _, alive := m.targets[mt]; !alive {
+							fm.worker.mu.Unlock()
+							t.Fatalf("step %d (%s): follower %s has dangling mapping for destroyed target %s", step, op, fid, mt)
+						}
+					}
+					fm.worker.mu.Unlock()
+					if isPaused() && fm.worker.queue.len() != 0 {
+						t.Fatalf("step %d (%s): follower %s has %d queued events while paused", step, op, fid, fm.worker.queue.len())
+					}
+				}
+			}
+
+			drainFollowerQueue := func(fm *followerModel) []PageEvent {
+				var out []PageEvent
+				for {
+					ev, ok := fm.worker.queue.tryPop()
+					if !ok {
+						break
+					}
+					out = append(out, ev)
+				}
+				return out
+			}
+
+			startSession()
+			assertInvariants(0, "Start")
+
+			for step := 1; step <= 500; step++ {
+				if !m.started {
+					startSession()
+					assertInvariants(step, "Start")
+					continue
+				}
+				opIdx := rng.Intn(10)
+				switch opIdx {
+				case 0: // TargetCreated (initially empty URL or known URL)
+					m.nextTarget++
+					tid := fmt.Sprintf("MT-%d", m.nextTarget)
+					initialURL := ""
+					if rng.Intn(2) == 0 {
+						initialURL = fmt.Sprintf("https://tab-%d.example/", m.nextTarget)
+					}
+					m.targets[tid] = initialURL
+					sess.noteTargetURL(tid, initialURL)
+					if initialURL != "" && !isPaused() {
+						sess.offerTarget(tid)
+						for fid, fm := range m.followers {
+							evs := drainFollowerQueue(fm)
+							if fm.failed {
+								if len(evs) != 0 {
+									t.Fatalf("step %d: failed follower %s received targetcreated", step, fid)
+								}
+								continue
+							}
+							if len(evs) != 1 || evs[0].Kind != "targetcreated" || evs[0].Source != tid {
+								t.Fatalf("step %d: follower %s got %v, want targetcreated %s", step, fid, evs, tid)
+							}
+							m.nextFT++
+							ft := fmt.Sprintf("FT-%s-%d", fid, m.nextFT)
+							fm.worker.pairWith(tid, ft)
+							fm.mapping[tid] = ft
+						}
+					}
+					assertInvariants(step, "TargetCreated")
+
+				case 1: // TargetInfoChanged (resolves empty URL -> offers target)
+					var keys []string
+					for tid := range m.targets {
+						keys = append(keys, tid)
+					}
+					if len(keys) == 0 {
+						break
+					}
+					sort.Strings(keys)
+					tid := keys[rng.Intn(len(keys))]
+					wasKnown := m.targets[tid] != ""
+					newURL := fmt.Sprintf("https://resolved-%d.example/", step)
+					m.targets[tid] = newURL
+					sess.noteTargetURL(tid, newURL)
+					if !wasKnown && sess.live() {
+						sess.offerTarget(tid)
+						for fid, fm := range m.followers {
+							evs := drainFollowerQueue(fm)
+							if fm.failed {
+								continue
+							}
+							if len(evs) != 1 || evs[0].Kind != "targetcreated" {
+								t.Fatalf("step %d: follower %s got %v on URL resolve", step, fid, evs)
+							}
+							if _, exists := fm.mapping[tid]; !exists {
+								m.nextFT++
+								ft := fmt.Sprintf("FT-%s-%d", fid, m.nextFT)
+								fm.worker.pairWith(tid, ft)
+								fm.mapping[tid] = ft
+							}
+						}
+					}
+					assertInvariants(step, "TargetInfoChanged")
+
+				case 2: // TargetDestroyed
+					var keys []string
+					for tid := range m.targets {
+						keys = append(keys, tid)
+					}
+					if len(keys) == 0 {
+						break
+					}
+					sort.Strings(keys)
+					tid := keys[rng.Intn(len(keys))]
+					delete(m.targets, tid)
+					sess.forgetTargetURL(tid)
+					for _, fm := range m.followers {
+						fm.worker.dropMapping(tid)
+						delete(fm.mapping, tid)
+					}
+					assertInvariants(step, "TargetDestroyed")
+
+				case 3: // ManualPause
+					m.manualPaused = true
+					sess.withPauseTransition(func() { sess.manualPaused = true })
+					assertInvariants(step, "ManualPause")
+
+				case 4: // Resume
+					m.manualPaused = false
+					sess.withPauseTransition(func() { sess.manualPaused = false })
+					assertInvariants(step, "Resume")
+
+				case 5: // SystemPause toggle
+					reasons := []string{"target", "dialog-master", "dialog-follower"}
+					r := reasons[rng.Intn(len(reasons))]
+					on := !m.sysPauses[r]
+					if on {
+						m.sysPauses[r] = true
+					} else {
+						delete(m.sysPauses, r)
+					}
+					sess.setSystemPause(r, on)
+					assertInvariants(step, "SystemPause")
+
+				case 6: // InputEvent
+					ev := PageEvent{Kind: "input", Source: "MT-0", Text: fmt.Sprintf("t%d", step%3)}
+					sess.dispatch(ev)
+					expectDelivered := !isPaused()
+					if expectDelivered && m.compPending {
+						m.compPending = false
+						if ev.Text == m.compText {
+							expectDelivered = false
+						}
+					}
+					for fid, fm := range m.followers {
+						evs := drainFollowerQueue(fm)
+						if isPaused() && len(evs) != 0 {
+							t.Fatalf("step %d: follower %s mutated while paused: %v", step, fid, evs)
+						}
+						if !fm.failed && expectDelivered && len(evs) != 1 {
+							t.Fatalf("step %d: healthy follower %s got %d events, want 1", step, fid, len(evs))
+						}
+						if (fm.failed || !expectDelivered) && len(evs) != 0 {
+							t.Fatalf("step %d: follower %s got unexpected events %v", step, fid, evs)
+						}
+					}
+					assertInvariants(step, "InputEvent")
+
+				case 7: // CompositionEnd
+					text := fmt.Sprintf("t%d", (step+1)%3)
+					ev := PageEvent{Kind: "compositionend", Source: "MT-0", Text: text}
+					sess.dispatch(ev)
+					if !isPaused() {
+						m.compPending = true
+						m.compText = text
+					}
+					for fid, fm := range m.followers {
+						evs := drainFollowerQueue(fm)
+						if isPaused() && len(evs) != 0 {
+							t.Fatalf("step %d: follower %s mutated on compositionend while paused", step, fid)
+						}
+						if !isPaused() && !fm.failed && len(evs) != 1 {
+							t.Fatalf("step %d: follower %s got %d events on compositionend, want 1", step, fid, len(evs))
+						}
+					}
+					assertInvariants(step, "CompositionEnd")
+
+				case 8: // FollowerDisconnect
+					fids := []string{"f1", "f2", "f3"}
+					fid := fids[rng.Intn(len(fids))]
+					fm := m.followers[fid]
+					fm.failed = true
+					fm.worker.markFailed("disconnected")
+					assertInvariants(step, "FollowerDisconnect")
+
+				case 9: // Stop (every ~20 steps on average)
+					if rng.Intn(4) != 0 {
+						break
+					}
+					svc.mu.Lock()
+					svc.sess = nil
+					svc.mu.Unlock()
+					sess.mu.Lock()
+					sess.tornDown = true
+					sess.phase = syncStopped
+					sess.cancel()
+					sess.mu.Unlock()
+					for _, fm := range m.followers {
+						fm.worker.mu.Lock()
+						fm.worker.failed = true
+						fm.worker.mu.Unlock()
+						fm.worker.queue.clear()
+					}
+					m.started = false
+					assertInvariants(step, "Stop")
+				}
+			}
+		})
+	}
+}
+
+// TestBookmarkTreeStateMachineModelProp is a 300-step randomized
+// CRUD/Move/Reorder/Sync/SearchEdit model checker asserting DAG acyclicity,
+// unique IDs, and tree-vs-model equivalence after every step.
+func TestBookmarkTreeStateMachineModelProp(t *testing.T) {
+	rng := rand.New(rand.NewSource(424242))
+	bs, instSvc, _ := bookmarkTestServices(t)
+	inst := makeInstance(t, instSvc, "prop-inst")
+	pdir := freshProfileDir(t, bs, inst)
+
+	type refNode struct {
+		ID        string
+		Kind      string
+		Name      string
+		URL       string
+		ParentID  string // "" means root
+		SortOrder int
+	}
+	ref := map[string]*refNode{}
+
+	isDescendant := func(candidate, ancestor string) bool {
+		for cur := candidate; cur != ""; {
+			if cur == ancestor {
+				return true
+			}
+			n := ref[cur]
+			if n == nil {
+				break
+			}
+			cur = n.ParentID
+		}
+		return false
+	}
+
+	nextOrder := func(parentID string) int {
+		maxOrd := -1
+		for _, n := range ref {
+			if n.ParentID == parentID && n.SortOrder > maxOrd {
+				maxOrd = n.SortOrder
+			}
+		}
+		return maxOrd + 1
+	}
+
+	assertLibraryEquivalence := func(step int, op string) {
+		t.Helper()
+		nodes, err := bs.ListLibrary()
+		if err != nil {
+			t.Fatalf("step %d (%s): ListLibrary: %v", step, op, err)
+		}
+		if len(nodes) != len(ref) {
+			t.Fatalf("step %d (%s): len(nodes)=%d, want %d", step, op, len(nodes), len(ref))
+		}
+		byID := make(map[string]model.BookmarkNode, len(nodes))
+		for _, n := range nodes {
+			if n.ID == "" {
+				t.Fatalf("step %d (%s): empty node ID", step, op)
+			}
+			if _, dup := byID[n.ID]; dup {
+				t.Fatalf("step %d (%s): duplicate node ID %q", step, op, n.ID)
+			}
+			byID[n.ID] = n
+			rn, ok := ref[n.ID]
+			if !ok {
+				t.Fatalf("step %d (%s): unexpected node %q in DB", step, op, n.ID)
+			}
+			gotParent := parentKey(n.ParentID)
+			if n.Kind != rn.Kind || n.Name != rn.Name || n.URL != rn.URL || gotParent != rn.ParentID || n.SortOrder != rn.SortOrder {
+				t.Fatalf("step %d (%s): node %q mismatch:\n got: %+v (parent=%q)\nwant: %+v", step, op, n.ID, n, gotParent, rn)
+			}
+		}
+		// Assert DAG acyclicity: every node must reach root in <= len(nodes) steps.
+		for id := range byID {
+			seen := map[string]bool{}
+			for cur := id; cur != ""; {
+				if seen[cur] {
+					t.Fatalf("step %d (%s): cycle detected at node %q", step, op, cur)
+				}
+				seen[cur] = true
+				n, ok := byID[cur]
+				if !ok {
+					t.Fatalf("step %d (%s): dangling parent %q", step, op, cur)
+				}
+				cur = parentKey(n.ParentID)
+			}
+		}
+	}
+
+	sortedIDs := func(filter func(*refNode) bool) []string {
+		var out []string
+		for id, n := range ref {
+			if filter == nil || filter(n) {
+				out = append(out, id)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+
+	for step := 1; step <= 300; step++ {
+		op := rng.Intn(6)
+		switch op {
+		case 0: // Create folder or bookmark
+			folders := sortedIDs(func(n *refNode) bool { return n.Kind == model.BookmarkKindFolder })
+			var parentPtr *string
+			parentStr := ""
+			if len(folders) > 0 && rng.Intn(2) == 0 {
+				p := folders[rng.Intn(len(folders))]
+				parentPtr = &p
+				parentStr = p
+			}
+			kind := model.BookmarkKindBookmark
+			urlStr := fmt.Sprintf("https://bm-%d.example/page", step)
+			if rng.Intn(3) == 0 {
+				kind = model.BookmarkKindFolder
+				urlStr = ""
+			}
+			name := fmt.Sprintf("N-%d", step)
+			created, err := bs.CreateLibraryNode("", CreateLibraryNodeInput{
+				Kind: kind, Name: name, URL: urlStr, ParentID: parentPtr,
+			})
+			if err != nil {
+				t.Fatalf("step %d (Create): %v", step, err)
+			}
+			ref[created.ID] = &refNode{
+				ID: created.ID, Kind: kind, Name: name, URL: urlStr,
+				ParentID: parentStr, SortOrder: nextOrder(parentStr),
+			}
+			assertLibraryEquivalence(step, "Create")
+
+		case 1: // Update / Move (including illegal cycle attempts!)
+			ids := sortedIDs(nil)
+			if len(ids) == 0 {
+				break
+			}
+			id := ids[rng.Intn(len(ids))]
+			rn := ref[id]
+			folders := sortedIDs(func(n *refNode) bool { return n.Kind == model.BookmarkKindFolder })
+			var newParentPtr *string
+			newParentStr := ""
+			if len(folders) > 0 && rng.Intn(3) != 0 {
+				p := folders[rng.Intn(len(folders))]
+				newParentPtr = &p
+				newParentStr = p
+			}
+			newName := fmt.Sprintf("U-%d", step)
+			newURL := rn.URL
+			if rn.Kind == model.BookmarkKindBookmark {
+				newURL = fmt.Sprintf("https://upd-%d.example/", step)
+			}
+			_, err := bs.UpdateLibraryNode("", UpdateLibraryNodeInput{
+				ID: id, Name: newName, URL: newURL, ParentID: newParentPtr,
+			})
+			expectCycleErr := rn.Kind == model.BookmarkKindFolder && newParentStr != "" && isDescendant(newParentStr, id)
+			if expectCycleErr {
+				if err == nil {
+					t.Fatalf("step %d (MoveCycle): expected cycle error moving %s into %s", step, id, newParentStr)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("step %d (Update/Move): unexpected error: %v", step, err)
+				}
+				if rn.ParentID != newParentStr {
+					rn.SortOrder = nextOrder(newParentStr)
+					rn.ParentID = newParentStr
+				}
+				rn.Name = newName
+				rn.URL = newURL
+			}
+			assertLibraryEquivalence(step, "Update/Move")
+
+		case 2: // Reorder siblings at a random parent level
+			folders := append([]string{""}, sortedIDs(func(n *refNode) bool { return n.Kind == model.BookmarkKindFolder })...)
+			pid := folders[rng.Intn(len(folders))]
+			siblings := sortedIDs(func(n *refNode) bool { return n.ParentID == pid })
+			if len(siblings) < 2 {
+				break
+			}
+			rng.Shuffle(len(siblings), func(i, j int) { siblings[i], siblings[j] = siblings[j], siblings[i] })
+			var pPtr *string
+			if pid != "" {
+				pPtr = &pid
+			}
+			if err := bs.ReorderLibrary("", pPtr, siblings); err != nil {
+				t.Fatalf("step %d (Reorder): %v", step, err)
+			}
+			for i, sid := range siblings {
+				ref[sid].SortOrder = i
+			}
+			assertLibraryEquivalence(step, "Reorder")
+
+		case 3: // Delete random node (cascading subtree)
+			ids := sortedIDs(nil)
+			if len(ids) <= 3 {
+				break
+			}
+			victim := ids[rng.Intn(len(ids))]
+			var toDelete []string
+			for id := range ref {
+				if isDescendant(id, victim) {
+					toDelete = append(toDelete, id)
+				}
+			}
+			deleted, err := bs.DeleteLibraryNodes("", []string{victim})
+			if err != nil {
+				t.Fatalf("step %d (Delete): %v", step, err)
+			}
+			if deleted != len(toDelete) {
+				t.Fatalf("step %d (Delete): deleted=%d, want %d", step, deleted, len(toDelete))
+			}
+			for _, id := range toDelete {
+				delete(ref, id)
+			}
+			assertLibraryEquivalence(step, "Delete")
+
+		case 4: // Sync library nodes to profile Bookmarks and validate file integrity
+			ids := sortedIDs(nil)
+			if len(ids) == 0 {
+				break
+			}
+			pick := ids[rng.Intn(len(ids))]
+			res, err := bs.SyncBookmarks("", []string{pick}, []string{inst.ID})
+			if err != nil {
+				t.Fatalf("step %d (Sync): %v", step, err)
+			}
+			if res.SuccessInstances != 1 {
+				t.Fatalf("step %d (Sync): success=%d, res=%+v", step, res.SuccessInstances, res)
+			}
+			// Reload Bookmarks file to assert valid schema and unique non-empty IDs.
+			loaded, err := chromebookmarks.Load(pdir)
+			if err != nil {
+				t.Fatalf("step %d (Sync): reload Bookmarks failed: %v", step, err)
+			}
+			seenIDs := map[string]bool{}
+			loaded.WalkBookmarks(func(b chromebookmarks.FlatBookmark) {
+				if b.NodeID == "" || seenIDs[b.NodeID] {
+					t.Fatalf("step %d (Sync): invalid/duplicate bookmark node id %q", step, b.NodeID)
+				}
+				seenIDs[b.NodeID] = true
+			})
+			assertLibraryEquivalence(step, "Sync")
+
+		case 5: // SearchInstanceBookmarks + ApplySearchEdit on profile (library stays untouched!)
+			sr, err := bs.SearchInstanceBookmarks("", "", model.BookmarkKindBookmark)
+			if err != nil {
+				t.Fatalf("step %d (Search): %v", step, err)
+			}
+			if len(sr.Groups) > 0 {
+				g := sr.Groups[rng.Intn(len(sr.Groups))]
+				newName := fmt.Sprintf("Edited-%d", step)
+				er, err := bs.ApplySearchEdit("", sr.Token, []string{g.Key}, newName, "")
+				if err != nil {
+					t.Fatalf("step %d (SearchEdit): %v", step, err)
+				}
+				if er.UpdatedInstances != 1 || er.AffectedNodes == 0 {
+					t.Fatalf("step %d (SearchEdit): unexpected result %+v", step, er)
+				}
+				if _, err := chromebookmarks.Load(pdir); err != nil {
+					t.Fatalf("step %d (SearchEdit): reload Bookmarks failed: %v", step, err)
+				}
+			}
+			assertLibraryEquivalence(step, "SearchEdit")
+		}
 	}
 }

@@ -1,17 +1,6 @@
-// Package chromebookmarks reads and writes the Chromium native
-// bookmarks file (the "Bookmarks" JSON document at a profile root).
-//
-// The document is handled as decoded JSON maps end to end, never as
-// typed structs: every field Chromium wrote — node ids, GUIDs,
-// timestamps, root nodes this package does not know, and unknown
-// fields at any level — survives a load/modify/save round trip
-// untouched. Numbers decode as json.Number so 64-bit Chrome epoch
-// timestamps keep their exact digits.
-//
-// This package knows nothing about DeBrowser instances or running
-// processes. Callers must only invoke it for a profile whose
-// browser is confirmed stopped: a running Chromium browser owns
-// this file in memory and overwrites external edits.
+// Package chromebookmarks reads and writes Chromium's native Bookmarks JSON
+// document as raw maps so unknown fields, GUIDs, timestamps and roots survive
+// round trips untouched. Callers must only invoke it for stopped browsers.
 package chromebookmarks
 
 import (
@@ -29,12 +18,10 @@ import (
 	"time"
 )
 
-// FileName is the bookmarks document name inside a profile root.
-const FileName = "Bookmarks"
-
-// backupName is the single rolling recovery copy kept next to the
-// bookmarks file. It is replaced on every write, never accumulated.
-const backupName = "Bookmarks.debwbak"
+const (
+	FileName   = "Bookmarks"
+	backupName = "Bookmarks.debwbak"
+)
 
 // File is one parsed bookmarks document.
 type File struct {
@@ -43,15 +30,7 @@ type File struct {
 	maxID int
 }
 
-// Parse decodes and fully validates a bookmarks document: the
-// input must be exactly one JSON value (no trailing content), an
-// object whose "roots" value is an object of folder nodes, and
-// every node in every tree must be a recognizable bookmark node —
-// a folder whose children form an array of valid nodes, or a url
-// node carrying a string url. Anything else is rejected so a
-// foreign or corrupt file is never treated as editable Chromium
-// data, and no node is ever silently dropped. Unknown fields at
-// any level are preserved untouched.
+// Parse decodes and validates a single-value Chromium Bookmarks JSON document.
 func Parse(data []byte) (*File, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -59,7 +38,6 @@ func Parse(data []byte) (*File, error) {
 	if err := dec.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("chromebookmarks: parse: %w", err)
 	}
-	// The document must be the only JSON value in the input.
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
 		if err == nil {
@@ -95,7 +73,7 @@ func (f *File) validate() error {
 
 func validateRoots(roots map[string]any) (int, error) {
 	maxID := 0
-	seenIDs := map[string]bool{}
+	seenIDs := make(map[string]struct{}, 64)
 	for key, raw := range roots {
 		node, ok := raw.(map[string]any)
 		if !ok {
@@ -104,32 +82,24 @@ func validateRoots(roots map[string]any) (int, error) {
 		if err := validateNode(node, &maxID, seenIDs); err != nil {
 			return 0, fmt.Errorf("chromebookmarks: root %q: %w", key, err)
 		}
-		if nodeType(node) != "folder" {
+		if TypeOf(node) != "folder" {
 			return 0, fmt.Errorf("chromebookmarks: root %q is not a folder", key)
 		}
 	}
 	return maxID, nil
 }
 
-// validateNode recursively checks one bookmark node's structure,
-// enforces unique non-empty node ids, and updates maxID with the
-// highest numeric node id seen. It never modifies the node; unknown
-// fields are ignored here and preserved by the document model.
-func validateNode(n map[string]any, maxID *int, seenIDs map[string]bool) error {
-	if id := nodeID(n); id != "" {
-		if seenIDs != nil {
-			if seenIDs[id] {
-				return fmt.Errorf("duplicate node id %q", id)
-			}
-			seenIDs[id] = true
+func validateNode(n map[string]any, maxID *int, seenIDs map[string]struct{}) error {
+	if id := strField(n, "id"); id != "" {
+		if _, dup := seenIDs[id]; dup {
+			return fmt.Errorf("duplicate node id %q", id)
 		}
-		if maxID != nil {
-			if v, err := strconv.Atoi(id); err == nil && v > *maxID {
-				*maxID = v
-			}
+		seenIDs[id] = struct{}{}
+		if v, err := strconv.Atoi(id); err == nil && v > *maxID {
+			*maxID = v
 		}
 	}
-	switch nodeType(n) {
+	switch TypeOf(n) {
 	case "folder":
 		raw, ok := n["children"]
 		if !ok {
@@ -155,11 +125,11 @@ func validateNode(n map[string]any, maxID *int, seenIDs map[string]bool) error {
 		}
 		return nil
 	default:
-		return fmt.Errorf("node has unrecognized type %q", nodeType(n))
+		return fmt.Errorf("node has unrecognized type %q", TypeOf(n))
 	}
 }
 
-// Serialize renders the document back to JSON.
+// Serialize renders the document back to indented JSON with a trailing newline.
 func (f *File) Serialize() ([]byte, error) {
 	data, err := json.MarshalIndent(f.doc, "", "  ")
 	if err != nil {
@@ -168,15 +138,13 @@ func (f *File) Serialize() ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-// Root returns the named root folder node (e.g. "bookmark_bar"),
-// or nil when the document has no such root.
+// Root returns the named root folder node, or nil if absent.
 func (f *File) Root(key string) map[string]any {
 	node, _ := f.roots[key].(map[string]any)
 	return node
 }
 
-// EnsureBookmarkBar returns the bookmark_bar root, creating a
-// minimal one when the document lacks it (other roots untouched).
+// EnsureBookmarkBar returns the bookmark_bar root, creating it if missing.
 func (f *File) EnsureBookmarkBar() map[string]any {
 	if bar := f.Root("bookmark_bar"); bar != nil {
 		return bar
@@ -188,25 +156,18 @@ func (f *File) EnsureBookmarkBar() map[string]any {
 
 // ---- node helpers -------------------------------------------------
 
-func nodeType(n map[string]any) string {
-	t, _ := n["type"].(string)
-	return t
-}
-
-func nodeName(n map[string]any) string {
-	s, _ := n["name"].(string)
+func strField(n map[string]any, key string) string {
+	s, _ := n[key].(string)
 	return s
 }
 
-func nodeURL(n map[string]any) string {
-	s, _ := n["url"].(string)
-	return s
-}
-
-func nodeID(n map[string]any) string {
-	s, _ := n["id"].(string)
-	return s
-}
+func TypeOf(n map[string]any) string     { return strField(n, "type") }
+func NameOf(n map[string]any) string     { return strField(n, "name") }
+func URLOf(n map[string]any) string      { return strField(n, "url") }
+func nodeType(n map[string]any) string   { return TypeOf(n) }
+func nodeID(n map[string]any) string     { return strField(n, "id") }
+func SetName(n map[string]any, s string) { n["name"] = s }
+func SetURL(n map[string]any, s string)  { n["url"] = s }
 
 // Children returns the folder's child nodes (nil for url nodes).
 func Children(n map[string]any) []map[string]any {
@@ -223,25 +184,17 @@ func Children(n map[string]any) []map[string]any {
 	return out
 }
 
-func setChildren(n map[string]any, children []map[string]any) {
-	raw := make([]any, len(children))
-	for i, c := range children {
-		raw[i] = c
-	}
-	n["children"] = raw
-}
-
 // AppendChild appends a node to a folder, preserving existing order.
 func AppendChild(folder, child map[string]any) {
 	raw, _ := folder["children"].([]any)
 	folder["children"] = append(raw, child)
 }
 
-// FindChildFolder returns the direct child folder with the given
-// name, or nil.
+// FindChildFolder returns the direct child folder with the given name, or nil.
 func FindChildFolder(folder map[string]any, name string) map[string]any {
-	for _, c := range Children(folder) {
-		if nodeType(c) == "folder" && nodeName(c) == name {
+	raw, _ := folder["children"].([]any)
+	for _, item := range raw {
+		if c, ok := item.(map[string]any); ok && TypeOf(c) == "folder" && NameOf(c) == name {
 			return c
 		}
 	}
@@ -250,26 +203,23 @@ func FindChildFolder(folder map[string]any, name string) map[string]any {
 
 // ChildHasURL reports whether a direct child url node uses url.
 func ChildHasURL(folder map[string]any, url string) bool {
-	for _, c := range Children(folder) {
-		if nodeType(c) == "url" && nodeURL(c) == url {
+	raw, _ := folder["children"].([]any)
+	for _, item := range raw {
+		if c, ok := item.(map[string]any); ok && TypeOf(c) == "url" && URLOf(c) == url {
 			return true
 		}
 	}
 	return false
 }
 
-// chromeTime renders a Chrome epoch timestamp (microseconds since
-// 1601-01-01) the way Chromium stores it: as a decimal string.
 func chromeTime(t time.Time) string {
 	const epochOffsetMicros = 11644473600000000
-	return fmt.Sprintf("%d", t.UnixMicro()+epochOffsetMicros)
+	return strconv.FormatInt(t.UnixMicro()+epochOffsetMicros, 10)
 }
 
 func newGUID() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		// crypto/rand failure leaves uniqueness to the node id; use
-		// a time-derived placeholder rather than failing the write.
 		return fmt.Sprintf("debrowser-%d", time.Now().UnixNano())
 	}
 	b[6] = (b[6] & 0x0f) | 0x40
@@ -303,21 +253,16 @@ func newURLNode(name, url, id string) map[string]any {
 	}
 }
 
-// nextID returns the next free numeric node id in the document.
 func (f *File) nextID() string {
 	f.maxID++
 	return strconv.Itoa(f.maxID)
 }
 
 // NewFolder builds a fresh folder node with a document-unique id.
-func (f *File) NewFolder(name string) map[string]any {
-	return newFolderNode(name, f.nextID())
-}
+func (f *File) NewFolder(name string) map[string]any { return newFolderNode(name, f.nextID()) }
 
 // NewBookmark builds a fresh url node with a document-unique id.
-func (f *File) NewBookmark(name, url string) map[string]any {
-	return newURLNode(name, url, f.nextID())
-}
+func (f *File) NewBookmark(name, url string) map[string]any { return newURLNode(name, url, f.nextID()) }
 
 // ---- walking & lookup ----------------------------------------------
 
@@ -328,9 +273,7 @@ type FlatBookmark struct {
 	ParentID string
 	Name     string
 	URL      string
-	// Path holds the folder names from the root down to the
-	// bookmark's parent folder (empty at root level).
-	Path []string
+	Path     []string
 }
 
 // FlatFolder is one folder node located inside the document.
@@ -342,62 +285,64 @@ type FlatFolder struct {
 	Path     []string
 }
 
+func clonePath(path []string) []string {
+	if len(path) == 0 {
+		return nil
+	}
+	return append([]string(nil), path...)
+}
+
+func (f *File) walkTree(onBookmark func(FlatBookmark), onFolder func(FlatFolder)) {
+	var path []string
+	var walk func(rootKey string, folder map[string]any)
+	walk = func(rootKey string, folder map[string]any) {
+		raw, _ := folder["children"].([]any)
+		parentID := strField(folder, "id")
+		for _, item := range raw {
+			c, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			switch TypeOf(c) {
+			case "url":
+				if onBookmark != nil {
+					onBookmark(FlatBookmark{
+						RootKey:  rootKey,
+						NodeID:   strField(c, "id"),
+						ParentID: parentID,
+						Name:     NameOf(c),
+						URL:      URLOf(c),
+						Path:     clonePath(path),
+					})
+				}
+			case "folder":
+				if onFolder != nil {
+					onFolder(FlatFolder{
+						RootKey:  rootKey,
+						NodeID:   strField(c, "id"),
+						ParentID: parentID,
+						Name:     NameOf(c),
+						Path:     clonePath(path),
+					})
+				}
+				path = append(path, NameOf(c))
+				walk(rootKey, c)
+				path = path[:len(path)-1]
+			}
+		}
+	}
+	for key, raw := range f.roots {
+		if root, ok := raw.(map[string]any); ok {
+			walk(key, root)
+		}
+	}
+}
+
 // WalkBookmarks visits every url node in every root.
-func (f *File) WalkBookmarks(fn func(FlatBookmark)) {
-	for key, raw := range f.roots {
-		root, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		f.walkBookmarks(key, root, nil, fn)
-	}
-}
+func (f *File) WalkBookmarks(fn func(FlatBookmark)) { f.walkTree(fn, nil) }
 
-func (f *File) walkBookmarks(rootKey string, folder map[string]any, path []string, fn func(FlatBookmark)) {
-	for _, c := range Children(folder) {
-		switch nodeType(c) {
-		case "url":
-			fn(FlatBookmark{
-				RootKey:  rootKey,
-				NodeID:   nodeID(c),
-				ParentID: nodeID(folder),
-				Name:     nodeName(c),
-				URL:      nodeURL(c),
-				Path:     append([]string{}, path...),
-			})
-		case "folder":
-			f.walkBookmarks(rootKey, c, append(append([]string{}, path...), nodeName(c)), fn)
-		}
-	}
-}
-
-// WalkFolders visits every folder node below the roots (the roots
-// themselves are not folders a user manages).
-func (f *File) WalkFolders(fn func(FlatFolder)) {
-	for key, raw := range f.roots {
-		root, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		f.walkFolders(key, root, nil, fn)
-	}
-}
-
-func (f *File) walkFolders(rootKey string, folder map[string]any, path []string, fn func(FlatFolder)) {
-	for _, c := range Children(folder) {
-		if nodeType(c) != "folder" {
-			continue
-		}
-		fn(FlatFolder{
-			RootKey:  rootKey,
-			NodeID:   nodeID(c),
-			ParentID: nodeID(folder),
-			Name:     nodeName(c),
-			Path:     append([]string{}, path...),
-		})
-		f.walkFolders(rootKey, c, append(append([]string{}, path...), nodeName(c)), fn)
-	}
-}
+// WalkFolders visits every folder node below the roots.
+func (f *File) WalkFolders(fn func(FlatFolder)) { f.walkTree(nil, fn) }
 
 // CountBookmarks returns the number of url nodes in the document.
 func (f *File) CountBookmarks() int {
@@ -406,16 +351,13 @@ func (f *File) CountBookmarks() int {
 	return count
 }
 
-// FindByID locates a node by its Chromium node id, returning the
-// node, its parent folder (nil for a root) and the root key.
+// FindByID locates a node by its Chromium node id.
 func (f *File) FindByID(id string) (node, parent map[string]any, rootKey string, ok bool) {
 	node, parent, rootKey, _, ok = f.Locate(id)
 	return node, parent, rootKey, ok
 }
 
-// Locate finds a node by id and also reports the folder-name path
-// from its root down to the node's parent, so callers can verify a
-// previously captured target is still exactly where it was found.
+// Locate finds a node by id and reports the folder-name path from its root to its parent.
 func (f *File) Locate(id string) (node, parent map[string]any, rootKey string, path []string, ok bool) {
 	if id == "" {
 		return nil, nil, "", nil, false
@@ -425,7 +367,7 @@ func (f *File) Locate(id string) (node, parent map[string]any, rootKey string, p
 		if !isMap {
 			continue
 		}
-		if nodeID(root) == id {
+		if strField(root, "id") == id {
 			return root, nil, key, nil, true
 		}
 		if n, p, foundPath := locateInFolder(root, id, nil); n != nil {
@@ -436,12 +378,18 @@ func (f *File) Locate(id string) (node, parent map[string]any, rootKey string, p
 }
 
 func locateInFolder(folder map[string]any, id string, path []string) (node, parent map[string]any, foundPath []string) {
-	for _, c := range Children(folder) {
-		if nodeID(c) == id {
-			return c, folder, path
+	raw, _ := folder["children"].([]any)
+	for _, item := range raw {
+		c, ok := item.(map[string]any)
+		if !ok {
+			continue
 		}
-		if nodeType(c) == "folder" {
-			if n, p, fp := locateInFolder(c, id, append(append([]string{}, path...), nodeName(c))); n != nil {
+		if strField(c, "id") == id {
+			return c, folder, clonePath(path)
+		}
+		if TypeOf(c) == "folder" {
+			next := append(path, NameOf(c))
+			if n, p, fp := locateInFolder(c, id, next); n != nil {
 				return n, p, fp
 			}
 		}
@@ -449,34 +397,19 @@ func locateInFolder(folder map[string]any, id string, path []string) (node, pare
 	return nil, nil, nil
 }
 
-// SetName renames a node in place.
-func SetName(n map[string]any, name string) { n["name"] = name }
-
-// SetURL rewrites a url node's target in place.
-func SetURL(n map[string]any, url string) { n["url"] = url }
-
-// NameOf / URLOf expose node fields to callers verifying a
-// located node before mutating it.
-func NameOf(n map[string]any) string { return nodeName(n) }
-func URLOf(n map[string]any) string  { return nodeURL(n) }
-
-// TypeOf exposes the node type ("url" or "folder").
-func TypeOf(n map[string]any) string { return nodeType(n) }
-
-// RemoveFromParent detaches node from its parent folder. Nodes are
-// matched by their Chromium id; a node without an id falls back to
-// an exact type/name/url match.
+// RemoveFromParent detaches node from its parent folder.
 func RemoveFromParent(parent, node map[string]any) bool {
-	children := Children(parent)
-	for i, c := range children {
-		same := false
-		if id := nodeID(node); id != "" {
-			same = nodeID(c) == id
-		} else {
-			same = nodeType(c) == nodeType(node) && nodeName(c) == nodeName(node) && nodeURL(c) == nodeURL(node)
+	raw, _ := parent["children"].([]any)
+	targetID := strField(node, "id")
+	for i, item := range raw {
+		c, ok := item.(map[string]any)
+		if !ok {
+			continue
 		}
+		same := (targetID != "" && strField(c, "id") == targetID) ||
+			(targetID == "" && TypeOf(c) == TypeOf(node) && NameOf(c) == NameOf(node) && URLOf(c) == URLOf(node))
 		if same {
-			setChildren(parent, append(children[:i:i], children[i+1:]...))
+			parent["children"] = append(raw[:i:i], raw[i+1:]...)
 			return true
 		}
 	}
@@ -485,13 +418,6 @@ func RemoveFromParent(parent, node map[string]any) bool {
 
 // ---- file IO --------------------------------------------------------
 
-// ErrNotChromium marks a bookmarks file that cannot be confirmed
-// to use the Chromium native format — for the strict Load, most
-// importantly a file that does not exist at all: Load never
-// invents a document. Callers working with a profile directory
-// that ResolveProfileDir has already established as the instance's
-// Chromium profile use LoadOrEmpty instead, where a missing file
-// is the legitimate "no bookmarks yet" state.
 var ErrNotChromium = errors.New("chromebookmarks: cannot confirm Chromium bookmarks format")
 
 func loadFile(profileDir string, allowMissing bool) (*File, error) {
@@ -508,91 +434,65 @@ func loadFile(profileDir string, allowMissing bool) (*File, error) {
 	return Parse(data)
 }
 
-// Load reads and fully validates the profile's Bookmarks file.
-// A missing file is an error (ErrNotChromium), and a present but
-// invalid file is an error too; neither is ever overwritten
-// blindly.
-func Load(profileDir string) (*File, error) {
-	return loadFile(profileDir, false)
-}
+func Load(profileDir string) (*File, error)        { return loadFile(profileDir, false) }
+func LoadOrEmpty(profileDir string) (*File, error) { return loadFile(profileDir, true) }
 
-// EmptyFile returns a fresh, empty bookmarks document with the
-// standard Chromium structure — the three root folders
-// (bookmark_bar, other, synced) and version 1 — built with the
-// same node constructors as every other node this package creates,
-// so a document started from it serializes exactly like one a
-// browser would have written.
+// EmptyFile returns a fresh, empty bookmarks document with standard Chromium roots.
 func EmptyFile() *File {
 	roots := map[string]any{
 		"bookmark_bar": newFolderNode("Bookmarks bar", "1"),
 		"other":        newFolderNode("Other bookmarks", "2"),
 		"synced":       newFolderNode("Mobile bookmarks", "3"),
 	}
-	doc := map[string]any{
-		"roots":   roots,
-		"version": 1,
+	return &File{
+		doc:   map[string]any{"roots": roots, "version": 1},
+		roots: roots,
+		maxID: 3,
 	}
-	return &File{doc: doc, roots: roots, maxID: 3}
-}
-
-// LoadOrEmpty loads the profile's Bookmarks file for a profile
-// directory already established as an instance's Chromium profile
-// (see ResolveProfileDir). A file that does not exist yet means
-// the browser has never created bookmarks in this profile — a
-// legitimate empty state, answered with EmptyFile. A file that
-// exists but cannot be read or parsed is still an error:
-// corruption is never disguised as emptiness.
-func LoadOrEmpty(profileDir string) (*File, error) {
-	return loadFile(profileDir, true)
 }
 
 var profileLocks sync.Map // abs profile dir -> *sync.Mutex
 
-// LockProfile serializes bookmark file operations for one profile
-// directory and returns the unlock function.
+// LockProfile serializes bookmark file operations for one profile directory.
 func LockProfile(profileDir string) func() {
 	abs, err := filepath.Abs(profileDir)
 	if err != nil {
 		abs = profileDir
 	}
-	key := strings.ToLower(abs)
-	mu, _ := profileLocks.LoadOrStore(key, &sync.Mutex{})
+	mu, _ := profileLocks.LoadOrStore(strings.ToLower(abs), &sync.Mutex{})
 	m := mu.(*sync.Mutex)
 	m.Lock()
 	return m.Unlock
 }
 
-// writeStagingFile writes data to a fresh temporary file in dir,
-// optionally fsyncs it, closes it, and returns its path. The caller
-// removes the file when it is not renamed into place.
 func writeStagingFile(dir, pattern string, data []byte, syncFile bool) (string, error) {
 	tmp, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return "", fmt.Errorf("chromebookmarks: create temp file: %w", err)
 	}
 	tmpName := tmp.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
 	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
 		return "", fmt.Errorf("chromebookmarks: write temp file: %w", err)
 	}
 	if syncFile {
 		if err := tmp.Sync(); err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmpName)
 			return "", fmt.Errorf("chromebookmarks: sync temp file: %w", err)
 		}
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
 		return "", fmt.Errorf("chromebookmarks: close temp file: %w", err)
 	}
+	keep = true
 	return tmpName, nil
 }
 
-// replaceFile atomically replaces target with data via a staging
-// file in the same directory, so a failure never leaves a partial
-// file behind at target.
 func replaceFile(dir, target string, data []byte, syncFile bool) error {
 	staged, err := writeStagingFile(dir, "Bookmarks.stage-*", data, syncFile)
 	if err != nil {
@@ -605,19 +505,12 @@ func replaceFile(dir, target string, data []byte, syncFile bool) error {
 	return nil
 }
 
-// Save replaces the profile's Bookmarks file with the document:
-//
-//  1. The document is validated in memory, serialized, and staged
-//     in an fsynced same-directory temp file.
-//  2. The current file, when one exists, is copied to the single
-//     rolling recovery copy Bookmarks.debwbak via staging+rename.
-//  3. The staged content is atomically renamed over the original.
+// Save validates, serializes, backs up the existing file to Bookmarks.debwbak,
+// and atomically replaces the profile's Bookmarks file.
 func Save(profileDir string, f *File) error {
 	if err := f.validate(); err != nil {
 		return fmt.Errorf("chromebookmarks: refusing to write invalid document: %w", err)
 	}
-	// Clear any stale Chromium checksum on disk writes so Chromium
-	// recomputes a fresh checksum instead of treating the file as tampered.
 	delete(f.doc, "checksum")
 	data, err := f.Serialize()
 	if err != nil {
@@ -632,8 +525,7 @@ func Save(profileDir string, f *File) error {
 	}
 	defer func() { _ = os.Remove(staged) }()
 
-	original, err := os.ReadFile(target)
-	if err == nil {
+	if original, err := os.ReadFile(target); err == nil {
 		if err := replaceFile(profileDir, backupPath, original, false); err != nil {
 			return fmt.Errorf("chromebookmarks: write recovery copy: %w", err)
 		}

@@ -7,14 +7,6 @@ import (
 	"github.com/KPP69/DeBrowser/internal/winmgr"
 )
 
-// Window management for synchronization: resolving an
-// instance's browser window, arranging windows on a monitor,
-// restoring them, and mirroring the master window during a
-// session. Every operation re-verifies the instance identity
-// through the runtime and the window's owner PID at the point
-// of use. Geometry never activates a window; state changes go
-// through placements (documented foreground limitation).
-
 // SyncMonitor is one display for the UI.
 type SyncMonitor struct {
 	ID      int    `json:"id"`
@@ -22,7 +14,6 @@ type SyncMonitor struct {
 	Label   string `json:"label"`
 }
 
-// ListSyncMonitors enumerates the connected displays.
 func (s *SyncService) ListSyncMonitors() ([]SyncMonitor, error) {
 	monitors, err := winmgr.ListMonitors()
 	if err != nil {
@@ -40,8 +31,6 @@ func (s *SyncService) ListSyncMonitors() ([]SyncMonitor, error) {
 	return out, nil
 }
 
-// resolveWindow finds the instance's top-level browser window
-// after verifying the runtime identity and the window's owner.
 func (s *SyncService) resolveWindow(instanceID string) (uintptr, SyncRuntimeInfo, error) {
 	info, ok := s.instances.syncRuntimeInfo(instanceID)
 	if !ok || !info.Running || !info.Verified {
@@ -51,8 +40,6 @@ func (s *SyncService) resolveWindow(instanceID string) (uintptr, SyncRuntimeInfo
 	if err != nil {
 		return 0, info, err
 	}
-	// The main window must be UNIQUELY identifiable; the
-	// first window in enumeration order is never guessed.
 	hwnd, err := winmgr.PickMainWindow(wins)
 	if err != nil {
 		return 0, info, err
@@ -63,11 +50,6 @@ func (s *SyncService) resolveWindow(instanceID string) (uintptr, SyncRuntimeInfo
 	return hwnd, info, nil
 }
 
-// defaultVerifySavedWindow performs the restore-time identity
-// re-check: the instance must still be running with the SAME
-// pid and process creation time as when the placement was
-// saved. (The caller additionally re-checks the HWND's
-// current owner, catching handle recycling.)
 func (s *SyncService) defaultVerifySavedWindow(hwnd uintptr, rec savedWindow) bool {
 	if s.instances == nil || rec.InstanceID == "" || rec.PID <= 0 {
 		return false
@@ -76,18 +58,9 @@ func (s *SyncService) defaultVerifySavedWindow(hwnd uintptr, rec savedWindow) bo
 	if !ok || !info.Running || !info.Verified {
 		return false
 	}
-	if info.PID != rec.PID || info.ProcessCreateAt != rec.CreatedAt {
-		return false
-	}
-	// The handle itself must still belong to that process —
-	// this is what catches HWND recycling.
-	return winmgr.WindowOwnerPID(hwnd) == rec.PID
+	return info.PID == rec.PID && info.ProcessCreateAt == rec.CreatedAt && winmgr.WindowOwnerPID(hwnd) == rec.PID
 }
 
-// ArrangeSyncWindows tiles the given instances' windows on
-// one monitor's work area (screen coordinates). Each window's
-// original placement is saved first; a window already saved
-// keeps its original record.
 func (s *SyncService) ArrangeSyncWindows(operationID string, instanceIDs []string, monitorID int) error {
 	op := beginOp(s.Auditor, operationID, "多开同步", "arrange", "", "")
 	err := s.arrange(instanceIDs, monitorID)
@@ -96,10 +69,6 @@ func (s *SyncService) ArrangeSyncWindows(operationID string, instanceIDs []strin
 }
 
 func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
-	// Serialized with restores and the window mirror; when
-	// the arrange finishes, the mirror baseline is refreshed
-	// from the master's actual geometry so the mirror never
-	// undoes the arrangement on its next tick.
 	s.winMu.Lock()
 	defer s.winMu.Unlock()
 	defer s.refreshMirrorBaseline()
@@ -137,19 +106,14 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 		if err != nil {
 			return fmt.Errorf("实例 %s：%w", id, err)
 		}
-		pl, err := winmgr.GetPlacement(hwnd)
-		if err != nil {
-			return err
-		}
-		scr, err := winmgr.WindowScreenRect(hwnd)
+		pl, scr, err := defaultWindowGeometry(hwnd)
 		if err != nil {
 			return err
 		}
 		s.savedMu.Lock()
 		if _, kept := s.savedPlacements[hwnd]; !kept {
 			s.savedPlacements[hwnd] = savedWindow{
-				InstanceID: id, PID: info.PID,
-				CreatedAt: info.ProcessCreateAt, Placement: pl,
+				InstanceID: id, PID: info.PID, CreatedAt: info.ProcessCreateAt, Placement: pl,
 			}
 		}
 		s.savedMu.Unlock()
@@ -172,10 +136,6 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 	return nil
 }
 
-// RestoreSyncWindows restores every arranged window to its
-// saved placement. Records are consumed per window: a window
-// that restores successfully drops its record, a failure keeps
-// it for a later retry and does not block the others.
 func (s *SyncService) RestoreSyncWindows(operationID string) error {
 	op := beginOp(s.Auditor, operationID, "多开同步", "restore", "", "")
 	err := s.restore()
@@ -184,8 +144,6 @@ func (s *SyncService) RestoreSyncWindows(operationID string) error {
 }
 
 func (s *SyncService) restore() error {
-	// Serialized with arranges and the window mirror; the
-	// mirror baseline follows the restored master geometry.
 	s.winMu.Lock()
 	defer s.winMu.Unlock()
 	defer s.refreshMirrorBaseline()
@@ -198,27 +156,24 @@ func (s *SyncService) restore() error {
 	if len(snapshot) == 0 {
 		return fmt.Errorf("没有可恢复的窗口排列")
 	}
+	verify := s.verifySavedWindow
+	if verify == nil {
+		verify = s.defaultVerifySavedWindow
+	}
 	var firstErr error
 	note := func(err error) {
 		if firstErr == nil {
 			firstErr = err
 		}
 	}
+	dropSaved := func(hwnd uintptr) {
+		s.savedMu.Lock()
+		delete(s.savedPlacements, hwnd)
+		s.savedMu.Unlock()
+	}
 	for hwnd, rec := range snapshot {
-		// Identity first: the instance must still be the
-		// same process AND the handle must still belong to
-		// it. A record whose identity died can never succeed
-		// on retry, so it is dropped and reported — never
-		// silently treated as restored, and the (possibly
-		// recycled) window is never touched.
-		verify := s.verifySavedWindow
-		if verify == nil {
-			verify = s.defaultVerifySavedWindow
-		}
 		if !verify(hwnd, rec) {
-			s.savedMu.Lock()
-			delete(s.savedPlacements, hwnd)
-			s.savedMu.Unlock()
+			dropSaved(hwnd)
 			note(fmt.Errorf("一个窗口的身份已失效，已跳过并清除其恢复记录"))
 			continue
 		}
@@ -226,38 +181,20 @@ func (s *SyncService) restore() error {
 			note(err)
 			continue
 		}
-		s.savedMu.Lock()
-		delete(s.savedPlacements, hwnd)
-		s.savedMu.Unlock()
+		dropSaved(hwnd)
 	}
 	return firstErr
 }
 
-// planArrange is the service-level indirection over the
-// winmgr planning rule (kept package-visible for tests).
 func planArrange(current winmgr.Placement, currentScreen, target winmgr.Rect) (*winmgr.Placement, *winmgr.Rect) {
 	return winmgr.PlanArrange(current, currentScreen, target)
 }
 
-// startMirror begins the master-window mirroring loop for a
-// session: every 300 ms the master's placement and actual
-// screen rectangle are compared with the last mirrored state;
-// changes are applied to followers through the winmgr rules
-// (geometry via the non-activating path, state via placement;
-// a minimized master is not mirrored). Windows whose identity
-// cannot be re-verified are skipped.
 func (s *SyncService) startMirror(sess *syncSession) {
 	masterHWND, _, err := s.resolveWindow(sess.masterID)
 	if err != nil || masterHWND == 0 {
 		return
 	}
-	// Establish the master's CURRENT geometry as the mirror
-	// baseline BEFORE the loop starts. Without this, the
-	// first tick mistook the master's pre-existing layout
-	// for a change and copied it onto every follower,
-	// stacking all windows on top of each other. When the
-	// baseline cannot be read, mirroring stays off rather
-	// than starting from an empty baseline.
 	pl, scr, err := s.geometryOf(masterHWND)
 	if err != nil {
 		return
@@ -286,34 +223,20 @@ func (s *SyncService) startMirror(sess *syncSession) {
 	}()
 }
 
-// noteMasterGeometry records the master's latest geometry as
-// the mirror baseline and reports whether it CHANGED from
-// the previous baseline. An empty baseline is only ever
-// established, never treated as a change: a tick that finds
-// no baseline seeds it and reports no change, so a follower
-// window is never moved because of a missing baseline.
 func (sess *syncSession) noteMasterGeometry(pl winmgr.Placement, scr winmgr.Rect) bool {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	if sess.lastMasterPl == nil || sess.lastMasterScr == nil {
-		sess.lastMasterPl = &pl
-		sess.lastMasterScr = &scr
+		sess.lastMasterPl, sess.lastMasterScr = &pl, &scr
 		return false
 	}
 	if winmgr.PlacementsEqual(*sess.lastMasterPl, pl) && *sess.lastMasterScr == scr {
 		return false
 	}
-	sess.lastMasterPl = &pl
-	sess.lastMasterScr = &scr
+	sess.lastMasterPl, sess.lastMasterScr = &pl, &scr
 	return true
 }
 
-// refreshMirrorBaseline re-reads the master window's actual
-// geometry into the session's mirror baseline. Arrange and
-// restore call it when they finish (they hold winMu), so the
-// mirror's next tick compares against the post-layout
-// reality instead of undoing the layout. Identity is
-// re-verified before the window is read.
 func (s *SyncService) refreshMirrorBaseline() {
 	sess := s.current()
 	if sess == nil {
@@ -330,26 +253,14 @@ func (s *SyncService) refreshMirrorBaseline() {
 		return
 	}
 	sess.mu.Lock()
-	sess.lastMasterPl = &pl
-	sess.lastMasterScr = &scr
+	sess.lastMasterPl, sess.lastMasterScr = &pl, &scr
 	sess.mu.Unlock()
 }
 
 func (s *SyncService) mirrorOnce(sess *syncSession) {
-	// Serialized with arrange/restore: the mirror never
-	// moves windows while a layout operation is applying,
-	// and a layout operation never races a mirror tick.
 	s.winMu.Lock()
 	defer s.winMu.Unlock()
-	// No mirroring while the session is not fully live:
-	// manual pause, system pause, starting, stopping and
-	// torn-down sessions leave every window alone, so the
-	// user can arrange windows while paused without the
-	// mirror fighting the layout.
-	if !sess.live() {
-		return
-	}
-	if !s.instances.verifySyncIdentity(sess.master) {
+	if !sess.live() || !s.instances.verifySyncIdentity(sess.master) {
 		return
 	}
 	sess.mu.Lock()
@@ -359,23 +270,16 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 		return
 	}
 	pl, scr, err := s.geometryOf(masterHWND)
-	if err != nil {
+	if err != nil || !sess.noteMasterGeometry(pl, scr) {
 		return
 	}
-	if !sess.noteMasterGeometry(pl, scr) {
-		return
-	}
-
 	for id, hwnd := range sess.followerHWNDs {
 		w := sess.followerByID(id)
 		if w == nil || w.isFailed() {
 			continue
 		}
 		info, ok := s.instances.syncRuntimeInfo(id)
-		if !ok || !s.instances.verifySyncIdentity(info) {
-			continue
-		}
-		if s.ownerPID(hwnd) != info.PID {
+		if !ok || !s.instances.verifySyncIdentity(info) || s.ownerPID(hwnd) != info.PID {
 			continue
 		}
 		fpl, err := winmgr.GetPlacement(hwnd)
@@ -391,7 +295,6 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 	}
 }
 
-// defaultWindowGeometry reads placement and screen rectangle.
 func defaultWindowGeometry(hwnd uintptr) (winmgr.Placement, winmgr.Rect, error) {
 	pl, err := winmgr.GetPlacement(hwnd)
 	if err != nil {

@@ -1,23 +1,18 @@
-// Instance list area for the instances page: loading, load-error
-// and empty states plus the instance table. Stateless — all data
-// and callbacks come in as props; the page keeps selection,
-// actions and loading orchestration. The proxy column reads the
-// BindingView's own nodeName/sourceName.
 /** @jsxRuntime automatic */
 import { AppWindow, Pencil, Play, Square, Trash2 } from "lucide-react";
 import { ACTIVE_STATUSES, STATUS_LABEL } from "../../pages/instancesLogic";
+import { btnRetry } from "../../lib/uiStyles";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import type { BindingView } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 
-// Three statuses get a small colored dot plus matching text
-// color, using the shared theme tokens (gray / ok-green /
-// danger-red, each already low-saturation per theme). All other
-// statuses keep the neutral badge rendering.
 const STATUS_DOT: Record<string, { dot: string; text: string }> = {
   stopped: { dot: "bg-(--text-dim)", text: "text-(--text-dim)" },
   running: { dot: "bg-(--ok)", text: "text-(--ok)" },
   unknown: { dot: "bg-(--danger)", text: "text-(--danger)" },
 };
+const TH_CLS = "sticky top-0 z-[1] border-b border-(--border) bg-(--panel-bg) px-4 py-2.5 font-medium";
+const ACTION_BTN = "flex items-center gap-1 rounded px-2 py-1.5 text-xs text-(--text-dim) hover:bg-(--hover-bg) disabled:cursor-not-allowed disabled:opacity-40";
+const ICON_BTN = "rounded p-1.5 text-(--text-dim) hover:bg-(--hover-bg) disabled:cursor-not-allowed disabled:opacity-40";
 
 export interface InstanceTableProps {
   instances: Instance[];
@@ -56,6 +51,7 @@ export default function InstanceTable({
   onEdit,
   onDelete,
 }: InstanceTableProps) {
+  const bindingMap = new Map(proxyBindings.map((b) => [b.instanceId, b]));
   return (
     <div className="mt-5 min-h-0 flex-1 overflow-y-auto rounded-lg border border-(--border) bg-(--panel-bg)">
       {loading ? (
@@ -63,13 +59,7 @@ export default function InstanceTable({
       ) : instancesError && instances.length === 0 ? (
         <div className="flex flex-col items-center px-4 py-12 text-center">
           <p className="text-sm text-(--danger)">实例列表加载失败：{instancesError}</p>
-          <button
-            type="button"
-            onClick={onRetryLoad}
-            className="mt-3 rounded-md border border-(--border-strong) bg-(--input-bg) px-3 py-1.5 text-sm text-(--text-main) hover:bg-(--hover-bg)"
-          >
-            重新加载
-          </button>
+          <button type="button" onClick={onRetryLoad} className={btnRetry}>重新加载</button>
         </div>
       ) : instances.length === 0 ? (
         <div className="flex flex-col items-center px-4 py-12 text-center">
@@ -90,23 +80,23 @@ export default function InstanceTable({
                   className="h-4 w-4 accent-(--accent)"
                   checked={allSelected}
                   disabled={batchBusy}
-                  ref={(el) => {
-                    if (el) el.indeterminate = !allSelected && selectedIds.size > 0;
-                  }}
+                  ref={(el) => { if (el) el.indeterminate = !allSelected && selectedIds.size > 0; }}
                   onChange={(e) => onToggleSelectAll(e.target.checked)}
                 />
               </th>
-              <th className="sticky top-0 z-[1] border-b border-(--border) bg-(--panel-bg) px-4 py-2.5 font-medium">实例名称</th>
-              <th className="sticky top-0 z-[1] border-b border-(--border) bg-(--panel-bg) px-4 py-2.5 text-center font-medium">代理节点</th>
-              <th className="sticky top-0 z-[1] border-b border-(--border) bg-(--panel-bg) px-4 py-2.5 text-center font-medium">实例内核</th>
-              <th className="sticky top-0 z-[1] border-b border-(--border) bg-(--panel-bg) px-4 py-2.5 text-center font-medium">状态</th>
-              <th className="sticky top-0 z-[1] border-b border-(--border) bg-(--panel-bg) px-4 py-2.5 text-center font-medium">操作</th>
+              <th className={TH_CLS}>实例名称</th>
+              <th className={`${TH_CLS} text-center`}>代理节点</th>
+              <th className={`${TH_CLS} text-center`}>实例内核</th>
+              <th className={`${TH_CLS} text-center`}>状态</th>
+              <th className={`${TH_CLS} text-center`}>操作</th>
             </tr>
           </thead>
           <tbody>
             {displayInstances.map((inst) => {
               const active = ACTIVE_STATUSES.has(inst.status);
               const transitioning = inst.status === "starting" || inst.status === "stopping";
+              const binding = bindingMap.get(inst.id);
+              const dot = STATUS_DOT[inst.status];
               return (
                 <tr key={inst.id} className="border-b border-(--border) last:border-0 hover:bg-(--hover-bg)">
                   <td className="px-2 py-2.5 text-center">
@@ -121,24 +111,17 @@ export default function InstanceTable({
                   </td>
                   <td className="px-4 py-2.5 font-medium">{inst.name}</td>
                   <td className="px-4 py-2.5 text-center text-(--text-dim)">
-                    {(() => {
-                      const b = proxyBindings.find((x) => x.instanceId === inst.id);
-                      return b ? `${b.nodeName}（${b.sourceName}）` : "未设置";
-                    })()}
+                    {binding ? `${binding.nodeName}（${binding.sourceName}）` : "未设置"}
                   </td>
                   <td className="px-4 py-2.5 text-center text-(--text-dim)">
                     <span title={inst.kernelExecutablePath || undefined}>
-                      {inst.kernelName
-                        ? `${inst.kernelName}${inst.kernelVersion ? ` ${inst.kernelVersion}` : ""}`
-                        : "未指定"}
+                      {inst.kernelName ? `${inst.kernelName}${inst.kernelVersion ? ` ${inst.kernelVersion}` : ""}` : "未指定"}
                     </span>
                   </td>
                   <td className="px-4 py-2.5 text-center">
-                    {STATUS_DOT[inst.status] ? (
-                      <span
-                        className={`inline-flex items-center gap-1.5 text-xs ${STATUS_DOT[inst.status].text}`}
-                      >
-                        <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${STATUS_DOT[inst.status].dot}`} />
+                    {dot ? (
+                      <span className={`inline-flex items-center gap-1.5 text-xs ${dot.text}`}>
+                        <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${dot.dot}`} />
                         {STATUS_LABEL[inst.status]}
                       </span>
                     ) : (
@@ -155,7 +138,7 @@ export default function InstanceTable({
                           title="关闭"
                           disabled={batchBusy || transitioning || actingId === inst.id || inst.status === "stopping"}
                           onClick={() => void onRunAction(inst, "stop")}
-                          className="flex items-center gap-1 rounded px-2 py-1.5 text-xs text-(--text-dim) hover:bg-(--hover-bg) disabled:cursor-not-allowed disabled:opacity-40"
+                          className={ACTION_BTN}
                         >
                           <Square size={13} /> 关闭
                         </button>
@@ -165,27 +148,15 @@ export default function InstanceTable({
                           title="启动"
                           disabled={batchBusy || active || transitioning || actingId === inst.id}
                           onClick={() => void onRunAction(inst, "start")}
-                          className="flex items-center gap-1 rounded px-2 py-1.5 text-xs text-(--text-dim) hover:bg-(--hover-bg) disabled:cursor-not-allowed disabled:opacity-40"
+                          className={ACTION_BTN}
                         >
                           <Play size={13} /> 启动
                         </button>
                       )}
-                      <button
-                        type="button"
-                        title={browsersLoaded ? "编辑" : "内核列表加载完成后可编辑"}
-                        disabled={batchBusy || !browsersLoaded || transitioning}
-                        className="rounded p-1.5 text-(--text-dim) hover:bg-(--hover-bg) disabled:cursor-not-allowed disabled:opacity-40"
-                        onClick={() => onEdit(inst)}
-                      >
+                      <button type="button" title={browsersLoaded ? "编辑" : "内核列表加载完成后可编辑"} disabled={batchBusy || !browsersLoaded || transitioning} className={ICON_BTN} onClick={() => onEdit(inst)}>
                         <Pencil size={14} />
                       </button>
-                      <button
-                        type="button"
-                        title={active ? "实例运行期间不能删除" : "删除实例"}
-                        disabled={batchBusy || active}
-                        onClick={() => onDelete(inst)}
-                        className="rounded p-1.5 text-(--text-dim) hover:bg-(--hover-bg) disabled:cursor-not-allowed disabled:opacity-40"
-                      >
+                      <button type="button" title={active ? "实例运行期间不能删除" : "删除实例"} disabled={batchBusy || active} onClick={() => onDelete(inst)} className={ICON_BTN}>
                         <Trash2 size={14} />
                       </button>
                     </div>

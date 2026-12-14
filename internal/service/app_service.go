@@ -1,7 +1,5 @@
 // Package service contains the application services exposed to the
-// frontend through Wails bindings. Services are the only way the UI
-// can reach backend state; business logic of later stages lives here
-// and in dedicated domain packages, never in the app assembly package.
+// frontend through Wails bindings.
 package service
 
 import (
@@ -22,8 +20,7 @@ import (
 // StatusEvent is the typed Wails event carrying Status snapshots.
 const StatusEvent = "app:status"
 
-// Status is a point-in-time snapshot of the running foundation. All
-// paths come from the portable layout (see internal/paths).
+// Status is a point-in-time snapshot of the running foundation.
 type Status struct {
 	Name          string `json:"name"`
 	Version       string `json:"version"`
@@ -46,15 +43,13 @@ type AppService struct {
 	db        *database.DB
 	log       *slog.Logger
 	startedAt time.Time
-	// Auditor, when set, receives operation-audit records.
-	Auditor *logging.System
+	Auditor   *logging.System
 
 	mu       sync.Mutex
 	settings settings.Settings
 }
 
-// NewAppService builds the service. The current user settings are
-// loaded from the portable config directory.
+// NewAppService builds the service and loads settings from the portable config dir.
 func NewAppService(cfg config.Config, db *database.DB, log *slog.Logger) (*AppService, error) {
 	current, err := settings.Load(cfg.Layout.SettingsFile)
 	if err != nil {
@@ -69,9 +64,7 @@ func NewAppService(cfg config.Config, db *database.DB, log *slog.Logger) (*AppSe
 	}, nil
 }
 
-// GetStatus returns a snapshot of the running application's real
-// state, shown in the frontend status bar and overview page. It
-// contains no business data.
+// GetStatus returns a snapshot of the running application's real state.
 func (s *AppService) GetStatus() Status {
 	dbStatus := "ok"
 	if err := s.db.Health(context.Background()); err != nil {
@@ -95,34 +88,28 @@ func (s *AppService) GetStatus() Status {
 	}
 }
 
-// GetSettings returns the current user settings. The UI language is
-// fixed to Simplified Chinese; the theme is user-selectable.
+// GetSettings returns the current user settings.
 func (s *AppService) GetSettings() settings.Settings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.settings
 }
 
-// SaveTheme persists a new appearance theme ("dark" | "light" |
-// "warm") and returns the full settings. The change is stored in
-// <root>/config/settings.json so it survives restarts and travels
-// with the portable folder. The operation is recorded in the
-// unified recording system under the caller-provided operation ID.
+// SaveTheme persists a new appearance theme ("dark" | "light" | "warm").
 func (s *AppService) SaveTheme(operationID string, theme string) (settings.Settings, error) {
 	op := beginOp(s.Auditor, operationID, "设置", "settings.update_theme", "settings", "")
-	out, err := s.saveTheme(theme)
+	out, err := s.updateSettings(func(next *settings.Settings) { next.Theme = theme })
+	if err != nil {
+		err = fmt.Errorf("save theme: %w", err)
+	} else {
+		s.log.Info("theme updated", "theme", theme)
+	}
 	finishOp(op, err)
 	return out, err
 }
 
-// EffectiveLogCapacityBytes returns the total log capacity to
-// enforce: the user's persisted setting, or the logging default
-// when none was configured.
+// EffectiveLogCapacityBytes returns the user's persisted log capacity or the default.
 func EffectiveLogCapacityBytes(s *AppService) int64 {
-	return s.effectiveLogCapacityBytes()
-}
-
-func (s *AppService) effectiveLogCapacityBytes() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.settings.LogCapacityBytes > 0 {
@@ -131,38 +118,26 @@ func (s *AppService) effectiveLogCapacityBytes() int64 {
 	return logging.DefaultCapacityBytes
 }
 
-// saveLogCapacity persists a new total log capacity in the user
-// settings (config/settings.json), so it survives restarts.
 func (s *AppService) saveLogCapacity(bytes int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := s.settings
-	next.LogCapacityBytes = bytes
-	if err := settings.Save(s.cfg.Layout.SettingsFile, next); err != nil {
+	if _, err := s.updateSettings(func(next *settings.Settings) { next.LogCapacityBytes = bytes }); err != nil {
 		return fmt.Errorf("保存日志容量设置失败：%w", err)
 	}
-	s.settings = next
 	return nil
 }
 
-func (s *AppService) saveTheme(theme string) (settings.Settings, error) {
+func (s *AppService) updateSettings(mutate func(*settings.Settings)) (settings.Settings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.settings
-	next.Theme = theme
+	mutate(&next)
 	if err := settings.Save(s.cfg.Layout.SettingsFile, next); err != nil {
-		return settings.Settings{}, fmt.Errorf("save theme: %w", err)
+		return settings.Settings{}, err
 	}
 	s.settings = next
-	s.log.Info("theme updated", "theme", theme)
 	return next, nil
 }
 
-// ServiceShutdown is called by Wails during application shutdown. It
-// deliberately does NOT close the database: the handle is owned by
-// main (see main.run), which closes it only after the application and
-// all background loops have fully stopped — closing it here could cut
-// off a status emission still in flight.
+// ServiceShutdown is called by Wails during shutdown; main owns closing the DB.
 func (s *AppService) ServiceShutdown() error {
 	s.log.Info("app service shutting down")
 	return nil

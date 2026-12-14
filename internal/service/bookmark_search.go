@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -10,18 +11,6 @@ import (
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/store"
 )
-
-// Aggregated cross-instance search (Stage 9C sync edit/delete).
-//
-// A search only reads instances that are confirmed stopped and
-// readable. Results are aggregated by content: the frontend only
-// ever sees a group's name, URL and the number of distinct
-// instances holding it — never instance names or per-instance
-// detail. The exact targets (instance, root, node id, parent path
-// and a name/URL snapshot) stay server-side in a short-lived
-// session; applying an edit or delete re-checks the instance state,
-// re-reads the file and re-locates every target node by id,
-// verifying it still matches the snapshot before touching it.
 
 type bookmarkTarget struct {
 	InstanceID string
@@ -41,7 +30,7 @@ type bookmarkGroup struct {
 }
 
 type bookmarkSearchSession struct {
-	Kind      string // model.BookmarkKindBookmark or model.BookmarkKindFolder
+	Kind      string
 	Groups    []bookmarkGroup
 	CreatedAt time.Time
 }
@@ -65,8 +54,6 @@ const (
 	maxSearchSession = 8
 )
 
-// SearchInstanceBookmarks aggregates matching bookmarks or folders
-// across all readable, confirmed-stopped instances.
 func (s *BookmarkService) SearchInstanceBookmarks(operationID string, query string, kind string) (BookmarkSearchResult, error) {
 	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.search", "browser_instance", "")
 	result, err := s.searchInstanceBookmarks(query, kind)
@@ -151,9 +138,7 @@ func (s *BookmarkService) searchInstanceBookmarks(query string, kind string) (Bo
 	result.Token = token
 	for _, g := range session.Groups {
 		result.Groups = append(result.Groups, BookmarkSearchGroup{
-			Key:           g.Key,
-			Name:          g.Name,
-			URL:           g.URL,
+			Key: g.Key, Name: g.Name, URL: g.URL,
 			InstanceCount: countTargetInstances(g.Targets),
 		})
 	}
@@ -161,9 +146,9 @@ func (s *BookmarkService) searchInstanceBookmarks(query string, kind string) (Bo
 }
 
 func countTargetInstances(targets []bookmarkTarget) int {
-	seen := map[string]bool{}
+	seen := map[string]struct{}{}
 	for _, t := range targets {
-		seen[t.InstanceID] = true
+		seen[t.InstanceID] = struct{}{}
 	}
 	return len(seen)
 }
@@ -198,8 +183,6 @@ func (s *BookmarkService) lookupSession(token string) (*bookmarkSearchSession, e
 	return session, nil
 }
 
-// ApplySearchResult aggregates an edit/delete run over search
-// targets. Instance identities are never included.
 type ApplySearchResult struct {
 	UpdatedInstances int `json:"updatedInstances"`
 	FailedInstances  int `json:"failedInstances"`
@@ -208,9 +191,6 @@ type ApplySearchResult struct {
 	FailedNodes      int `json:"failedNodes"`
 }
 
-// ApplySearchEdit renames/retargets the selected search groups in
-// every matching instance. Only profile files change; the library
-// is never touched.
 func (s *BookmarkService) ApplySearchEdit(operationID string, token string, groupKeys []string, newName string, newURL string) (ApplySearchResult, error) {
 	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.search_edit", "browser_instance", "")
 	trimmedName := strings.TrimSpace(newName)
@@ -251,9 +231,6 @@ func (s *BookmarkService) ApplySearchEdit(operationID string, token string, grou
 	return result, err
 }
 
-// ApplySearchDelete removes the selected search groups from every
-// matching instance (folders with their whole subtree). Only
-// profile files change; the library is never touched.
 func (s *BookmarkService) ApplySearchDelete(operationID string, token string, groupKeys []string) (ApplySearchResult, error) {
 	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.search_delete", "browser_instance", "")
 	result, err := s.applySearch(token, groupKeys, nil)
@@ -261,8 +238,6 @@ func (s *BookmarkService) ApplySearchDelete(operationID string, token string, gr
 	return result, err
 }
 
-// applySearch executes an edit (mutate != nil) or a delete
-// (mutate == nil) over the selected groups of a search session.
 func (s *BookmarkService) applySearch(token string, groupKeys []string, mutate func(node map[string]any, kind string) error) (ApplySearchResult, error) {
 	result := ApplySearchResult{}
 	session, err := s.lookupSession(token)
@@ -276,7 +251,6 @@ func (s *BookmarkService) applySearch(token string, groupKeys []string, mutate f
 	for _, k := range groupKeys {
 		wanted[k] = true
 	}
-	// Collect targets per instance.
 	perInstance := map[string][]bookmarkTarget{}
 	var instanceOrder []string
 	for _, g := range session.Groups {
@@ -311,8 +285,6 @@ func (s *BookmarkService) applyToInstance(instanceID string, targets []bookmarkT
 		return
 	}
 	if gate != BookmarkGateStopped {
-		// State changed since the search (or never was stopped):
-		// skip without touching the file.
 		result.SkippedInstances++
 		return
 	}
@@ -331,10 +303,6 @@ func (s *BookmarkService) applyToInstance(instanceID string, targets []bookmarkT
 		return
 	}
 
-	// Phase 1: locate and verify EVERY selected target against the
-	// freshly read file before modifying anything. Verified nodes
-	// are held by direct reference, so a later rename of a selected
-	// parent folder cannot invalidate a selected child's target.
 	type verifiedTarget struct {
 		node   map[string]any
 		parent map[string]any
@@ -348,7 +316,7 @@ func (s *BookmarkService) applyToInstance(instanceID string, targets []bookmarkT
 	failedHere := 0
 	for _, t := range targets {
 		node, parent, rootKey, path, ok := loaded.Locate(t.NodeID)
-		if !ok || rootKey != t.RootKey || !samePath(path, t.Path) ||
+		if !ok || rootKey != t.RootKey || !slices.Equal(path, t.Path) ||
 			chromebookmarks.NameOf(node) != t.Name ||
 			chromebookmarks.TypeOf(node) != wantType ||
 			(kind == model.BookmarkKindBookmark && chromebookmarks.URLOf(node) != t.URL) {
@@ -358,11 +326,6 @@ func (s *BookmarkService) applyToInstance(instanceID string, targets []bookmarkT
 		verified = append(verified, verifiedTarget{node: node, parent: parent, depth: len(t.Path)})
 	}
 
-	// Phase 2: apply. Edits mutate the held node references in
-	// place. Deletes run deepest-first, so when a folder and its
-	// own subfolder are both selected, the subfolder is removed
-	// (and counted) before the parent takes the rest of its
-	// subtree with it — never reported as a failure.
 	changed := false
 	applied := 0
 	if mutate != nil {
@@ -386,41 +349,20 @@ func (s *BookmarkService) applyToInstance(instanceID string, targets []bookmarkT
 			changed = true
 		}
 	}
-	if !changed {
-		result.FailedNodes += failedHere
-		if failedHere > 0 {
+	if changed {
+		if err := chromebookmarks.Save(pdir, loaded); err != nil {
 			result.FailedInstances++
-		} else {
-			result.UpdatedInstances++
+			result.FailedNodes += failedHere + applied
+			return
 		}
-		return
+		result.AffectedNodes += applied
 	}
-	if err := chromebookmarks.Save(pdir, loaded); err != nil {
-		// Nothing was persisted: the in-memory changes count as
-		// failed, not affected.
-		result.FailedInstances++
-		result.FailedNodes += failedHere + applied
-		return
-	}
-	result.AffectedNodes += applied
 	result.FailedNodes += failedHere
 	if failedHere > 0 {
 		result.FailedInstances++
 	} else {
 		result.UpdatedInstances++
 	}
-}
-
-func samePath(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func subtreeNodeCount(node map[string]any) int {
