@@ -25,7 +25,7 @@ type Policy struct {
 
 // maxFileBytes is the per-file volume limit: when the current file
 // would grow past it, the writer rolls over to the next volume.
-const maxFileBytes = 5 << 20 // 5 MB
+const maxFileBytes = 2 << 20 // 2 MB
 
 // fileEntry describes one log file of a category.
 type fileEntry struct {
@@ -45,10 +45,11 @@ type fileEntry struct {
 // currently open file, and never anything outside the logs
 // directory. All methods are safe for concurrent use.
 type categoryWriter struct {
-	dir    string
-	prefix string
-	policy Policy
-	now    func() time.Time // injectable for tests
+	dir     string
+	prefix  string
+	policy  Policy
+	now     func() time.Time // injectable for tests
+	pattern *regexp.Regexp
 
 	mu          sync.Mutex
 	file        *os.File
@@ -61,9 +62,11 @@ type categoryWriter struct {
 	cleanupErrN int
 
 	// onThreshold, when set, is invoked (outside the writer lock)
-	// every 128 writes; the System uses it for global capacity
-	// enforcement.
+	// every 128 writes; onRoll is invoked on every volume rollover
+	// so newly closed volumes are immediately eligible for global
+	// capacity enforcement.
 	onThreshold func()
+	onRoll      func()
 }
 
 func newCategoryWriter(dir, prefix string, policy Policy) (*categoryWriter, error) {
@@ -71,7 +74,13 @@ func newCategoryWriter(dir, prefix string, policy Policy) (*categoryWriter, erro
 }
 
 func newCategoryWriterAt(dir, prefix string, policy Policy, now func() time.Time) (*categoryWriter, error) {
-	w := &categoryWriter{dir: dir, prefix: prefix, policy: policy, now: now}
+	w := &categoryWriter{
+		dir:     dir,
+		prefix:  prefix,
+		policy:  policy,
+		now:     now,
+		pattern: regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-(\d{4}-\d{2}-\d{2})(?:\.(\d{3,}))?\.log$`),
+	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("logging: create log directory: %w", err)
 	}
@@ -86,17 +95,12 @@ func newCategoryWriterAt(dir, prefix string, policy Policy, now func() time.Time
 	return w, nil
 }
 
-// filePattern matches exactly the files this category owns.
-func (w *categoryWriter) filePattern() *regexp.Regexp {
-	return regexp.MustCompile(`^` + regexp.QuoteMeta(w.prefix) + `-(\d{4}-\d{2}-\d{2})(?:\.(\d{3}))?\.log$`)
-}
-
 func (w *categoryWriter) scanLocked() []fileEntry {
 	entries, err := os.ReadDir(w.dir)
 	if err != nil {
 		return nil
 	}
-	pat := w.filePattern()
+	pat := w.pattern
 	var out []fileEntry
 	for _, e := range entries {
 		if e.IsDir() {
@@ -171,8 +175,10 @@ func (w *categoryWriter) openCurrentLocked() error {
 // becomes eligible for enforcement; the new current file never is.
 func (w *categoryWriter) rollLocked() error {
 	today := dayOf(w.now())
-	_ = w.file.Close()
-	w.file = nil
+	if w.file != nil {
+		_ = w.file.Close()
+		w.file = nil
+	}
 	// Determine the next volume for today from what is on disk.
 	vol := 1
 	for _, f := range w.scanLocked() {
@@ -214,6 +220,11 @@ func (w *categoryWriter) writeInternal(p []byte) (int, error, func()) {
 	if w.closed {
 		return 0, os.ErrClosed, nil
 	}
+	if w.file == nil {
+		if err := w.openCurrentLocked(); err != nil {
+			return 0, err, nil
+		}
+	}
 	today := dayOf(w.now())
 	needRoll := !w.curDate.Equal(today) || (w.curSize > 0 && w.curSize+int64(len(p)) > maxFileBytes)
 	if needRoll {
@@ -221,9 +232,15 @@ func (w *categoryWriter) writeInternal(p []byte) (int, error, func()) {
 			return 0, err, nil
 		}
 	}
+	if w.file == nil {
+		return 0, os.ErrClosed, nil
+	}
 	n, err := w.file.Write(p)
 	w.curSize += int64(n)
 	w.writes++
+	if needRoll && w.onRoll != nil {
+		return n, err, w.onRoll
+	}
 	if w.writes%128 == 0 {
 		w.enforceLocked()
 		return n, err, w.onThreshold

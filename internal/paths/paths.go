@@ -41,10 +41,6 @@ type Layout struct {
 	// ActivationFile is how a second launch asks the running instance
 	// to focus its window (see internal/singleinstance).
 	ActivationFile string // <root>/data/activate.request
-	// SecretsFile is the credential vault (internal/secrets): every
-	// proxy credential and subscription URL lives there, encrypted;
-	// SQLite holds only opaque references to its entries.
-	SecretsFile string // <root>/data/secrets.vault
 	// Mihomo is the proxy core's working directory: the core
 	// binary, its generated configuration, imported file copies
 	// and the core's own log all live here.
@@ -78,7 +74,6 @@ func Resolve(root string) (Layout, error) {
 		SettingsFile:   filepath.Join(cfg, "settings.json"),
 		InstanceLock:   filepath.Join(data, "app.lock"),
 		ActivationFile: filepath.Join(data, "activate.request"),
-		SecretsFile:    filepath.Join(data, "secrets.vault"),
 		Mihomo:         filepath.Join(data, "mihomo"),
 	}, nil
 }

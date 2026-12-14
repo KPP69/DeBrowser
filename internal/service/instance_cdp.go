@@ -46,7 +46,7 @@ type SyncRuntimeInfo struct {
 // persisted runtime record. ok=false means the instance does
 // not exist. A process whose identity cannot be fully verified
 // reports Verified=false and must not join synchronization.
-func (s *InstanceService) SyncRuntimeInfo(id string) (SyncRuntimeInfo, bool) {
+func (s *InstanceService) syncRuntimeInfo(id string) (SyncRuntimeInfo, bool) {
 	c, cancel := ctx()
 	defer cancel()
 	inst, err := s.store.GetInstance(c, id)
@@ -87,7 +87,7 @@ func (s *InstanceService) SyncRuntimeInfo(id string) (SyncRuntimeInfo, bool) {
 // previously obtained SyncRuntimeInfo is still the tracked
 // process of the instance (PID + creation time + executable
 // path). Used before window operations and on session resume.
-func (s *InstanceService) VerifySyncIdentity(info SyncRuntimeInfo) bool {
+func (s *InstanceService) verifySyncIdentity(info SyncRuntimeInfo) bool {
 	if !info.Verified || info.PID <= 0 {
 		return false
 	}

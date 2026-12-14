@@ -1,6 +1,9 @@
 package runner
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // UserDataDirArg extracts the value of the --user-data-dir
 // argument from a process command line. It returns ok=false when
@@ -50,6 +53,40 @@ func UserDataDirArg(commandLine string) (string, bool) {
 		return "", false
 	}
 	return value, true
+}
+
+// RemoteDebuggingPortArg extracts the loopback CDP debugging port
+// from a process command line (--remote-debugging-port=<port> or
+// --remote-debugging-port <port>). It returns 0 when missing,
+// invalid, or out of range (1..65535).
+func RemoteDebuggingPortArg(commandLine string) int {
+	var args []string
+	if strings.ContainsRune(commandLine, '\x00') {
+		args = strings.Split(commandLine, "\x00")
+	} else {
+		args = splitWindowsCommandLine(commandLine)
+	}
+	for i := 1; i < len(args); i++ {
+		var raw string
+		switch {
+		case args[i] == "--remote-debugging-port":
+			if i+1 >= len(args) {
+				return 0
+			}
+			raw = args[i+1]
+			i++
+		case strings.HasPrefix(args[i], "--remote-debugging-port="):
+			raw = strings.TrimPrefix(args[i], "--remote-debugging-port=")
+		default:
+			continue
+		}
+		port, err := strconv.Atoi(raw)
+		if err != nil || port < 1 || port > 65535 {
+			return 0
+		}
+		return port
+	}
+	return 0
 }
 
 // splitWindowsCommandLine tokenizes a Windows command line using

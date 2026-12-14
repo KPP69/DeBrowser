@@ -24,40 +24,12 @@ func newTestStore(t *testing.T) *Store {
 	return New(db)
 }
 
-// seedHistoricalProxy inserts a proxies row directly with SQL. The
-// store deliberately exposes no proxy write API any more (PR #9
-// scope cleanup), so tests seed historical rows exactly the way a
-// migrated user database contains them.
-func seedHistoricalProxy(t *testing.T, s *Store, id, name, protocol, secretRef string) {
-	t.Helper()
-	if _, err := s.q.ExecContext(context.Background(),
-		`INSERT INTO proxies (id, name, protocol, secret_ref) VALUES (?, ?, ?, ?)`,
-		id, name, protocol, secretRef); err != nil {
-		t.Fatalf("seed historical proxy: %v", err)
-	}
-}
-
-func TestProxyProtocolCheckConstraint(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	if _, err := s.q.ExecContext(ctx,
-		`INSERT INTO proxies (id, name, protocol) VALUES ('bad', 'bad', 'carrier-pigeon')`); err == nil {
-		t.Fatal("invalid protocol accepted, want CHECK constraint error")
-	}
-	if _, err := s.q.ExecContext(ctx,
-		`INSERT INTO proxies (id, name, protocol, port) VALUES ('badport', 'badport', 'http', 70000)`); err == nil {
-		t.Fatal("out-of-range port accepted, want CHECK constraint error")
-	}
-}
-
 func TestInstanceCRUDAndConstraints(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 
-	seedHistoricalProxy(t, s, "hist-proxy-1", "p1", "http", "")
-	proxyID := "hist-proxy-1"
 	in, err := s.CreateInstance(ctx, model.Instance{
-		Name: "工作", UserDataDir: "profiles/work", ProxyID: &proxyID,
+		Name: "工作", UserDataDir: "profiles/work",
 		KernelName: "Chromium", KernelVersion: "130",
 	})
 	if err != nil {
@@ -65,9 +37,6 @@ func TestInstanceCRUDAndConstraints(t *testing.T) {
 	}
 	if in.Status != model.StatusStopped {
 		t.Errorf("default status = %q, want stopped", in.Status)
-	}
-	if in.ProxyID == nil || *in.ProxyID != proxyID {
-		t.Errorf("proxy link not stored: %+v", in)
 	}
 
 	// Unique name and unique user_data_dir are enforced.
@@ -86,14 +55,6 @@ func TestInstanceCRUDAndConstraints(t *testing.T) {
 	if _, err := s.CreateInstance(ctx, bad); err == nil {
 		t.Error("invalid status accepted, want CHECK error")
 	}
-	// FK: instance pointing at a missing proxy is rejected.
-	ghost := "no-such-proxy"
-	bad2 := in
-	bad2.ID, bad2.Name, bad2.UserDataDir, bad2.Status = "", "ghost", "profiles/ghost", model.StatusStopped
-	bad2.ProxyID = &ghost
-	if _, err := s.CreateInstance(ctx, bad2); err == nil {
-		t.Error("instance with nonexistent proxy accepted, want FK error")
-	}
 
 	if err := s.SetInstanceStatus(ctx, in.ID, model.StatusRunning); err != nil {
 		t.Fatalf("SetInstanceStatus: %v", err)
@@ -103,78 +64,11 @@ func TestInstanceCRUDAndConstraints(t *testing.T) {
 		t.Errorf("status after set = %q (err %v), want running", got.Status, err)
 	}
 
-	// Deleting the proxy row (schema-level; no store API does this)
-	// detaches instances instead of failing.
-	if _, err := s.q.ExecContext(ctx, `DELETE FROM proxies WHERE id = ?`, proxyID); err != nil {
-		t.Fatalf("delete proxy row: %v", err)
-	}
-	got, err = s.GetInstance(ctx, in.ID)
-	if err != nil {
-		t.Fatalf("GetInstance after proxy delete: %v", err)
-	}
-	if got.ProxyID != nil {
-		t.Errorf("proxy_id = %v after proxy delete, want NULL (SET NULL)", *got.ProxyID)
-	}
-}
-
-func TestBookmarksScopesAndCascade(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-
-	in, err := s.CreateInstance(ctx, model.Instance{Name: "inst", UserDataDir: "profiles/i1"})
-	if err != nil {
-		t.Fatalf("CreateInstance: %v", err)
-	}
-	global, err := s.CreateBookmark(ctx, model.Bookmark{Name: "全局", URL: "https://example.com"})
-	if err != nil {
-		t.Fatalf("CreateBookmark global: %v", err)
-	}
-	if global.InstanceID != nil {
-		t.Errorf("global bookmark instance = %v, want nil", *global.InstanceID)
-	}
-	// Same URL is allowed in the instance scope...
-	if _, err := s.CreateBookmark(ctx, model.Bookmark{
-		Name: "实例内", URL: "https://example.com", InstanceID: &in.ID,
-	}); err != nil {
-		t.Fatalf("CreateBookmark in instance scope: %v", err)
-	}
-	// ...but not twice in the same scope (global or instance).
-	if _, err := s.CreateBookmark(ctx, model.Bookmark{Name: "dup", URL: "https://example.com"}); err == nil {
-		t.Error("duplicate global URL accepted, want scoped UNIQUE error")
-	}
-	if _, err := s.CreateBookmark(ctx, model.Bookmark{
-		Name: "dup", URL: "https://example.com", InstanceID: &in.ID,
-	}); err == nil {
-		t.Error("duplicate instance URL accepted, want scoped UNIQUE error")
-	}
-	// FK: bookmark for a missing instance is rejected.
-	ghost := "no-such-instance"
-	if _, err := s.CreateBookmark(ctx, model.Bookmark{
-		Name: "ghost", URL: "https://ghost.example", InstanceID: &ghost,
-	}); err == nil {
-		t.Error("bookmark with nonexistent instance accepted, want FK error")
-	}
-
-	globals, err := s.ListBookmarks(ctx, nil)
-	if err != nil || len(globals) != 1 {
-		t.Fatalf("global list = %d (err %v), want 1", len(globals), err)
-	}
-	locals, err := s.ListBookmarks(ctx, &in.ID)
-	if err != nil || len(locals) != 1 {
-		t.Fatalf("instance list = %d (err %v), want 1", len(locals), err)
-	}
-
-	// Deleting the instance cascades to its bookmarks only.
 	if err := s.DeleteInstance(ctx, in.ID); err != nil {
 		t.Fatalf("DeleteInstance: %v", err)
 	}
-	locals, err = s.ListBookmarks(ctx, &in.ID)
-	if err != nil || len(locals) != 0 {
-		t.Errorf("instance bookmarks after cascade = %d, want 0", len(locals))
-	}
-	globals, err = s.ListBookmarks(ctx, nil)
-	if err != nil || len(globals) != 1 {
-		t.Errorf("global bookmarks after cascade = %d, want 1", len(globals))
+	if _, err := s.GetInstance(ctx, in.ID); err == nil {
+		t.Error("instance still readable after delete")
 	}
 }
 
@@ -182,14 +76,16 @@ func TestStoreTxAtomicAcrossRepositories(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 
-	// Commit: instance + its bookmark appear together.
+	// Commit: instance + bookmark node appear together.
+	var instID string
 	err := s.WithTx(ctx, func(tx *Store) error {
 		in, err := tx.CreateInstance(ctx, model.Instance{Name: "tx-inst", UserDataDir: "profiles/tx"})
 		if err != nil {
 			return err
 		}
-		_, err = tx.CreateBookmark(ctx, model.Bookmark{
-			Name: "tx-bm", URL: "https://tx.example", InstanceID: &in.ID,
+		instID = in.ID
+		_, err = tx.CreateBookmarkNode(ctx, model.BookmarkNode{
+			Kind: "bookmark", Name: "tx-bm", URL: "https://tx.example",
 		})
 		return err
 	})
@@ -200,9 +96,9 @@ func TestStoreTxAtomicAcrossRepositories(t *testing.T) {
 	if len(instances) != 1 {
 		t.Fatalf("instances after commit = %d, want 1", len(instances))
 	}
-	bms, _ := s.ListBookmarks(ctx, &instances[0].ID)
-	if len(bms) != 1 {
-		t.Fatalf("bookmarks after commit = %d, want 1", len(bms))
+	nodes, _ := s.ListBookmarkNodes(ctx)
+	if len(nodes) != 1 {
+		t.Fatalf("bookmark nodes after commit = %d, want 1", len(nodes))
 	}
 
 	// Rollback: an error after partial writes leaves nothing behind.
@@ -218,6 +114,9 @@ func TestStoreTxAtomicAcrossRepositories(t *testing.T) {
 	instances, _ = s.ListInstances(ctx)
 	if len(instances) != 1 {
 		t.Errorf("instances after rollback = %d, want still 1", len(instances))
+	}
+	if _, err := s.GetInstance(ctx, instID); err != nil {
+		t.Errorf("committed instance lost after rollback: %v", err)
 	}
 
 	// Nested transactions are rejected, not silently flattened.

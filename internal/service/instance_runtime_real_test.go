@@ -70,7 +70,7 @@ func TestRealBrowserLaunchGracefulCloseAndExternalKill(t *testing.T) {
 	// browser keeps the test binary file locked on Windows and
 	// poisons the rest of the run.
 	defer func() { _ = svc.StopInstance("", inst.ID) }()
-	got, _ := svc.GetInstance(inst.ID)
+	got, _ := svc.getInstance(inst.ID)
 	if got.Status != model.StatusRunning {
 		t.Fatalf("status = %q, want running", got.Status)
 	}
@@ -142,13 +142,13 @@ func TestRealBrowserLaunchGracefulCloseAndExternalKill(t *testing.T) {
 	}
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		got, _ := svc.GetInstance(inst.ID)
+		got, _ := svc.getInstance(inst.ID)
 		if got.Status != model.StatusRunning {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	got, _ = svc.GetInstance(inst.ID)
+	got, _ = svc.getInstance(inst.ID)
 	t.Fatalf("status after external kill = %q, want not running", got.Status)
 }
 
@@ -275,7 +275,7 @@ func TestRealStartAbortGracefulCloseExitsChild(t *testing.T) {
 	if err := svc.StartInstance("", inst.ID); err == nil {
 		t.Fatal("start succeeded although the inspected executable cannot match the registration")
 	}
-	got, err := svc.GetInstance(inst.ID)
+	got, err := svc.getInstance(inst.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +332,7 @@ func TestRealStartAbortUnconfirmedExitHoldsUnknown(t *testing.T) {
 	if !strings.Contains(err.Error(), "无法确认") {
 		t.Fatalf("error = %v, want it to state the exit could not be confirmed", err)
 	}
-	got, err := svc.GetInstance(inst.ID)
+	got, err := svc.getInstance(inst.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestRealStartAbortUnconfirmedExitHoldsUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fresh service: %v", err)
 	}
-	got, err = fresh.GetInstance(inst.ID)
+	got, err = fresh.getInstance(inst.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

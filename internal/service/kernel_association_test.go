@@ -133,7 +133,7 @@ func TestInstanceKernelAssociationDuplicateNames(t *testing.T) {
 	if inst.KernelID != "reg-2" || inst.KernelExecutablePath != `D:\two\chrome.exe` {
 		t.Fatalf("duplicate-name association resolved wrong: %+v", inst)
 	}
-	got, err := fx.inst.GetInstance(inst.ID)
+	got, err := fx.inst.getInstance(inst.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestInstanceKernelPathFollowsRegistration(t *testing.T) {
 	if _, err := fx.br.UpdateBrowserPath("", "reg-a"); err != nil {
 		t.Fatal(err)
 	}
-	got, err := fx.inst.GetInstance(inst.ID)
+	got, err := fx.inst.getInstance(inst.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestRemoveRegistrationInUseGuard(t *testing.T) {
 	if err != nil || len(browsers) != 1 {
 		t.Fatalf("registration lost after refused removal: %v %+v", err, browsers)
 	}
-	got, err := fx.inst.GetInstance(inst.ID)
+	got, err := fx.inst.getInstance(inst.ID)
 	if err != nil || got.KernelID != "reg-a" || got.KernelExecutablePath == "" {
 		t.Fatalf("instance damaged by refused removal: %v %+v", err, got)
 	}
@@ -199,7 +199,7 @@ func TestRemoveRegistrationInUseGuard(t *testing.T) {
 	if err := fx.br.RemoveBrowserRegistration("", "reg-a"); err != nil {
 		t.Fatalf("removal after clearing association: %v", err)
 	}
-	if _, err := fx.inst.GetInstance(inst.ID); err != nil {
+	if _, err := fx.inst.getInstance(inst.ID); err != nil {
 		t.Fatalf("instance was cascade-deleted: %v", err)
 	}
 }

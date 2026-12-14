@@ -2,11 +2,11 @@ package service
 
 import (
 	"archive/zip"
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,24 +17,17 @@ import (
 	"github.com/KPP69/DeBrowser/internal/version"
 )
 
-// Log record exports and capacity management (unified recording
-// system). The data-management page offers four exports — all
-// records, operation records, error records, runtime records —
-// each with a date range read live from the records actually
-// retained, plus the single total log capacity the user can
-// configure. Everything here reuses the existing logging system;
-// no second store is created.
+var (
+	logExportCategories = map[string][]string{
+		"all":       {logging.EventCategoryOperation, logging.EventCategoryError, logging.EventCategoryRuntime},
+		"operation": {logging.EventCategoryOperation},
+		"error":     {logging.EventCategoryError},
+		"runtime":   {logging.EventCategoryRuntime},
+	}
+	newlineBytes = []byte{'\n'}
+)
 
-// LogExportCategories are the export selectors the UI may use.
-var logExportCategories = map[string][]string{
-	"all":       {logging.EventCategoryOperation, logging.EventCategoryError, logging.EventCategoryRuntime},
-	"operation": {logging.EventCategoryOperation},
-	"error":     {logging.EventCategoryError},
-	"runtime":   {logging.EventCategoryRuntime},
-}
-
-// LogExportInfo is the dynamic date range of one export category,
-// computed from the records currently on disk.
+// LogExportInfo is the live date range of one export category on disk.
 type LogExportInfo struct {
 	Category     string `json:"category"`
 	HasRecords   bool   `json:"hasRecords"`
@@ -43,10 +36,8 @@ type LogExportInfo struct {
 	RecordCount  int    `json:"recordCount"`
 }
 
-// GetLogExportInfo returns the live date range for one export
-// category ("all" | "operation" | "error" | "runtime"). Because
-// old records are cleaned up automatically, the range is read
-// from the retained records on every call — never fixed.
+// GetLogExportInfo returns the live local-date range for one export category
+// ("all" | "operation" | "error" | "runtime") computed from retained on-disk logs.
 func (s *DataService) GetLogExportInfo(category string) (LogExportInfo, error) {
 	cats, ok := logExportCategories[category]
 	if !ok {
@@ -69,8 +60,10 @@ func (s *DataService) GetLogExportInfo(category string) (LogExportInfo, error) {
 		}
 	}
 	if info.HasRecords {
-		info.EarliestDate = earliest.Format("2006-01-02")
-		info.LatestDate = latest.Format("2006-01-02")
+		// Convert to local time so YYYY-MM-DD bounds match parseExportRange
+		// and the UI's local date picker even when records carry UTC offsets.
+		info.EarliestDate = earliest.In(time.Local).Format("2006-01-02")
+		info.LatestDate = latest.In(time.Local).Format("2006-01-02")
 	}
 	return info, nil
 }
@@ -83,19 +76,18 @@ type LogCapacityView struct {
 }
 
 func (s *DataService) capacityView() LogCapacityView {
+	limit := s.logs.CapacityLimit()
+	used := s.logs.TotalBytes()
 	return LogCapacityView{
-		LimitBytes:     s.logs.CapacityLimit(),
-		UsedBytes:      s.logs.TotalBytes(),
-		RemainingBytes: s.logs.RemainingBytes(),
+		LimitBytes:     limit,
+		UsedBytes:      used,
+		RemainingBytes: max(limit-used, 0),
 	}
 }
 
-// SetLogCapacity persists a new total log capacity and applies it
-// immediately: the setting is saved first (so it survives
-// restarts), then the logging system enforces the new limit right
-// away, cleaning up the oldest records when current usage exceeds
-// it. A cleanup failure is returned as an explicit error — the
-// operation never pretends to have succeeded.
+// SetLogCapacity persists a new total log capacity (so it survives restarts)
+// and enforces it immediately, removing the oldest records if current usage
+// exceeds the new limit and surfacing any cleanup failure.
 func (s *DataService) SetLogCapacity(operationID string, bytes int64) (LogCapacityView, error) {
 	op := beginOp(s.logs, operationID, "数据管理", "logs.set_capacity", "settings", "")
 	if bytes < logging.MinCapacityBytes || bytes > logging.MaxCapacityBytes {
@@ -103,7 +95,7 @@ func (s *DataService) SetLogCapacity(operationID string, bytes int64) (LogCapaci
 		finishOp(op, err)
 		return LogCapacityView{}, err
 	}
-	if err := s.app.SaveLogCapacity(bytes); err != nil {
+	if err := s.app.saveLogCapacity(bytes); err != nil {
 		finishOp(op, err)
 		return LogCapacityView{}, err
 	}
@@ -118,10 +110,7 @@ func (s *DataService) SetLogCapacity(operationID string, bytes int64) (LogCapaci
 	return s.capacityView(), nil
 }
 
-// ClientEventInput is one client-side record sent by the frontend:
-// page openings/closings and the exact feedback message a user
-// action produced in the UI. The backend validates the category
-// and sanitizes every field before recording.
+// ClientEventInput is one client-side record sent by the frontend.
 type ClientEventInput struct {
 	Category    string            `json:"category"`
 	EventType   string            `json:"eventType"`
@@ -135,9 +124,8 @@ type ClientEventInput struct {
 	Metadata    map[string]string `json:"metadata"`
 }
 
-// RecordClientEvent records one frontend-originated event. It is
-// fire-and-forget for the UI: recording problems never surface as
-// business failures (an invalid category is the only error).
+// RecordClientEvent records one frontend-originated event. Only an unknown
+// category returns an error; write failures are counted via WriteErrors.
 func (s *DataService) RecordClientEvent(input ClientEventInput) error {
 	switch input.Category {
 	case logging.EventCategoryOperation, logging.EventCategoryError, logging.EventCategoryRuntime:
@@ -164,14 +152,10 @@ func (s *DataService) RecordClientEvent(input ClientEventInput) error {
 	return nil
 }
 
-// ExportRecords exports one record category (or all) as a ZIP:
-// the selected records inside the chosen date range, a manifest
-// with counts, the actual earliest/latest event times and SHA-256
-// of every file, and a README. When the primary selection is
-// errors (or operations), the linked records of the counterpart
-// stream for the same operation IDs are attached as clearly
-// separated context files — they are never counted or presented
-// as primary records of the chosen category.
+// ExportRecords exports one record category (or "all") as a ZIP with manifest,
+// SHA-256 digests, and README. For "error" or "operation" exports, matching
+// counterpart records (same operation_id) are attached under context/ without
+// being counted as primary records.
 func (s *DataService) ExportRecords(operationID string, category string, startDate string, endDate string) (ExportResult, error) {
 	op := beginOp(s.logs, operationID, "数据管理", "logs.export", "logs", category)
 	cats, ok := logExportCategories[category]
@@ -212,139 +196,141 @@ func (s *DataService) ExportRecords(operationID string, category string, startDa
 	return ExportResult{Path: summary.Path, Files: summary.Files, Bytes: summary.Bytes}, nil
 }
 
-// parseExportRange converts the UI's date strings (YYYY-MM-DD,
-// local time) into an inclusive timestamp range. Empty means open.
-func parseExportRange(startDate, endDate string) (time.Time, time.Time, error) {
-	var from, to time.Time
+// parseExportRange converts local YYYY-MM-DD bounds (empty = open) into an inclusive range.
+func parseExportRange(startDate, endDate string) (from, to time.Time, err error) {
 	if startDate != "" {
-		d, err := time.ParseInLocation("2006-01-02", startDate, time.Local)
-		if err != nil {
-			return from, to, fmt.Errorf("开始日期无效：%s", startDate)
+		if from, err = time.ParseInLocation("2006-01-02", startDate, time.Local); err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("开始日期无效：%s", startDate)
 		}
-		from = d
 	}
 	if endDate != "" {
-		d, err := time.ParseInLocation("2006-01-02", endDate, time.Local)
-		if err != nil {
-			return from, to, fmt.Errorf("结束日期无效：%s", endDate)
+		d, perr := time.ParseInLocation("2006-01-02", endDate, time.Local)
+		if perr != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("结束日期无效：%s", endDate)
 		}
 		to = d.AddDate(0, 0, 1).Add(-time.Nanosecond)
 	}
 	if !from.IsZero() && !to.IsZero() && from.After(to) {
-		return from, to, fmt.Errorf("开始日期不能晚于结束日期")
+		return time.Time{}, time.Time{}, fmt.Errorf("开始日期不能晚于结束日期")
 	}
 	return from, to, nil
 }
 
-type exportFileData struct {
-	arcName string
-	data    []byte
-	sha256  string
-	records int
-	kind    string // "primary" | "context" | "meta"
-}
-
-func joinLines(lines [][]byte) []byte {
-	var buf bytes.Buffer
-	for _, ln := range lines {
-		buf.Write(ln)
-		buf.WriteByte('\n')
-	}
-	return buf.Bytes()
-}
-
-// exportRecordsTo builds the records ZIP at dest (temp file +
-// atomic replace, exactly like the log export).
+// exportRecordsTo streams selected records into a same-directory temp ZIP,
+// redacting paths, validating JSON, and scanning for secrets line by line
+// (O(single line) memory). Any failure removes the temp file without touching dest.
 func (s *DataService) exportRecordsTo(dest string, category string, cats []string, from, to time.Time) (ExportSummary, error) {
 	exportedAt := time.Now()
-	var files []exportFileData
+	tmp, err := os.CreateTemp(filepath.Dir(dest), ".logs-export-*.tmp")
+	if err != nil {
+		return ExportSummary{}, fmt.Errorf("创建导出文件失败：%w", err)
+	}
+	tmpName := tmp.Name()
+	tmpClosed := false
+	defer func() {
+		if !tmpClosed {
+			_ = tmp.Close()
+		}
+		_ = os.Remove(tmpName)
+	}()
+	zw := zip.NewWriter(tmp)
+
+	manifestFiles := make([]map[string]any, 0, len(cats)+1)
 	primaryCounts := map[string]int{}
-	var damagedTotal int
+	contextCounts := map[string]int{}
+	var damagedTotal, totalRecords int
 	var actualEarliest, actualLatest time.Time
-	noteRange := func(refs []logging.RecordRef) {
-		for _, r := range refs {
+
+	streamToZIP := func(arcName, label, kind, cat string, sFrom, sTo time.Time, match func(logging.RecordRef) bool, onRef func(logging.RecordRef)) (int, error) {
+		var (
+			mw      io.Writer
+			hasher  = sha256.New()
+			size    int64
+			records int
+		)
+		damaged, streamErr := s.logs.StreamLines(cat, sFrom, sTo, func(line []byte, ref logging.RecordRef) error {
+			if match != nil && !match(ref) {
+				return nil
+			}
+			redacted := redactPaths(line)
+			if !json.Valid(redacted) {
+				return fmt.Errorf("记录格式验证未通过（%s）：第 %d 行不是合法的 JSON 记录", label, records+1)
+			}
+			if err := ScanForSecrets(redacted); err != nil {
+				return fmt.Errorf("敏感信息检查未通过（%s）：%w", label, err)
+			}
+			if mw == nil {
+				w, err := zw.Create(arcName)
+				if err != nil {
+					return fmt.Errorf("写入导出文件失败：%w", err)
+				}
+				mw = io.MultiWriter(w, hasher)
+			}
+			if _, err := mw.Write(redacted); err != nil {
+				return fmt.Errorf("写入导出文件失败：%w", err)
+			}
+			if _, err := mw.Write(newlineBytes); err != nil {
+				return fmt.Errorf("写入导出文件失败：%w", err)
+			}
+			size += int64(len(redacted) + 1)
+			records++
+			if onRef != nil {
+				onRef(ref)
+			}
+			return nil
+		})
+		damagedTotal += damaged
+		if streamErr != nil {
+			return 0, streamErr
+		}
+		if records > 0 {
+			manifestFiles = append(manifestFiles, map[string]any{
+				"path": arcName, "size": size,
+				"sha256":  hex.EncodeToString(hasher.Sum(nil)),
+				"records": records, "kind": kind,
+			})
+			totalRecords += records
+		}
+		return records, nil
+	}
+
+	primaryOpIDs := map[string]bool{}
+	for _, cat := range cats {
+		records, err := streamToZIP("records/"+cat+".jsonl", cat, "primary", cat, from, to, nil, func(r logging.RecordRef) {
 			if actualEarliest.IsZero() || r.Timestamp.Before(actualEarliest) {
 				actualEarliest = r.Timestamp
 			}
 			if actualLatest.IsZero() || r.Timestamp.After(actualLatest) {
 				actualLatest = r.Timestamp
 			}
-		}
-	}
-	// Primary records per category.
-	primaryOpIDs := map[string]bool{}
-	for _, cat := range cats {
-		lines, refs, damaged := s.logs.CollectLines(cat, from, to)
-		damagedTotal += damaged
-		if len(lines) == 0 {
-			continue
-		}
-		noteRange(refs)
-		for _, r := range refs {
 			if r.OperationID != "" {
 				primaryOpIDs[r.OperationID] = true
 			}
-		}
-		data := redactPaths(joinLines(lines))
-		if err := validateJSONLines(data); err != nil {
-			return ExportSummary{}, fmt.Errorf("记录格式验证未通过（%s）：%w", cat, err)
-		}
-		if err := ScanForSecrets(data); err != nil {
-			return ExportSummary{}, fmt.Errorf("敏感信息检查未通过（%s）：%w", cat, err)
-		}
-		sum := sha256.Sum256(data)
-		files = append(files, exportFileData{
-			arcName: "records/" + cat + ".jsonl", data: data,
-			sha256: hex.EncodeToString(sum[:]), records: len(lines), kind: "primary",
 		})
-		primaryCounts[cat] = len(lines)
+		if err != nil {
+			return ExportSummary{}, err
+		}
+		if records > 0 {
+			primaryCounts[cat] = records
+		}
 	}
-	// Linked context: for an error export, the operation chains
-	// those errors belong to; for an operation export, the errors
-	// those operations produced. "all" already contains every
-	// stream, so it needs no separate context.
-	contextCounts := map[string]int{}
+	// Attach counterpart records sharing an operation_id; "all" already includes every stream.
 	if category == "error" || category == "operation" {
 		ctxCat := logging.EventCategoryOperation
 		if category == "operation" {
 			ctxCat = logging.EventCategoryError
 		}
-		allLines, allRefs, damaged := s.logs.CollectLines(ctxCat, time.Time{}, time.Time{})
-		damagedTotal += damaged
-		var ctxLines [][]byte
-		var ctxRefs []logging.RecordRef
-		for i, r := range allRefs {
-			if r.OperationID != "" && primaryOpIDs[r.OperationID] {
-				ctxLines = append(ctxLines, allLines[i])
-				ctxRefs = append(ctxRefs, r)
-			}
+		records, err := streamToZIP("context/"+ctxCat+"-context.jsonl", "关联上下文", "context", ctxCat, time.Time{}, time.Time{}, func(r logging.RecordRef) bool {
+			return r.OperationID != "" && primaryOpIDs[r.OperationID]
+		}, nil)
+		if err != nil {
+			return ExportSummary{}, err
 		}
-		if len(ctxLines) > 0 {
-			data := redactPaths(joinLines(ctxLines))
-			if err := validateJSONLines(data); err != nil {
-				return ExportSummary{}, fmt.Errorf("记录格式验证未通过（关联上下文）：%w", err)
-			}
-			if err := ScanForSecrets(data); err != nil {
-				return ExportSummary{}, fmt.Errorf("敏感信息检查未通过（关联上下文）：%w", err)
-			}
-			sum := sha256.Sum256(data)
-			files = append(files, exportFileData{
-				arcName: "context/" + ctxCat + "-context.jsonl", data: data,
-				sha256: hex.EncodeToString(sum[:]), records: len(ctxLines), kind: "context",
-			})
-			contextCounts[ctxCat] = len(ctxLines)
+		if records > 0 {
+			contextCounts[ctxCat] = records
 		}
 	}
 
-	manifestFiles := make([]map[string]any, 0, len(files))
-	totalRecords := 0
-	for _, f := range files {
-		manifestFiles = append(manifestFiles, map[string]any{
-			"path": f.arcName, "size": len(f.data), "sha256": f.sha256,
-			"records": f.records, "kind": f.kind,
-		})
-		totalRecords += f.records
-	}
 	manifest := map[string]any{
 		"formatVersion":  1,
 		"exportKind":     "log-records",
@@ -376,36 +362,25 @@ func (s *DataService) exportRecordsTo(dest string, category string, cats []strin
 		return ExportSummary{}, fmt.Errorf("敏感信息检查未通过（README.md）：%w", err)
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(dest), ".logs-export-*.tmp")
-	if err != nil {
-		return ExportSummary{}, fmt.Errorf("创建导出文件失败：%w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	zw := zip.NewWriter(tmp)
-	writeEntry := func(name string, data []byte) error {
-		w, err := zw.Create(name)
+	for _, entry := range []struct {
+		name string
+		data []byte
+	}{
+		{"manifest.json", manifestJSON},
+		{"README.md", readme},
+	} {
+		w, err := zw.Create(entry.name)
 		if err != nil {
-			return err
+			return ExportSummary{}, fmt.Errorf("写入导出文件失败：%w", err)
 		}
-		_, err = w.Write(data)
-		return err
-	}
-	entries := []exportFileData{
-		{arcName: "manifest.json", data: manifestJSON},
-		{arcName: "README.md", data: readme},
-	}
-	entries = append(entries, files...)
-	for _, e := range entries {
-		if err := writeEntry(e.arcName, e.data); err != nil {
-			_ = tmp.Close()
+		if _, err := w.Write(entry.data); err != nil {
 			return ExportSummary{}, fmt.Errorf("写入导出文件失败：%w", err)
 		}
 	}
 	if err := zw.Close(); err != nil {
-		_ = tmp.Close()
 		return ExportSummary{}, fmt.Errorf("完成导出文件失败：%w", err)
 	}
+	tmpClosed = true
 	if err := tmp.Close(); err != nil {
 		return ExportSummary{}, fmt.Errorf("完成导出文件失败：%w", err)
 	}
@@ -419,7 +394,7 @@ func (s *DataService) exportRecordsTo(dest string, category string, cats []strin
 	return ExportSummary{
 		At:    exportedAt.Format(time.RFC3339),
 		Path:  dest,
-		Files: len(files),
+		Files: len(manifestFiles),
 		Bytes: st.Size(),
 	}, nil
 }
@@ -431,13 +406,21 @@ func dateOrEmpty(t time.Time) string {
 	return t.Format("2006-01-02")
 }
 
-// buildRecordsReadme writes the human-readable export note that
-// ships inside every records ZIP, in Simplified Chinese.
+func writeCountLines(b *strings.Builder, label string, counts map[string]int) {
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(b, "- %s %s：%d 条\n", label, k, counts[k])
+	}
+}
+
 func buildRecordsReadme(category string, at time.Time, primary, context map[string]int) []byte {
 	var b strings.Builder
 	b.WriteString("# DeBrowser 记录导出\n\n")
-	fmt.Fprintf(&b, "导出时间：%s\n\n", at.Format("2006-01-02 15:04:05"))
-	fmt.Fprintf(&b, "导出类别：%s\n\n", category)
+	fmt.Fprintf(&b, "导出时间：%s\n\n导出类别：%s\n\n", at.Format("2006-01-02 15:04:05"), category)
 	b.WriteString("## 内容说明\n\n")
 	b.WriteString("- `records/` 下是本次选择类别的主要记录（JSON Lines，每行一条记录）。\n")
 	b.WriteString("- `context/` 下是为还原操作过程而附加的关联上下文记录，与主要记录分开存放，不计入主要记录数量。\n")
@@ -447,22 +430,8 @@ func buildRecordsReadme(category string, at time.Time, primary, context map[stri
 	b.WriteString("- error：错误记录（错误详情与用户实际看到的提示）。\n")
 	b.WriteString("- runtime：运行记录（应用生命周期、页面与模块运行事实）。\n\n")
 	b.WriteString("## 本次数量\n\n")
-	keys := make([]string, 0, len(primary))
-	for k := range primary {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		fmt.Fprintf(&b, "- 主要记录 %s：%d 条\n", k, primary[k])
-	}
-	keys = keys[:0]
-	for k := range context {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		fmt.Fprintf(&b, "- 关联上下文 %s：%d 条\n", k, context[k])
-	}
+	writeCountLines(&b, "主要记录", primary)
+	writeCountLines(&b, "关联上下文", context)
 	b.WriteString("\n导出内容已经过路径脱敏与敏感信息扫描，不包含凭据、Token、Cookie 或浏览器 Profile 内容。\n")
 	return []byte(b.String())
 }

@@ -8,12 +8,6 @@ import (
 	"time"
 )
 
-// Record scanning for export date ranges and exports. Records are
-// read from the stream files on disk; timestamps come from each
-// line itself (unified "timestamp" or legacy slog "time"), so the
-// reported ranges always reflect the records actually retained —
-// they move forward as capacity cleanup removes old records.
-
 // RecordRef is the export-relevant summary of one log line.
 type RecordRef struct {
 	Timestamp   time.Time
@@ -23,36 +17,27 @@ type RecordRef struct {
 }
 
 // scanStream reads every line of one stream, oldest file first.
-// damaged counts lines that are not parseable JSON objects (torn
-// or corrupt lines): they are skipped, never silently treated as
-// records.
+// damaged counts lines that are not parseable JSON objects with a timestamp.
 func (s *System) scanStream(cat Category, fn func(line []byte, ref RecordRef) bool) (damaged int) {
 	files, _, _ := s.writers[cat].stats()
+	catName := StreamCategoryName(cat)
+	buf := make([]byte, 0, 64<<10)
 	for _, f := range files {
 		fh, err := os.Open(filepath.Join(s.dir, f.name))
 		if err != nil {
 			continue
 		}
-		sc := bufio.NewScanner(bufio.NewReaderSize(fh, 64<<10))
-		sc.Buffer(make([]byte, 0, 64<<10), 8<<20)
+		sc := bufio.NewScanner(fh)
+		sc.Buffer(buf, 8<<20)
 		for sc.Scan() {
 			line := sc.Bytes()
 			if len(line) == 0 {
 				continue
 			}
-			ts, ok := parseRecordTimestamp(line)
+			ref, ok := parseRecordMeta(line, catName)
 			if !ok {
 				damaged++
 				continue
-			}
-			ref := RecordRef{Timestamp: ts, Category: StreamCategoryName(cat)}
-			var probe struct {
-				OperationID string `json:"operation_id"`
-				EventType   string `json:"event_type"`
-			}
-			if err := json.Unmarshal(line, &probe); err == nil {
-				ref.OperationID = probe.OperationID
-				ref.EventType = probe.EventType
 			}
 			if !fn(line, ref) {
 				_ = fh.Close()
@@ -64,10 +49,8 @@ func (s *System) scanStream(cat Category, fn func(line []byte, ref RecordRef) bo
 	return damaged
 }
 
-// DateRange returns the earliest and latest record timestamps and
-// the record count of one unified category ("operation", "error"
-// or "runtime"), computed from the records actually on disk.
-// ok=false means the category currently holds no records.
+// DateRange returns the earliest and latest record timestamps and record count
+// of one unified category ("operation", "error" or "runtime").
 func (s *System) DateRange(category string) (earliest, latest time.Time, count int, damaged int, ok bool) {
 	stream, valid := streamFor(category)
 	if !valid || s == nil {
@@ -87,14 +70,12 @@ func (s *System) DateRange(category string) (earliest, latest time.Time, count i
 	return earliest, latest, count, damaged, ok
 }
 
-// CollectLines returns the raw lines of one unified category whose
-// record timestamps fall inside [from, to] (inclusive; a zero bound
-// is open), oldest first, together with their refs and the number
-// of damaged lines skipped.
-func (s *System) CollectLines(category string, from, to time.Time) (lines [][]byte, refs []RecordRef, damaged int) {
+// StreamLines visits each raw line of one unified category whose record
+// timestamp falls inside [from, to] (inclusive; zero bound is open), oldest first.
+func (s *System) StreamLines(category string, from, to time.Time, fn func(line []byte, ref RecordRef) error) (damaged int, err error) {
 	stream, valid := streamFor(category)
 	if !valid || s == nil {
-		return nil, nil, 0
+		return 0, nil
 	}
 	damaged = s.scanStream(stream, func(line []byte, ref RecordRef) bool {
 		if !from.IsZero() && ref.Timestamp.Before(from) {
@@ -103,11 +84,40 @@ func (s *System) CollectLines(category string, from, to time.Time) (lines [][]by
 		if !to.IsZero() && ref.Timestamp.After(to) {
 			return true
 		}
-		cp := make([]byte, len(line))
-		copy(cp, line)
-		lines = append(lines, cp)
-		refs = append(refs, ref)
+		if cbErr := fn(line, ref); cbErr != nil {
+			err = cbErr
+			return false
+		}
 		return true
 	})
-	return lines, refs, damaged
+	return damaged, err
+}
+
+func parseRecordMeta(line []byte, catName string) (RecordRef, bool) {
+	var probe struct {
+		Timestamp   string `json:"timestamp"`
+		Time        string `json:"time"`
+		OperationID string `json:"operation_id"`
+		EventType   string `json:"event_type"`
+	}
+	if err := json.Unmarshal(line, &probe); err != nil {
+		return RecordRef{}, false
+	}
+	raw := probe.Timestamp
+	if raw == "" {
+		raw = probe.Time
+	}
+	if raw == "" {
+		return RecordRef{}, false
+	}
+	ts, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return RecordRef{}, false
+	}
+	return RecordRef{
+		Timestamp:   ts,
+		Category:    catName,
+		OperationID: probe.OperationID,
+		EventType:   probe.EventType,
+	}, true
 }

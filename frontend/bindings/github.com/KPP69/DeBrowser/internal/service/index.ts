@@ -21,7 +21,6 @@ export {
 export type {
     ApplySearchResult,
     BindingView,
-    BookmarkInstanceInfo,
     BookmarkSearchGroup,
     BookmarkSearchResult,
     BrowserView,
@@ -44,7 +43,6 @@ export type {
     SyncInstanceResult,
     SyncMonitor,
     SyncParticipantView,
-    SyncRuntimeInfo,
     SyncStateView,
     UpdateInstanceInput,
     UpdateLibraryNodeInput

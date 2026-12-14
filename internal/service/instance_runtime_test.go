@@ -210,13 +210,13 @@ func waitStatus(t *testing.T, svc *InstanceService, id string, want model.Instan
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		got, err := svc.GetInstance(id)
+		got, err := svc.getInstance(id)
 		if err == nil && got.Status == want {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	got, _ := svc.GetInstance(id)
+	got, _ := svc.getInstance(id)
 	t.Fatalf("status of %s = %q, want %q", id, got.Status, want)
 }
 
@@ -231,7 +231,7 @@ func TestStartStopLifecycleWithFakeBrowser(t *testing.T) {
 	if err := svc.StartInstance("op-start", inst.ID); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	got, _ := svc.GetInstance(inst.ID)
+	got, _ := svc.getInstance(inst.ID)
 	if got.Status != model.StatusRunning {
 		t.Fatalf("status after start = %q, want running", got.Status)
 	}
@@ -383,7 +383,7 @@ func TestStopFailureKeepsInstanceRunning(t *testing.T) {
 	if err := svc.StopInstance("", inst.ID); err == nil || !strings.Contains(err.Error(), "关闭未完成") {
 		t.Fatalf("refused close error = %v", err)
 	}
-	got, _ := svc.GetInstance(inst.ID)
+	got, _ := svc.getInstance(inst.ID)
 	if got.Status != model.StatusRunning {
 		t.Fatalf("status after failed close = %q, want running (no false success)", got.Status)
 	}
@@ -457,7 +457,7 @@ func TestStopWaitsForWatcherCleanup(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- svc.StopInstance("", inst.ID) }()
 	time.Sleep(100 * time.Millisecond)
-	if got, _ := svc.GetInstance(inst.ID); got.Status != model.StatusStopping {
+	if got, _ := svc.getInstance(inst.ID); got.Status != model.StatusStopping {
 		t.Fatalf("status during an in-flight close = %q, want stopping", got.Status)
 	}
 	if _, err := store.New(db).GetInstanceRuntime(t.Context(), inst.ID); err != nil {
@@ -518,7 +518,7 @@ func TestFailedStopLeavesWatcherInCharge(t *testing.T) {
 	if err := svc.StopInstance("", inst.ID); err == nil {
 		t.Fatal("stop of an unclosable browser succeeded")
 	}
-	if got, _ := svc.GetInstance(inst.ID); got.Status != model.StatusRunning {
+	if got, _ := svc.getInstance(inst.ID); got.Status != model.StatusRunning {
 		t.Fatalf("status after failed stop = %q, want running", got.Status)
 	}
 	if _, err := store.New(db).GetInstanceRuntime(t.Context(), inst.ID); err != nil {
@@ -561,7 +561,7 @@ func TestWatcherCleanupBlocksRestart(t *testing.T) {
 	fl.lastProc.exit(0)
 	<-entered // the watcher observed the exit; its cleanup is held open
 
-	if got, _ := svc.GetInstance(inst.ID); got.Status != model.StatusStopping {
+	if got, _ := svc.getInstance(inst.ID); got.Status != model.StatusStopping {
 		t.Fatalf("status during exit cleanup = %q, want stopping", got.Status)
 	}
 	if err := svc.StartInstance("", inst.ID); err == nil {
@@ -617,7 +617,7 @@ func TestStopTimeoutThenAbnormalSelfExitIsError(t *testing.T) {
 	if err := svc.StopInstance("", inst.ID); err == nil || !strings.Contains(err.Error(), "关闭未完成") {
 		t.Fatalf("timed-out stop error = %v", err)
 	}
-	if got, _ := svc.GetInstance(inst.ID); got.Status != model.StatusRunning {
+	if got, _ := svc.getInstance(inst.ID); got.Status != model.StatusRunning {
 		t.Fatalf("status after the timed-out stop = %q, want running", got.Status)
 	}
 	svc.rtMu.Lock()
@@ -749,7 +749,7 @@ func TestOneInstanceSelfExitLeavesOtherRunning(t *testing.T) {
 	}
 	fl.lastProc.exit(0)
 	waitStatus(t, svc, b.ID, model.StatusStopped)
-	got, _ := svc.GetInstance(a.ID)
+	got, _ := svc.getInstance(a.ID)
 	if got.Status != model.StatusRunning {
 		t.Fatalf("A status after B self-exited = %q, want running", got.Status)
 	}
@@ -841,7 +841,7 @@ func TestTwoInstancesRunIndependently(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitStatus(t, svc, a.ID, model.StatusStopped)
-	got, _ := svc.GetInstance(b.ID)
+	got, _ := svc.getInstance(b.ID)
 	if got.Status != model.StatusRunning {
 		t.Fatalf("B status after A stopped = %q, want running", got.Status)
 	}
@@ -867,7 +867,7 @@ func TestReattachAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second service: %v", err)
 	}
-	got, err := svc2.GetInstance(inst.ID)
+	got, err := svc2.getInstance(inst.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -902,7 +902,7 @@ func TestReattachThenUserCloseSettles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second service: %v", err)
 	}
-	if got, _ := svc2.GetInstance(inst.ID); got.Status != model.StatusRunning {
+	if got, _ := svc2.getInstance(inst.ID); got.Status != model.StatusRunning {
 		t.Fatalf("status after restart = %q, want running (re-attached)", got.Status)
 	}
 	fl.lastProc.exit(0)
@@ -958,7 +958,7 @@ func TestReconcileGoneAndForeignProcesses(t *testing.T) {
 		t.Fatalf("fresh service: %v", err)
 	}
 	for _, inst := range []model.Instance{gone, foreign} {
-		got, err := fresh.GetInstance(inst.ID)
+		got, err := fresh.getInstance(inst.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -995,7 +995,7 @@ func TestReconcileUnverifiableProcessHoldsUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fresh service: %v", err)
 	}
-	got, err := fresh.GetInstance(inst.ID)
+	got, err := fresh.getInstance(inst.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1081,7 +1081,7 @@ func resolvedProfileDir(t *testing.T, cfg config.Config, inst model.Instance) st
 
 func requireStartRefusedAndStopped(t *testing.T, svc *InstanceService, db *database.DB, inst model.Instance) {
 	t.Helper()
-	got, err := svc.GetInstance(inst.ID)
+	got, err := svc.getInstance(inst.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1211,7 +1211,7 @@ func TestStartUntrackedChildHoldsUnknown(t *testing.T) {
 	if err := svc.StartInstance("", inst.ID); err == nil {
 		t.Fatal("untracked launch reported success")
 	}
-	got, err := svc.GetInstance(inst.ID)
+	got, err := svc.getInstance(inst.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1302,7 +1302,7 @@ func TestReconcileRecordWithoutCreationTimeStaysUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fresh service: %v", err)
 	}
-	got, err := fresh.GetInstance(inst.ID)
+	got, err := fresh.getInstance(inst.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1335,7 +1335,7 @@ func TestReconcileRecordWithoutCreationTimeGoneClears(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fresh service: %v", err)
 	}
-	got, err := fresh.GetInstance(inst.ID)
+	got, err := fresh.getInstance(inst.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1351,7 +1351,7 @@ func TestReconcileRecordWithoutCreationTimeGoneClears(t *testing.T) {
 
 func statusOf(t *testing.T, svc *InstanceService, id string) model.InstanceStatus {
 	t.Helper()
-	got, err := svc.GetInstance(id)
+	got, err := svc.getInstance(id)
 	if err != nil {
 		t.Fatal(err)
 	}

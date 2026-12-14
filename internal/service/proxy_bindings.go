@@ -16,8 +16,10 @@ const (
 	proxyListenerSpan = 1000
 )
 
+// ListBindings returns all instance-to-node bindings with resolved display names.
 func (s *ProxyService) ListBindings() ([]BindingView, error) {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	bindings, err := s.store.ListProxyBindings(ctx)
 	if err != nil {
 		return nil, err
@@ -79,11 +81,13 @@ func (s *ProxyService) SetBinding(operationID, instanceID, nodeID string) (Bindi
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.binding_set", "instance", instanceID)
 	view, err := s.setBinding(instanceID, nodeID)
 	finishOp(op, err)
+	s.notifyStateChange()
 	return view, err
 }
 
 func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error) {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	if _, err := s.store.GetInstance(ctx, instanceID); err != nil {
 		return BindingView{}, fmt.Errorf("实例不存在")
 	}
@@ -130,11 +134,13 @@ func (s *ProxyService) ClearBinding(operationID, instanceID string) error {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.binding_clear", "instance", instanceID)
 	err := s.clearBinding(instanceID)
 	finishOp(op, err)
+	s.notifyStateChange()
 	return err
 }
 
 func (s *ProxyService) clearBinding(instanceID string) error {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.store.DeleteProxyBinding(ctx, instanceID); err != nil {
@@ -143,14 +149,34 @@ func (s *ProxyService) clearBinding(instanceID string) error {
 	return s.reloadLocked(ctx)
 }
 
-// ProxyPortForInstance is the instance launch hook wired in
-// main: it returns the loopback port the starting instance
+// WireProxy connects InstanceService's launch-time proxy lookup hook to
+// ProxyService without exporting an internal method on ProxyService.
+func WireProxy(inst *InstanceService, proxy *ProxyService) {
+	inst.ProxyPortFor = proxy.proxyPortForInstance
+	inst.onInstanceDeleted = proxy.onInstanceDeleted
+}
+
+func (s *ProxyService) onInstanceDeleted(ctx context.Context, instanceID string) {
+	defer s.notifyStateChange()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.manager == nil || !s.manager.Running() {
+		return
+	}
+	if err := s.reloadLocked(ctx); err != nil && s.log != nil {
+		s.log.Warn("proxy: reload after instance delete failed", "instance", instanceID, "error", err)
+	}
+}
+
+// proxyPortForInstance is the instance launch hook wired via
+// WireProxy: it returns the loopback port the starting instance
 // must use as its proxy, 0 for a direct connection, or an
 // error refusing the launch when the instance is bound but
 // the core cannot serve the binding right now. A bound
 // instance never silently falls back to direct.
-func (s *ProxyService) ProxyPortForInstance(instanceID string) (int, error) {
-	ctx := context.Background()
+func (s *ProxyService) proxyPortForInstance(instanceID string) (int, error) {
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	b, err := s.store.GetProxyBinding(ctx, instanceID)
 	if errors.Is(err, store.ErrNotFound) {
 		return 0, nil

@@ -11,7 +11,7 @@ import type {
   NodeView,
 } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import ProxyNodePicker from "../ProxyNodePicker";
-import { btnSmall } from "./proxyStyles";
+import { btnSmall } from "../../lib/uiStyles";
 
 export interface BindingCardProps {
   nodes: NodeView[];

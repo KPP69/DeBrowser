@@ -45,8 +45,6 @@ export interface Instance {
      */
     "kernelExecutablePath": string;
     "userDataDir": string;
-    "proxyId"?: string | null;
-    "proxyListenPort"?: number | null;
     "status": InstanceStatus;
     "startUrl": string;
     "sortOrder": number;

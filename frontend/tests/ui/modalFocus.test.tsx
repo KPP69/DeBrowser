@@ -16,7 +16,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Dialog } from "../../src/components/Modal.tsx";
+import { Dialog, Modal } from "../../src/components/Modal.tsx";
+import NotificationCenter from "../../src/components/notifications/NotificationCenter.tsx";
+import { useNotificationStore } from "../../src/stores/useNotificationStore.ts";
 
 // Mirrors the real call sites (e.g. ProxyConfigPage's add dialog): the
 // input state lives in the parent, and onClose/onSubmit are inline arrow
@@ -254,6 +256,198 @@ test("Esc with two stacked dialogs closes only the top one", () => {
       );
     });
     assert.equal(outerClosed, 1);
+  } finally {
+    cleanup(root, container);
+  }
+});
+
+test("Enter in a stacked top dialog does not submit the lower dialog", () => {
+  let outerSubmitted = 0;
+  let innerSubmitted = 0;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const renderStacked = (innerOpen: boolean) => {
+    root.render(
+      <>
+        <Dialog open onClose={() => {}} onSubmit={() => { outerSubmitted += 1; }}>
+          <input aria-label="外层输入" />
+        </Dialog>
+        {innerOpen && (
+          <Dialog open onClose={() => {}} onSubmit={() => { innerSubmitted += 1; }}>
+            <input aria-label="内层输入" />
+          </Dialog>
+        )}
+      </>,
+    );
+  };
+  act(() => {
+    renderStacked(false);
+  });
+  act(() => {
+    renderStacked(true);
+  });
+  try {
+    const innerInput = container.querySelector('input[aria-label="内层输入"]') as HTMLInputElement;
+    assert.ok(innerInput);
+    act(() => {
+      innerInput.focus();
+      innerInput.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    });
+    assert.equal(innerSubmitted, 1);
+    assert.equal(outerSubmitted, 0);
+  } finally {
+    cleanup(root, container);
+  }
+});
+
+test("Esc closes NotificationCenter instead of an underlying dialog", () => {
+  let dialogClosed = 0;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    useNotificationStore.getState().setCenterOpen(false);
+    root.render(
+      <>
+        <Dialog open onClose={() => { dialogClosed += 1; }}>
+          <p>底层弹窗</p>
+        </Dialog>
+        <NotificationCenter />
+      </>,
+    );
+  });
+  try {
+    act(() => {
+      useNotificationStore.getState().setCenterOpen(true);
+    });
+    assert.equal(useNotificationStore.getState().centerOpen, true);
+
+    act(() => {
+      document.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    assert.equal(useNotificationStore.getState().centerOpen, false);
+    assert.equal(dialogClosed, 0);
+
+    act(() => {
+      document.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    assert.equal(dialogClosed, 1);
+  } finally {
+    act(() => {
+      useNotificationStore.getState().setCenterOpen(false);
+    });
+    cleanup(root, container);
+  }
+});
+
+test("Tab/Shift+Tab traps focus back inside modal when activeElement is outside", () => {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const outsideBtn = document.createElement("button");
+  outsideBtn.textContent = "外部按钮";
+  document.body.appendChild(outsideBtn);
+
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(
+        <Dialog open onClose={() => {}}>
+          <button type="button">内部一</button>
+          <button type="button">内部二</button>
+        </Dialog>,
+      );
+    });
+    const innerButtons = container.querySelectorAll("button");
+
+    // Forward Tab from outside focuses first focusable inside modal.
+    outsideBtn.focus();
+    act(() => {
+      document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    });
+    assert.ok(document.activeElement === innerButtons[0]);
+
+    // Shift+Tab from outside focuses last focusable inside modal.
+    outsideBtn.focus();
+    act(() => {
+      document.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    assert.ok(document.activeElement === innerButtons[1]);
+  } finally {
+    cleanup(root, container);
+    outsideBtn.remove();
+  }
+});
+
+test("Enter and Escape during IME composition (isComposing=true) do not submit or close modal", () => {
+  let submitted = 0;
+  let closed = 0;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(
+        <Dialog
+          open
+          onClose={() => {
+            closed += 1;
+          }}
+          onSubmit={() => {
+            submitted += 1;
+          }}
+        >
+          <input aria-label="中文输入" />
+        </Dialog>,
+      );
+    });
+    const input = container.querySelector("input") as HTMLInputElement;
+    input.focus();
+    act(() => {
+      input.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }),
+      );
+      input.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true }),
+      );
+    });
+    assert.equal(submitted, 0);
+    assert.equal(closed, 0);
+  } finally {
+    cleanup(root, container);
+  }
+});
+
+test("stacked Modals get unique aria-labelledby IDs and role=dialog", () => {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(
+        <>
+          <Modal open title="弹窗一" onClose={() => {}}>
+            <p>内容一</p>
+          </Modal>
+          <Modal open title="弹窗二" onClose={() => {}}>
+            <p>内容二</p>
+          </Modal>
+        </>,
+      );
+    });
+    const dialogs = container.querySelectorAll('[role="dialog"][aria-modal="true"]');
+    assert.equal(dialogs.length, 2);
+    const id1 = dialogs[0].getAttribute("aria-labelledby");
+    const id2 = dialogs[1].getAttribute("aria-labelledby");
+    assert.ok(id1 && id2 && id1 !== id2, `expected distinct title IDs, got ${id1} and ${id2}`);
   } finally {
     cleanup(root, container);
   }

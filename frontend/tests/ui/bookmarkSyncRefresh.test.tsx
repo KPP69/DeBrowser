@@ -19,10 +19,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { setTransport } from "@wailsio/runtime";
 import SyncDialog from "../../src/pages/BookmarksPageSync.tsx";
 
-// Binding method IDs from the generated
-// bindings/.../internal/service/bookmarkservice.ts.
+// Binding method IDs from the generated bindings/.../internal/service/*.ts.
 const SEARCH_ID = 4110893655;
 const APPLY_EDIT_ID = 2457382095;
+const LIST_INSTANCES_ID = 1127233450;
 
 type TransportCall = { methodID: number; args: unknown[] };
 
@@ -32,6 +32,12 @@ setTransport({
   call: async (_objectID: unknown, _method: unknown, _windowName: unknown, args: unknown) => {
     const { methodID, args: callArgs } = args as { methodID: number; args: unknown[] };
     calls.push({ methodID, args: callArgs });
+    if (methodID === LIST_INSTANCES_ID) {
+      return [
+        { id: "i1", name: "实例一", status: "stopped" },
+        { id: "i2", name: "实例二", status: "running" },
+      ];
+    }
     if (methodID === SEARCH_ID) {
       return {
         token: "tok-1",
@@ -88,7 +94,7 @@ function renderDialog() {
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
-    root.render(<SyncDialog nodes={[]} instances={[]} onClose={() => {}} />);
+    root.render(<SyncDialog nodes={[]} onClose={() => {}} />);
   });
   return { container, root };
 }
@@ -147,6 +153,26 @@ test("after a successful edit, the refresh search re-uses the original kind", as
       "bookmark",
       "refresh search must re-use the original kind, not the apply result kind",
     );
+  } finally {
+    cleanup(root, container);
+  }
+});
+
+test("SyncDialog fetches lightweight instances on open via InstanceService.ListInstances", async () => {
+  calls.length = 0;
+  const { container, root } = renderDialog();
+  try {
+    await flush();
+    const listCalls = calls.filter((c) => c.methodID === LIST_INSTANCES_ID);
+    assert.equal(listCalls.length, 1, "expected one ListInstances call on open");
+    const checkboxes = Array.from(
+      container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+    );
+    // checkboxes[0] is 全选, checkboxes[1] is 实例一, checkboxes[2] is 实例二
+    assert.equal(checkboxes.length, 3);
+    assert.equal(checkboxes[0].checked, false);
+    assert.equal(checkboxes[1].checked, false);
+    assert.equal(checkboxes[2].checked, false);
   } finally {
     cleanup(root, container);
   }

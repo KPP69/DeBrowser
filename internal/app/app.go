@@ -111,6 +111,19 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 	// Emit a fresh status snapshot on the typed event channel every
 	// 10 seconds so the frontend status bar stays live without
 	// polling. The loop stops with the application context.
+	// Push lightweight change signals to the frontend when backend
+	// runtime/proxy/sync state changes so pages refresh immediately
+	// instead of relying on aggressive polling.
+	instanceService.OnStateChange = func() {
+		a.wails.Event.Emit("instances:changed", nil)
+	}
+	proxyService.OnStateChange = func() {
+		a.wails.Event.Emit("proxy:changed", nil)
+	}
+	syncService.OnStateChange = func() {
+		a.wails.Event.Emit("sync:changed", nil)
+	}
+
 	a.loops = append(a.loops, lifecycle.RunTicker(ctx, 10*time.Second, func() {
 		a.wails.Event.Emit(service.StatusEvent, appService.GetStatus())
 	}))

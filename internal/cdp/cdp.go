@@ -128,6 +128,9 @@ type pendingCall struct {
 type Client struct {
 	conn *websocket.Conn
 
+	connCtx    context.Context
+	connCancel context.CancelFunc
+
 	nextID  atomic.Int64
 	mu      sync.Mutex
 	pending map[int64]*pendingCall
@@ -139,6 +142,7 @@ type Client struct {
 	events   chan Event
 	done     chan struct{}
 	doneOnce sync.Once
+	readDone chan struct{}
 	drained  chan struct{}
 }
 
@@ -147,6 +151,14 @@ type Client struct {
 // seconds of headroom; overflow closes the connection (see
 // the package comment) instead of dropping critical events.
 const eventQueueSize = 1024
+
+// Keepalive ping cadence and pong timeout for detecting hung or
+// half-open browser debugging sockets. Package variables so tests
+// can shorten them deterministically.
+var (
+	pingInterval = 15 * time.Second
+	pingTimeout  = 5 * time.Second
+)
 
 // Dial connects to a previously discovered WebSocket URL. The
 // URL is re-validated here so no caller can dial a remote
@@ -160,15 +172,20 @@ func Dial(ctx context.Context, wsURL string) (*Client, error) {
 		return nil, fmt.Errorf("连接浏览器调试通道失败：%w", err)
 	}
 	conn.SetReadLimit(64 << 20)
+	connCtx, connCancel := context.WithCancel(context.Background())
 	c := &Client{
-		conn:     conn,
-		pending:  map[int64]*pendingCall{},
-		handlers: map[string][]EventHandler{},
-		events:   make(chan Event, eventQueueSize),
-		done:     make(chan struct{}),
-		drained:  make(chan struct{}),
+		conn:       conn,
+		connCtx:    connCtx,
+		connCancel: connCancel,
+		pending:    map[int64]*pendingCall{},
+		handlers:   map[string][]EventHandler{},
+		events:     make(chan Event, eventQueueSize),
+		done:       make(chan struct{}),
+		readDone:   make(chan struct{}),
+		drained:    make(chan struct{}),
 	}
 	go c.readLoop()
+	go c.keepaliveLoop()
 	go c.dispatchLoop()
 	return c, nil
 }
@@ -196,17 +213,18 @@ func (c *Client) On(method string, h EventHandler) {
 }
 
 func (c *Client) readLoop() {
-	defer c.shutdown()
 	// A malformed frame or handler bug must close this connection,
-	// not crash the application.
+	// not crash the application. Close readDone before shutdown so
+	// dispatchLoop knows no further events can be queued once done
+	// is observed.
 	defer func() {
-		if r := recover(); r != nil {
-			c.shutdown()
-		}
+		_ = recover()
+		close(c.readDone)
+		c.shutdown()
 	}()
 	for {
 		var msg wireMessage
-		if err := wsjson.Read(context.Background(), c.conn, &msg); err != nil {
+		if err := wsjson.Read(c.connCtx, c.conn, &msg); err != nil {
 			return
 		}
 		if msg.ID != 0 {
@@ -246,6 +264,7 @@ func (c *Client) dispatchLoop() {
 	defer func() {
 		if r := recover(); r != nil {
 			c.shutdown()
+			<-c.readDone
 		}
 	}()
 	for {
@@ -256,9 +275,11 @@ func (c *Client) dispatchLoop() {
 			// a Target.targetDestroyed delivered just
 			// before the browser exited is exactly the
 			// event the owner needs to mirror the final
-			// tab closure. No new events can arrive once
-			// done is closed by the read loop's shutdown,
-			// so drain what is queued, in order, then exit.
+			// tab closure. Wait for readLoop to exit (its
+			// conn is already closed by shutdown and its
+			// event send is non-blocking) so no new events
+			// can arrive after we drain, then exit.
+			<-c.readDone
 			c.drainEvents()
 			return
 		case ev := <-c.events:
@@ -290,9 +311,37 @@ func (c *Client) deliver(ev Event) {
 	}
 }
 
+// keepaliveLoop periodically pings the browser WebSocket so a hung or
+// half-open peer cannot leave readLoop blocked indefinitely.
+func (c *Client) keepaliveLoop() {
+	interval := pingInterval
+	if interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.connCtx.Done():
+			return
+		case <-ticker.C:
+			timeout := pingTimeout
+			if timeout <= 0 {
+				timeout = 5 * time.Second
+			}
+			pctx, cancel := context.WithTimeout(c.connCtx, timeout)
+			err := c.conn.Ping(pctx)
+			cancel()
+			if err != nil && c.connCtx.Err() == nil {
+				c.shutdown()
+				return
+			}
+		}
+	}
+}
+
 func (c *Client) shutdown() {
 	c.doneOnce.Do(func() {
-		close(c.done)
 		c.mu.Lock()
 		c.closed = true
 		pending := c.pending
@@ -304,7 +353,11 @@ func (c *Client) shutdown() {
 				Message string `json:"message"`
 			}{Code: -1, Message: "连接已关闭"}}
 		}
-		_ = c.conn.Close(websocket.StatusNormalClosure, "")
+		c.connCancel()
+		// Use CloseNow instead of a blocking close handshake so tearing
+		// down a hung or half-open browser never stalls callers for 5s.
+		_ = c.conn.CloseNow()
+		close(c.done)
 	})
 }
 
@@ -339,6 +392,10 @@ func (c *Client) Call(ctx context.Context, sessionID, method string, params any)
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
+		// A failed or context-cancelled Write leaves the coder/websocket
+		// connection unusable; tear it down immediately so callers observe
+		// Done and no in-flight requests hang.
+		c.shutdown()
 		return nil, err
 	}
 	select {
@@ -368,9 +425,9 @@ func (c *Client) CallString(ctx context.Context, sessionID, method string, param
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return "", err
 	}
-	var v string
-	if err := json.Unmarshal(out[field], &v); err != nil {
+	var v *string
+	if err := json.Unmarshal(out[field], &v); err != nil || v == nil {
 		return "", fmt.Errorf("调试命令 %s 的响应缺少字段 %s", method, field)
 	}
-	return v, nil
+	return *v, nil
 }

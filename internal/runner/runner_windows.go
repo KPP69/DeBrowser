@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -20,11 +21,15 @@ func systemLauncher() Launcher { return winLauncher{} }
 type winLauncher struct{}
 
 const (
-	// PROCESS_VM_READ is required for the command line read
-	// (ReadProcessMemory on the target's PEB): with query access
-	// alone that read is denied and identity verification could
-	// never succeed on Windows.
-	winProcessAccess = windows.PROCESS_QUERY_LIMITED_INFORMATION | windows.PROCESS_VM_READ | windows.SYNCHRONIZE
+	// winTrackAccess is the minimal access needed to track a
+	// launched or re-attached process (creation time, exit code,
+	// wait on exit) without requesting memory-read privileges.
+	winTrackAccess = windows.PROCESS_QUERY_LIMITED_INFORMATION | windows.SYNCHRONIZE
+	// PROCESS_VM_READ is required only for Inspect's command line
+	// read (ReadProcessMemory on the target's PEB): with query
+	// access alone that read is denied and identity verification
+	// could never succeed on Windows.
+	winInspectAccess = windows.PROCESS_QUERY_LIMITED_INFORMATION | windows.PROCESS_VM_READ | windows.SYNCHRONIZE
 	wmClose          = 0x0010
 )
 
@@ -33,7 +38,7 @@ type winProcess struct {
 	createdAt int64
 	handle    windows.Handle
 	exited    chan struct{}
-	exitCode  int32
+	exitCode  atomic.Int32
 	waitOnce  sync.Once
 }
 
@@ -49,8 +54,8 @@ func processCreatedAt(h windows.Handle) (int64, error) {
 	return filetimeTicks(creation), nil
 }
 
-func openProcess(pid int) (windows.Handle, error) {
-	h, err := windows.OpenProcess(winProcessAccess, false, uint32(pid))
+func openProcessWithAccess(pid int, access uint32) (windows.Handle, error) {
+	h, err := windows.OpenProcess(access, false, uint32(pid))
 	if err != nil {
 		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
 			return 0, ErrProcessGone
@@ -61,6 +66,10 @@ func openProcess(pid int) (windows.Handle, error) {
 		return 0, fmt.Errorf("runner: open process %d: %w", pid, err)
 	}
 	return h, nil
+}
+
+func openProcess(pid int) (windows.Handle, error) {
+	return openProcessWithAccess(pid, winTrackAccess)
 }
 
 // watch starts the single exit watcher for the process. When cmd
@@ -75,9 +84,9 @@ func (p *winProcess) watch(cmd *exec.Cmd) {
 			}
 			var code uint32
 			if err := windows.GetExitCodeProcess(p.handle, &code); err == nil {
-				p.exitCode = int32(code)
+				p.exitCode.Store(int32(code))
 			} else {
-				p.exitCode = -1
+				p.exitCode.Store(-1)
 			}
 			close(p.exited)
 			_ = windows.CloseHandle(p.handle)
@@ -118,13 +127,31 @@ func (l winLauncher) Launch(executable string, args ...string) (Process, error) 
 		_ = windows.CloseHandle(h)
 		return untracked(fmt.Errorf("runner: read creation time of %d: %w", pid, err))
 	}
-	p := &winProcess{pid: pid, createdAt: created, handle: h, exited: make(chan struct{}), exitCode: -1}
+	p := &winProcess{pid: pid, createdAt: created, handle: h, exited: make(chan struct{})}
+	p.exitCode.Store(-1)
 	p.watch(cmd)
 	return p, nil
 }
 
+func queryProcessImageName(h windows.Handle) string {
+	size := uint32(windows.MAX_PATH)
+	for size <= 32768 {
+		buf := make([]uint16, size)
+		n := size
+		err := windows.QueryFullProcessImageName(h, 0, &buf[0], &n)
+		if err == nil {
+			return windows.UTF16ToString(buf[:n])
+		}
+		if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) {
+			return ""
+		}
+		size *= 2
+	}
+	return ""
+}
+
 func (l winLauncher) Inspect(pid int) (Info, error) {
-	h, err := openProcess(pid)
+	h, err := openProcessWithAccess(pid, winInspectAccess)
 	if err != nil {
 		return Info{}, err
 	}
@@ -133,11 +160,10 @@ func (l winLauncher) Inspect(pid int) (Info, error) {
 	if err != nil {
 		return Info{}, fmt.Errorf("runner: read creation time of %d: %w", pid, err)
 	}
-	info := Info{PID: pid, CreatedAt: created}
-	var buf [windows.MAX_PATH]uint16
-	size := uint32(len(buf))
-	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err == nil {
-		info.ExecutablePath = windows.UTF16ToString(buf[:size])
+	info := Info{
+		PID:            pid,
+		CreatedAt:      created,
+		ExecutablePath: queryProcessImageName(h),
 	}
 	if cmdline, ok := readCommandLine(h); ok {
 		info.CommandLine = cmdline
@@ -160,7 +186,8 @@ func (l winLauncher) Open(pid int, createdAt int64) (Process, error) {
 		_ = windows.CloseHandle(h)
 		return nil, ErrIdentityMismatch
 	}
-	p := &winProcess{pid: pid, createdAt: created, handle: h, exited: make(chan struct{}), exitCode: -1}
+	p := &winProcess{pid: pid, createdAt: created, handle: h, exited: make(chan struct{})}
+	p.exitCode.Store(-1)
 	p.watch(nil)
 	return p, nil
 }
@@ -168,7 +195,7 @@ func (l winLauncher) Open(pid int, createdAt int64) (Process, error) {
 func (p *winProcess) PID() int                { return p.pid }
 func (p *winProcess) CreatedAt() int64        { return p.createdAt }
 func (p *winProcess) Exited() <-chan struct{} { return p.exited }
-func (p *winProcess) ExitCode() int           { return int(p.exitCode) }
+func (p *winProcess) ExitCode() int           { return int(p.exitCode.Load()) }
 
 // --- Graceful close: WM_CLOSE to the process's top-level windows.
 
@@ -177,7 +204,6 @@ var (
 	procEnumWindows  = user32.NewProc("EnumWindows")
 	procGetWindowPID = user32.NewProc("GetWindowThreadProcessId")
 	procPostMessage  = user32.NewProc("PostMessageW")
-	procIsWindow     = user32.NewProc("IsWindow")
 
 	enumMu      sync.Mutex
 	enumTarget  uint32

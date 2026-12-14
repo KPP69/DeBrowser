@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/paths"
@@ -54,7 +53,8 @@ func TestSystemThreeCategories(t *testing.T) {
 	sys, layout := testSystem(t)
 	sys.Logger().Info("app started")
 	sys.Logger().Error("something failed", "error", errors.New("boom"))
-	sys.Audit(AuditEvent{Operation: "instance.create", TargetType: "instance", TargetID: "abc", OK: true, Duration: 1500 * time.Microsecond})
+	opRec := sys.BeginOperation("op-1", "浏览器实例", "instance.create", "instance", "abc", "user")
+	opRec.Succeed(nil)
 	if err := sys.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestSystemThreeCategories(t *testing.T) {
 		t.Fatalf("run log missing the info record:\n%s", run)
 	}
 	if !strings.Contains(run, `"timestamp":`) || !strings.Contains(run, `"level":"INFO"`) {
-		t.Fatalf("run record lacks the Stage 5B schema fields:\n%s", run)
+		t.Fatalf("run record lacks required schema fields:\n%s", run)
 	}
 	errLog := readCategory(t, layout, "error")
 	if !strings.Contains(errLog, `"category":"error"`) || !strings.Contains(errLog, "something failed") {
@@ -77,33 +77,8 @@ func TestSystemThreeCategories(t *testing.T) {
 			t.Fatalf("operation line is not JSON: %v (%q)", err, line)
 		}
 	}
-	if rec["operation"] != "instance.create" || rec["result"] != "success" || rec["targetId"] != "abc" {
-		t.Fatalf("audit record = %v", rec)
-	}
-	if _, hasErr := rec["error"]; hasErr {
-		t.Fatalf("successful audit record carries an error field: %v", rec)
-	}
-}
-
-func TestAuditFailureRecordWhitelist(t *testing.T) {
-	sys, layout := testSystem(t)
-	sys.Audit(AuditEvent{Operation: "proxy.delete", TargetType: "proxy", TargetID: "p1", OK: false, ErrClass: "not_found"})
-	_ = sys.Close()
-	op := readCategory(t, layout, "operation")
-	var rec map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimSpace(op)), &rec); err != nil {
-		t.Fatal(err)
-	}
-	if rec["result"] != "failure" || rec["error"] != "not_found" {
-		t.Fatalf("audit failure record = %v", rec)
-	}
-	// The record may ONLY contain whitelist fields.
-	allowed := map[string]bool{"timestamp": true, "level": true, "category": true, "event": true,
-		"operation": true, "targetType": true, "targetId": true, "result": true, "durationMs": true, "error": true}
-	for k := range rec {
-		if !allowed[k] {
-			t.Fatalf("audit record contains non-whitelist field %q", k)
-		}
+	if rec["action"] != "instance.create" || rec["status"] != "success" || rec["target_id"] != "abc" {
+		t.Fatalf("operation record = %v", rec)
 	}
 }
 

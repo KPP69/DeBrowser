@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 // @ts-ignore plain TS module import for node --test
-import { refreshSelection, canStart, phaseControls } from "../src/pages/syncLogic.ts";
+import { refreshSelection, canStart, phaseControls, canRunSyncAction, isSyncStopDisabled } from "../src/pages/syncLogic.ts";
 
 const cands = [
   { instanceId: "a", cdpAvailable: true },
@@ -55,8 +55,22 @@ test("canStart requires master plus a follower", () => {
 });
 
 test("phase controls follow the session state", () => {
-  assert.deepEqual(phaseControls("同步中"), { start: false, pause: true, resume: false, stop: true });
-  assert.deepEqual(phaseControls("已暂停"), { start: false, pause: false, resume: true, stop: true });
-  assert.deepEqual(phaseControls("已停止"), { start: true, pause: false, resume: false, stop: false });
-  assert.deepEqual(phaseControls("启动中"), { start: false, pause: false, resume: false, stop: false });
+  assert.deepEqual(phaseControls("running"), { start: false, pause: true, resume: false, stop: true });
+  assert.deepEqual(phaseControls("paused"), { start: false, pause: false, resume: true, stop: true });
+  assert.deepEqual(phaseControls("stopped"), { start: true, pause: false, resume: false, stop: false });
+  assert.deepEqual(phaseControls("starting"), { start: false, pause: false, resume: false, stop: false });
+  assert.deepEqual(phaseControls("stopping"), { start: false, pause: false, resume: false, stop: false });
+});
+
+test("stop is allowed once while StartSync is in flight and blocks double click", () => {
+  assert.equal(canRunSyncAction("start", false, false, false), true);
+  assert.equal(isSyncStopDisabled(false, false, false, false), true);
+
+  assert.equal(canRunSyncAction("start", true, true, false), false);
+  assert.equal(canRunSyncAction("pause", true, true, false), false);
+  assert.equal(canRunSyncAction("stop", true, true, false), true);
+  assert.equal(isSyncStopDisabled(true, true, false, false), false);
+
+  assert.equal(canRunSyncAction("stop", true, true, true), false);
+  assert.equal(isSyncStopDisabled(true, true, true, false), true);
 });

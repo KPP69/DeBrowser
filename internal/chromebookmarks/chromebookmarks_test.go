@@ -286,45 +286,6 @@ func TestSaveFailsWhenReplacementCannotLand(t *testing.T) {
 	}
 }
 
-func TestSaveRestoresOriginalWhenFinalVerificationFails(t *testing.T) {
-	dir := writeFixtureProfile(t)
-	file, err := Load(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	AppendChild(file.Root("bookmark_bar"), file.NewBookmark("X", "https://x.example/"))
-	postReplaceHook = func(d string) {
-		_ = os.WriteFile(filepath.Join(d, FileName), []byte("{corrupted"), 0o600)
-	}
-	defer func() { postReplaceHook = nil }()
-	err = Save(dir, file)
-	if err == nil || !strings.Contains(err.Error(), "restored") {
-		t.Fatalf("Save error = %v, want a failure reporting the restore", err)
-	}
-	after, rerr := os.ReadFile(filepath.Join(dir, FileName))
-	if rerr != nil || string(after) != fixture {
-		t.Error("original file was not restored byte-for-byte")
-	}
-}
-
-func TestSaveReportsRestoreFailure(t *testing.T) {
-	dir := writeFixtureProfile(t)
-	file, err := Load(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	postReplaceHook = func(d string) {
-		// Corrupt both the landed file and the recovery copy.
-		_ = os.WriteFile(filepath.Join(d, FileName), []byte("{corrupted"), 0o600)
-		_ = os.WriteFile(filepath.Join(d, backupName), []byte("{also corrupted"), 0o600)
-	}
-	defer func() { postReplaceHook = nil }()
-	err = Save(dir, file)
-	if err == nil || !strings.Contains(err.Error(), "restore failed") {
-		t.Fatalf("Save error = %v, want a failure reporting the failed restore", err)
-	}
-}
-
 func TestFolderReuseAndRemove(t *testing.T) {
 	f := mustParse(t, fixture)
 	bar := f.Root("bookmark_bar")

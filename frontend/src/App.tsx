@@ -17,6 +17,8 @@ import { useAppStore, type Theme } from "./stores/useAppStore";
 import { notifyError } from "./stores/useNotificationStore";
 import { recordPageNavigation } from "./lib/operations";
 
+const VALID_THEMES: ReadonlySet<string> = new Set<Theme>(["dark", "light", "warm"]);
+
 export default function App() {
   const page = useAppStore((state) => state.page);
   const setStatus = useAppStore((state) => state.setStatus);
@@ -57,7 +59,11 @@ export default function App() {
     refreshStatus();
     // 加载已保存的设置（主题），启动后立即应用。
     AppService.GetSettings()
-      .then((settings) => setTheme(settings.theme as Theme))
+      .then((settings) => {
+        if (VALID_THEMES.has(settings.theme)) {
+          setTheme(settings.theme as Theme);
+        }
+      })
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
         notifyError(`加载设置失败：${message}`);

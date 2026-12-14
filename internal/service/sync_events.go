@@ -31,19 +31,13 @@ type PageEvent struct {
 	Source string `json:"-"`
 }
 
-// IsKeyRelease reports keyup events (critical: never dropped).
-func (e PageEvent) IsKeyRelease() bool { return e.Kind == "keyup" }
-
-// IsPointerRelease reports pointerup events (critical).
-func (e PageEvent) IsPointerRelease() bool { return e.Kind == "pointerup" }
-
 // IsCritical reports events whose loss would corrupt the
 // follower's input state (releases) or the session's document
 // flow (text, navigation, target lifecycle).
 func (e PageEvent) IsCritical() bool {
 	switch e.Kind {
 	case "keyup", "pointerup", "input", "compositionend",
-		"navigate", "reload", "historyback", "historyforward",
+		"navigate", "reload",
 		"targetcreated", "targetclosed", "targetactivated":
 		return true
 	}

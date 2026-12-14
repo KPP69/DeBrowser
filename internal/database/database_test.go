@@ -60,10 +60,10 @@ func TestMigrateIsIdempotent(t *testing.T) {
 		t.Errorf("applied migrations = %d, want %d", applied, len(migs))
 	}
 
-	// The foundation table must exist and accept rows.
+	// The baseline schema must exist and accept rows.
 	if _, err := db.SQL().ExecContext(ctx,
-		`INSERT INTO app_settings (key, value) VALUES ('schema_smoke', 'ok')`); err != nil {
-		t.Fatalf("insert into app_settings error = %v", err)
+		`INSERT INTO external_browsers (id, name, executable_path) VALUES ('b1', 'Browser', 'C:/Browser/browser.exe')`); err != nil {
+		t.Fatalf("insert into external_browsers error = %v", err)
 	}
 }
 

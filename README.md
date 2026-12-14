@@ -1,109 +1,96 @@
-# DeBrowser
+<p align="center">
+  <img src="./build/appicon.png" alt="DeBrowser" width="84" height="84" />
+</p>
 
-DeBrowser 是一款轻量、本地优先的 Windows 桌面应用，用于管理多个相互隔离的浏览器实例。每个实例拥有独立的 Profile（实例文件），可以独立启动、运行和关闭，彼此不共享数据。
+<h1 align="center">DeBrowser</h1>
 
-DeBrowser 按便携方式工作：程序与全部数据都位于同一个应用文件夹内，文件夹放在哪里，数据就跟到哪里。
+<p align="center">Windows 11 便携式多开浏览器管理终端</p>
 
-## 功能介绍
+## 界面功能
 
-应用界面由侧边栏的七个页面组成，启动后默认进入「浏览器实例」：
+浅色默认主题（支持暖色、深色切换，仅简体中文），无欢迎页，固定 7 个一级页面（默认进入「浏览器实例」），全部操作结果统一进入内存通知台（最近 80 条，重点结果右上角浮窗 3 秒、最多 3 条）：
 
-- **浏览器实例**：创建、编辑、删除浏览器实例；每个实例绑定一个独立的实例文件；支持批量创建、批量启动、批量关闭与批量删除；可为实例选择代理节点。
+- **浏览器实例**：实例 CRUD、一对一独立 Profile 绑定（顺序编号/自定/复用已有）、批量创建/启动/关闭/删除与事件驱动状态同步。
+- **代理配置**：原生 Mihomo 核心按需下载与双重 SHA-256 校验、订阅/本地 YAML 导入、节点并发测速与每实例独立回环端口绑定。
+- **浏览器内核**：本机已有浏览器程序纯路径登记（仅存绝对路径与显示名，不做探测/签名/下载），实例按 ID 实时解析关联。
+- **书签管理**：本地 SQLite 书签资源库（文件夹树）、向已确认停止实例单向分发书签、跨实例聚合搜索与批量编辑/删除真实书签。
+- **多开同步**：一主多从回环 CDP 标签页/导航/页面操作同步，支持多显示器窗口排列、还原与主窗口几何镜像。
+- **数据管理**：查看应用版本与数据库状态，按类别（运行/操作/错误）与日期范围流式脱敏导出含 SHA-256 清单的 ZIP 日志包。
+- **系统设置**：浅色/暖色/深色三套 CSS 变量主题切换，以及日志总容量上限配置（默认 100 MB）。
 
-- **代理配置**：启动或关闭内置的 Mihomo 代理核心；导入订阅或本地 Clash/Mihomo YAML 配置并管理其中的代理节点；为每个实例绑定不同节点，并可对节点进行连通性测速。
+明确不提供：浏览器指纹隔离、独立 Chromium 下载/安装、代理规则系统/规则组/运行模式、程序内更新、完整备份/恢复、遥测或诊断包。
 
-- **浏览器内核**：手动登记本机已安装的浏览器程序（纯路径登记），供实例关联使用。DeBrowser 不自带浏览器，也不自动检测本机程序。
+## 核心机制
 
-- **书签管理**：维护 DeBrowser 自己的书签资源库（文件夹树），并可把资源库书签分发到已停止的实例、跨实例搜索和批量编辑、删除实例的真实书签。
+全链路围绕「本地便携、进程可证、失败关闭（fail-closed）」设计（完整细节见 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)）：
 
-- **多开同步**：在多个运行中的实例之间同步标签页与页面操作（一个主控实例、多个跟随实例），并支持窗口排列与主窗口镜像。
-
-- **数据管理**：查看应用版本与数据库状态；查看统一日志，并按类别与日期范围导出日志文件。
-
-- **系统设置**：切换界面主题（浅色、暖色、深色），设置日志总容量上限；查看数据目录等应用信息。
-
-其他贯穿全应用的能力：
-
-- **进程身份核验**：实例启动的浏览器进程经 PID、进程创建时间、可执行路径与命令行四项核验；DeBrowser 重启后可重新识别仍在运行的实例，身份无法确认时实例进入受保护的「无法确认」状态，不执行可能危及数据的操作。
-
-- **统一日志**：运行、操作、错误三类记录自动保存并按操作关联；日志总容量可由用户设置（默认 100 MB），超出自动清理最早记录。
-
-- **全局通知**：各页面操作结果统一进入顶栏通知台（最近 80 条，最新在前）；其中的重点结果同时以浮窗提醒。通知只存在于内存中，与长期保存的日志相互独立。
-
-## 使用说明
-
-项目尚未发布正式版本，目前没有可供下载的安装包或便携包，现阶段只能从源码构建运行，构建方法见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。正式发布渠道确定后，本节会更新为真实的获取方式。
-
-系统要求：
-
-- Windows 11 x64。
-- WebView2 运行时（Windows 11 已预装）。
-- 至少一个由用户自行安装的浏览器程序（DeBrowser 不自带浏览器，只登记和使用本机已有程序）。
-
-基本使用流程：
-
-1. 运行 `debrowser.exe` 直接启动，没有欢迎页或首次启动选择页，应用文件夹旁会自动创建便携数据目录。
-2. 在「浏览器内核」页面用文件选择器登记一个本机浏览器程序（只保存其路径与显示名）。
-3. 在「浏览器实例」页面新建实例并关联已登记的浏览器，即可启动、关闭和管理该实例的浏览器窗口。
-4. 如需代理，在「代理配置」页面启动代理核心、导入订阅或本地配置，再为实例选择节点；已绑定实例经其专属本地监听端口使用所选节点，未绑定实例直连。核心未启动时，已绑定实例会被明确拒绝启动，而不是悄悄直连。
-5. 书签分发与编辑只作用于已确认停止的实例；运行中的实例不会被读写其书签文件。
-
-## 技术栈
-
-| 层 | 技术 | 版本 |
+| 模块 | 实现方式 | 核心不变量与安全底线 |
 | --- | --- | --- |
-| 桌面框架 | Wails | v3.0.0 |
-| 后端 | Go | 1.26 |
-| 前端 | React + TypeScript | 18.3.1 / 5.9.3 |
-| 构建工具 | Vite | 8.3.7 |
-| 样式 | Tailwind CSS | 4.3.5 |
-| 状态管理 | Zustand | 5.1.0 |
-| 图标 | lucide-react | 0.469.0 |
-| 数据库 | SQLite（modernc.org/sqlite） | 1.62.0 |
-| 代理核心 | Mihomo | v1.19.34（运行时下载，不随应用打包） |
+| 实例与 Profile | 一对一受管目录 + 四项进程核验 | 核验失败即冻结危险操作；退出不关闭用户浏览器；删除拒绝符号链接/重解析点并经隔离重命名与 DB 回滚保护 |
+| 浏览器内核 | `external_browsers` 纯路径登记 | 被实例引用的登记拒绝移除；启动前实时解析路径，不探测或下载浏览器 |
+| 多开同步 | 每实例独立 `127.0.0.1` CDP + `winmgr` | 主从标签严格 1 对 1 映射；暂停态零从窗口变更；单 follower 故障与弹窗断连不拖垮主控 |
+| 代理核心 | 原生 Mihomo v1.19.34 + 21001+ 回环监听 | Windows Job Object 防孤儿进程；有绑定但核心未运行时拒绝启动绝不静默直连；凭据字段 `json:"-"` |
+| 书签管理 | 资源库 DAG + Chromium `Bookmarks` 原子写盘 | 读写前强停机门禁；拒绝 Junction 越界与重复/空节点 ID；写盘前留 `.debwbak` 并剥离过期 `checksum` |
+| 统一日志 | `internal/logging` 三流 JSONL（2 MB 分卷） | 落盘前剥离凭据与 URL；按总容量整文件清理最旧归档；日志写入失败永不阻断业务 |
 
-依赖版本全部锁定（`go.mod`/`go.sum`、`package.json`/`package-lock.json`）。
+- **身份核验与删除保护**：仅对同时满足 PID、进程创建时间、可执行路径与精确 `--user-data-dir` 四项核验的进程投递 `WM_CLOSE`，永不按进程名全局强杀。
+- **并发与锁序**：实例文件操作、大小写不敏感重名校验与运行时状态严格遵守 `fileLock → nameMu → rtMu` 锁序，活动 `lockfile` 持有期间禁止换绑与重命名。
+- **凭据与便携平衡**：订阅地址（`proxy_sources.subscription_url`）与节点配置（`proxy_nodes.config_json`）以便携明文存于 `data/debrowser.db` 支持整目录跨机迁移，Go 模型强制 `json:"-"`，绝不进入前端、日志或错误文本。
 
-## 隐私与数据存储
+## 技术架构
 
-DeBrowser 是便携优先、本地优先的：所有数据都位于可执行文件旁边，不写入 `%AppData%` 或 `%LocalAppData%`；文件夹不可写时应用明确报错，不把数据悄悄存到别处；也不从任何其他位置扫描、检测或迁移数据。
+- **核心技术栈**：Wails v3.0.0 + Go 1.26 + React 18 / TypeScript 5.9 / Vite 8 / Tailwind CSS 4 / Zustand 5 + 纯 Go SQLite（`modernc.org/sqlite`，WAL / `synchronous=FULL` / `foreign_keys=1` / 单连接）+ CDP + Mihomo v1.19.34。
+- **安全与一致性**：模块化单体（一个 Go 二进制内嵌 React 前端）；前端仅通过 Wails bindings 与类型化事件通信；全部便携路径唯一来源 `internal/paths`；核心分层、凭据标签、中文界面与文档一致性由 `go test ./internal/archcheck` 自动校验。
+- **便携单目录持久化**：所有数据仅读写可执行文件同级目录，永不回退 `%AppData%` / `%LocalAppData%`（退出后整目录复制即可跨电脑迁移，运行中浏览器不随迁移）：
 
 ```text
-<应用文件夹>\
+DeBrowser/
   debrowser.exe
-  data\            debrowser.db、backups\、logs\、profiles\、mihomo\、secrets.vault
-  webview2-data\   应用窗口的 WebView2 用户数据
-  config\          settings.json（语言、主题、日志容量）
+  data/
+    debrowser.db    # SQLite WAL（8 张业务表 + schema_migrations）
+    profiles/       # 各实例一对一受管 Profile 目录（P-1、P-2……）
+    logs/           # run / operation / error 三类 JSONL 日志（2 MB 分卷）
+    backups/        # 数据库迁移前 VACUUM INTO 一致性快照
+    mihomo/         # Mihomo 核心、生成配置、导入源副本与控制器随机密钥
+  config/
+    settings.json   # 主题与日志总容量设置
+  webview2-data/    # 应用主窗口 WebView2 用户数据
 ```
 
-- **Profile 隔离**：每个实例独占一个 `data/profiles/` 下的文件夹作为浏览器用户数据目录，运行中的实例之间永不共享；DeBrowser 不宣称指纹隔离。
+`debrowser.db` 包含 8 张业务表：`browser_instances`、`external_browsers`、`bookmark_nodes`、`instance_runtime`、`profile_counter`、`proxy_sources`、`proxy_nodes`、`instance_proxy_bindings`。
 
-- **敏感数据保护**：订阅地址等凭据只保存在凭据 Vault（`data/secrets.vault`，Windows DPAPI CurrentUser 保护）中，数据库只保存不透明引用；日志、数据库与设置中永不出现凭据明文。DPAPI 绑定的凭据不能保证在另一台 Windows 电脑或另一个 Windows 用户下仍可解密，受影响的条目会被保留但标记为不可用，需要重新录入。
+## 快速开始
 
-- **删除保护**：删除实例默认只删除记录、保留实例文件；只有用户明确选择时才删除实例文件，且删除目标必须能证明位于受管目录内。
-- 用户数据库、浏览器 Profile、Cookie 与凭据永不提交到本仓库。
+目标平台为 **Windows 11 x64**（需预装 WebView2 运行时及至少一个本机已有浏览器；项目尚未发布正式版本，当前从源码构建运行，完整环境说明见 [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md)）：
 
-系统结构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，数据库设计见 [docs/DATABASE.md](docs/DATABASE.md)。
+```powershell
+# 安装前端依赖并启动桌面开发模式
+cd frontend; npm ci; cd ..
+wails3 dev
 
-## 文档导航
+# 修改导出 Go 服务方法或类型后重新生成 TypeScript bindings
+wails3 generate bindings -clean=true -ts -i
 
-- [CONTRIBUTING.md](CONTRIBUTING.md)——如何参与贡献
-- [CHANGELOG.md](CHANGELOG.md)——产品更新日志（尚无正式版本）
-- [docs/ROADMAP.md](docs/ROADMAP.md)——功能清单与交付状态
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)——系统架构与运行机制
-- [docs/DATABASE.md](docs/DATABASE.md)——数据库结构、迁移与数据保护
-- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)——开发环境、命令、测试与构建
-- [AGENTS.md](AGENTS.md)——面向 AI Agent 与自动化执行者的工程规则
+# 后端格式化、静态检查与全量测试（含 internal/archcheck 与属性/状态机测试）
+gofmt -l .
+go vet ./...
+go test ./...
 
-## 致谢
+# 前端类型检查、单测与生产构建
+cd frontend; npm run typecheck; npm test; npm run build; cd ..
 
-DeBrowser 的实现离不开以下开源项目：
+# 构建 Windows x64 应用
+wails3 build
+```
 
-- [Wails](https://wails.io)——Go + Web 桌面应用框架。
-- [Mihomo](https://github.com/MetaCubeX/mihomo)——代理核心，DeBrowser 在运行时从其官方发布下载并校验后使用。
-- [modernc.org/sqlite](https://modernc.org/sqlite)——纯 Go 的 SQLite 驱动。
-- [React](https://react.dev)、[Vite](https://vite.dev)、[Tailwind CSS](https://tailwindcss.com)、[Zustand](https://zustand.docs.pmnd.rs)、[Lucide](https://lucide.dev)——前端框架、构建与界面组件。
+推送 `main` / `dev` / `test` 或发起 Pull Request 后，`.github/workflows/ci.yml` 自动在 `windows-latest` 执行全量检查、bindings 零漂移校验与 Windows x64 构建产物上传。
 
-## 许可证
+## 文档索引
 
-尚未选定许可证。在项目负责人选定之前，保留全部权利。
+| 文档 | 说明 |
+| --- | --- |
+| [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | 系统架构、前后端设计规范、七大运行机制、并发锁序与安全边界 |
+| [`docs/DATABASE.md`](./docs/DATABASE.md) | 8 张业务表结构、SQLite 配置、只追加迁移机制与迁移前备份 |
+| [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md) | 开发环境、常用命令、测试门禁、CI 流程、打包与分支规范 |
+| [`AGENTS.md`](./AGENTS.md) | AI Agent 工程入口（不可程序化红线、`archcheck` 校验与文档同步规则） |
+| [`CHANGELOG.md`](./CHANGELOG.md) | 面向用户的产品功能、行为与修复变更记录 |

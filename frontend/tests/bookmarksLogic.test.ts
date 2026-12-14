@@ -11,8 +11,7 @@ import {
   searchVisibleIds,
   siblingIds,
   folderOptions,
-  syncEntryDecision,
-  notStoppedCount,
+  checkSelectedSyncInstances,
   type LibraryNodeLike,
 } from "../src/pages/bookmarksLogic.ts";
 
@@ -87,21 +86,25 @@ test("siblingIds and folderOptions", () => {
   ]);
 });
 
-test("syncEntryDecision gates the sync dialog on backend gate results", () => {
-  // Inputs are InstanceBookmarkAccess gate values, not raw status
-  // strings: the backend has already folded error+runtime-record
-  // and transition states into stopped/running/unknown.
-  // All confirmed stopped (or no instances at all): open directly.
-  assert.equal(syncEntryDecision([]), "open");
-  assert.equal(syncEntryDecision(["stopped", "stopped"]), "open");
-  // Any running instance: confirmation first.
-  assert.equal(syncEntryDecision(["stopped", "running"]), "confirm");
-  assert.equal(syncEntryDecision(["running", "unknown"]), "confirm");
-  // Only unconfirmable states: closing cannot help, do not open.
-  assert.equal(syncEntryDecision(["unknown"]), "blocked");
-  assert.equal(syncEntryDecision(["stopped", "unknown"]), "blocked");
-  assert.equal(notStoppedCount(["stopped", "running", "unknown"]), 2);
-  assert.equal(notStoppedCount(["stopped"]), 0);
+test("checkSelectedSyncInstances only inspects selected target instances", () => {
+  const all = [
+    { id: "i1", name: "实例一", status: "stopped" },
+    { id: "i2", name: "实例二", status: "running" },
+    { id: "i3", name: "实例三", status: "unknown" },
+    { id: "i4", name: "实例四", status: "error" },
+  ];
+  // Unrelated running/unknown instances do not block syncing stopped/error targets.
+  assert.deepEqual(checkSelectedSyncInstances(all, new Set(["i1", "i4"])), { kind: "ready" });
+  // Running selected instance triggers confirm with only that instance.
+  assert.deepEqual(checkSelectedSyncInstances(all, new Set(["i1", "i2"])), {
+    kind: "confirm",
+    running: [{ id: "i2", name: "实例二", status: "running" }],
+  });
+  // Unknown selected instance blocks even if another selected instance is running.
+  assert.deepEqual(checkSelectedSyncInstances(all, new Set(["i2", "i3"])), {
+    kind: "blocked",
+    unknown: [{ id: "i3", name: "实例三", status: "unknown" }],
+  });
 });
 
 test("libraryCounts tallies bookmarks and folders separately", () => {

@@ -332,11 +332,15 @@ func (db *DB) snapshotTo(ctx context.Context, target string) error {
 		_ = os.Remove(target)
 		return fmt.Errorf("database: open backup for verification: %w", err)
 	}
-	defer func() { _ = check.Close() }()
 	var integrity string
 	if err := check.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); err != nil {
+		_ = check.Close()
 		_ = os.Remove(target)
 		return fmt.Errorf("database: verify backup: %w", err)
+	}
+	if err := check.Close(); err != nil {
+		_ = os.Remove(target)
+		return fmt.Errorf("database: close backup after verification: %w", err)
 	}
 	if integrity != "ok" {
 		_ = os.Remove(target)

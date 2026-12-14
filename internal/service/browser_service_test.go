@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/database"
@@ -108,10 +109,6 @@ func TestManualAddPersistsAcrossRestart(t *testing.T) {
 	got, err := restarted.ListBrowsers()
 	if err != nil || len(got) != 1 || got[0].ID != added.ID || got[0].ExecutablePath != fx.chromePath {
 		t.Fatalf("after restart ListBrowsers = %+v, %v", got, err)
-	}
-	details, err := restarted.GetBrowserDetails(added.ID)
-	if err != nil || details.ExecutablePath != fx.chromePath {
-		t.Fatalf("GetBrowserDetails = %+v, %v", details, err)
 	}
 	// Adding the same path again returns the same registration,
 	// not a duplicate.
@@ -247,5 +244,31 @@ func TestRemoveRegistrationKeepsBrowserFile(t *testing.T) {
 	}
 	if err := fx.svc.RemoveBrowserRegistration("", added.ID); err == nil {
 		t.Fatal("removing a missing registration must error")
+	}
+}
+
+// Regression (BUG-3): spending longer than browserCtxTimeout in the native
+// file picker must not expire the DB context used to save the updated path.
+func TestUpdateBrowserPathSurvivesSlowPicker(t *testing.T) {
+	orig := browserCtxTimeout
+	browserCtxTimeout = 40 * time.Millisecond
+	t.Cleanup(func() { browserCtxTimeout = orig })
+
+	fx := testBrowserFixture(t)
+	fx.svc.ExecutablePicker = func() (string, error) { return fx.chromePath, nil }
+	added, err := fx.svc.AddBrowserManually("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.svc.ExecutablePicker = func() (string, error) {
+		time.Sleep(120 * time.Millisecond) // 3x browserCtxTimeout
+		return fx.bravePath, nil
+	}
+	updated, err := fx.svc.UpdateBrowserPath("", added.ID)
+	if err != nil {
+		t.Fatalf("UpdateBrowserPath failed after slow picker: %v", err)
+	}
+	if updated.ExecutablePath != fx.bravePath {
+		t.Fatalf("updated path = %q, want %q", updated.ExecutablePath, fx.bravePath)
 	}
 }

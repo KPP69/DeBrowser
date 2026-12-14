@@ -36,7 +36,7 @@ func TestOperationChainFull(t *testing.T) {
 	op := sys.BeginOperation("op-fixed-2", "浏览器实例", "instance.create", "instance", "", "user")
 	op.Step("校验输入", StatusSuccess, nil)
 	op.Succeed(nil)
-	rootID := op.RootEventID()
+	rootID := op.rootID
 	if err := sys.Close(); err != nil {
 		t.Fatal(err)
 	}
