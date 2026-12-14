@@ -95,14 +95,16 @@ func validateRoots(roots map[string]any) (int, error) {
 // validateNode recursively validates node structure, enforces unique non-empty
 // node IDs across the document, and tracks the highest numeric ID for nextID.
 func validateNode(n map[string]any, maxID *int, seenIDs map[string]struct{}) error {
-	if id := strField(n, "id"); id != "" {
-		if _, dup := seenIDs[id]; dup {
-			return fmt.Errorf("duplicate node id %q", id)
-		}
-		seenIDs[id] = struct{}{}
-		if v, err := strconv.Atoi(id); err == nil && v > *maxID {
-			*maxID = v
-		}
+	id := strings.TrimSpace(strField(n, "id"))
+	if id == "" {
+		return fmt.Errorf("node has empty or missing id")
+	}
+	if _, dup := seenIDs[id]; dup {
+		return fmt.Errorf("duplicate node id %q", id)
+	}
+	seenIDs[id] = struct{}{}
+	if v, err := strconv.Atoi(id); err == nil && v > *maxID {
+		*maxID = v
 	}
 	switch TypeOf(n) {
 	case "folder":
