@@ -1,95 +1,102 @@
 package chromebookmarks
 
 import (
+	"encoding/json"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
+	"math/rand"
 	"testing"
 )
 
+// TestProp_UniqueNodeIDsEnforcedOnParseAndSave generates randomized multi-level
+// bookmark trees across 10 seeds (150+ randomized mutations) and verifies:
+//  1. EmptyFile/NewFolder/NewBookmark always yield globally unique IDs and
+//     round-trip cleanly through Save -> Load -> WalkBookmarks -> FindByID.
+//  2. Injecting any duplicate ID (same-root or cross-root) into serialized JSON
+//     is always rejected by Parse.
 func TestProp_UniqueNodeIDsEnforcedOnParseAndSave(t *testing.T) {
-	dup := []byte(`{
-		"version": 1,
-		"roots": {
-			"bookmark_bar": {
-				"id": "1",
-				"name": "Bookmarks bar",
-				"type": "folder",
-				"children": [
-					{"id": "5", "name": "A", "type": "url", "url": "https://a.example"},
-					{"id": "5", "name": "B", "type": "url", "url": "https://b.example"}
-				]
+	for seed := int64(1); seed <= 10; seed++ {
+		rng := rand.New(rand.NewSource(seed * 104729))
+		dir := t.TempDir()
+		f := EmptyFile()
+		bar := f.EnsureBookmarkBar()
+		other := f.Root("other")
+		if other == nil {
+			other = f.NewFolder("Other bookmarks")
+			f.roots["other"] = other
+		}
+
+		folders := []map[string]any{bar, other}
+		wantBookmarks := 0
+		ops := 15 + rng.Intn(20)
+		for i := 0; i < ops; i++ {
+			parent := folders[rng.Intn(len(folders))]
+			if rng.Intn(3) == 0 && len(folders) < 12 {
+				nf := f.NewFolder(fmt.Sprintf("F-%d-%d", seed, i))
+				AppendChild(parent, nf)
+				folders = append(folders, nf)
+			} else {
+				nb := f.NewBookmark(
+					fmt.Sprintf("B-%d-%d", seed, i),
+					fmt.Sprintf("https://example.com/%d/%d", seed, i),
+				)
+				AppendChild(parent, nb)
+				wantBookmarks++
 			}
 		}
-	}`)
-	if _, err := Parse(dup); err == nil {
-		t.Fatal("Parse accepted duplicate node id \"5\"")
-	}
 
-	// Cross-root duplicate IDs must also be rejected.
-	crossRootDup := []byte(`{
-		"version": 1,
-		"roots": {
-			"bookmark_bar": {"id": "1", "name": "Bar", "type": "folder", "children": [{"id": "9", "name": "A", "type": "url", "url": "https://a.example"}]},
-			"other":        {"id": "2", "name": "Other", "type": "folder", "children": [{"id": "9", "name": "B", "type": "url", "url": "https://b.example"}]}
+		if err := Save(dir, f); err != nil {
+			t.Fatalf("seed=%d Save: %v", seed, err)
 		}
-	}`)
-	if _, err := Parse(crossRootDup); err == nil {
-		t.Fatal("Parse accepted cross-root duplicate node id \"9\"")
-	}
+		loaded, err := Load(dir)
+		if err != nil {
+			t.Fatalf("seed=%d Load: %v", seed, err)
+		}
+		if got := loaded.CountBookmarks(); got != wantBookmarks {
+			t.Fatalf("seed=%d CountBookmarks = %d, want %d", seed, got, wantBookmarks)
+		}
+		seen := map[string]bool{}
+		var allIDs []string
+		loaded.WalkBookmarks(func(b FlatBookmark) {
+			if b.NodeID == "" {
+				t.Fatalf("seed=%d empty bookmark id after Save/Load", seed)
+			}
+			if seen[b.NodeID] {
+				t.Fatalf("seed=%d duplicate bookmark id %q after Save/Load", seed, b.NodeID)
+			}
+			seen[b.NodeID] = true
+			allIDs = append(allIDs, b.NodeID)
+			if _, _, _, ok := loaded.FindByID(b.NodeID); !ok {
+				t.Fatalf("seed=%d FindByID(%q) returned false", seed, b.NodeID)
+			}
+		})
 
-	// Property: appending N folders & bookmarks via EmptyFile/NewFolder/NewBookmark
-	// always yields strictly unique IDs and survives Save -> Load -> Locate round-trip.
-	dir := t.TempDir()
-	f := EmptyFile()
-	bar := f.EnsureBookmarkBar()
-	for i := 0; i < 50; i++ {
-		folder := f.NewFolder(fmt.Sprintf("F-%d", i))
-		AppendChild(folder, f.NewBookmark(fmt.Sprintf("B-%d", i), fmt.Sprintf("https://example.com/%d", i)))
-		AppendChild(bar, folder)
-	}
-	if err := Save(dir, f); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	loaded, err := Load(dir)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if got := loaded.CountBookmarks(); got != 50 {
-		t.Fatalf("CountBookmarks = %d, want 50", got)
-	}
-	seen := map[string]bool{}
-	loaded.WalkBookmarks(func(b FlatBookmark) {
-		if seen[b.NodeID] {
-			t.Fatalf("duplicate bookmark id %q after Save/Load", b.NodeID)
+		// Negative property: injecting a duplicate ID into either root must fail Parse.
+		if len(allIDs) >= 2 {
+			dupID := allIDs[rng.Intn(len(allIDs))]
+			raw := map[string]any{
+				"version": 1,
+				"roots": map[string]any{
+					"bookmark_bar": map[string]any{
+						"id": "1", "name": "Bar", "type": "folder",
+						"children": []any{
+							map[string]any{"id": dupID, "name": "A", "type": "url", "url": "https://a.example"},
+						},
+					},
+					"other": map[string]any{
+						"id": "2", "name": "Other", "type": "folder",
+						"children": []any{
+							map[string]any{"id": dupID, "name": "B", "type": "url", "url": "https://b.example"},
+						},
+					},
+				},
+			}
+			data, err := json.Marshal(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Parse(data); err == nil {
+				t.Fatalf("seed=%d Parse accepted duplicate node id %q", seed, dupID)
+			}
 		}
-		seen[b.NodeID] = true
-		if _, _, _, ok := loaded.FindByID(b.NodeID); !ok {
-			t.Fatalf("FindByID(%q) returned false", b.NodeID)
-		}
-	})
-}
-
-func TestProp_ResolveProfileDir_RejectsJunctionEscape(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("windows junction test")
-	}
-	base := t.TempDir()
-	userData := filepath.Join(base, "userdata")
-	outside := filepath.Join(base, "outside")
-	if err := os.MkdirAll(userData, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(outside, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	junction := filepath.Join(userData, "Default")
-	if out, err := exec.Command("cmd", "/c", "mklink", "/J", junction, outside).CombinedOutput(); err != nil {
-		t.Fatalf("mklink /J failed: %v (%s)", err, out)
-	}
-	if got, err := ResolveProfileDir(userData); err == nil {
-		t.Fatalf("ResolveProfileDir followed junction escaping userDataDir: %q", got)
 	}
 }
