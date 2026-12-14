@@ -53,8 +53,7 @@ dev_mode:
       type: primary
       exit_policy: shutdown
 
-# File Associations
-# More information at: https://v3.wails.io/noit/done/yet
+# File Associations (unused)
 fileAssociations:
 #  - ext: wails
 #    name: Wails

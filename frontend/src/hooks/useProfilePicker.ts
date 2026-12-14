@@ -4,10 +4,11 @@
 // confirms. Owns only the picker state; the form dialog keeps
 // rendering the picker from these values.
 /** @jsxRuntime automatic */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { InstanceService } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { ProfilePickerState } from "../components/instances/ProfilePickerDialog";
 import { errText } from "../lib/errors";
+import { createSeqGuard } from "../lib/seqGuard";
 
 export interface ProfilePicker {
   profilePicker: ProfilePickerState | null;
@@ -26,16 +27,26 @@ export function useProfilePicker(formOpen: boolean): ProfilePicker {
   const [pickerBusy, setPickerBusy] = useState(false);
   const [profileNote, setProfileNote] = useState<string | null>(null);
   const [appliedProfileName, setAppliedProfileName] = useState<string | null>(null);
+  const formOpenRef = useRef(formOpen);
+  formOpenRef.current = formOpen;
+  const reqGuard = useRef(createSeqGuard()).current;
 
-  // The picker list is fetched fresh on every open attempt: if no
-  // unbound instance file exists right now, the dialog does not
-  // open at all and the form keeps its current value.
+  useEffect(() => {
+    if (!formOpen) {
+      reqGuard.invalidate();
+      setProfilePicker(null);
+      setPickerBusy(false);
+    }
+  }, [formOpen, reqGuard]);
+
   const openProfilePicker = async (currentProfileName: string) => {
-    if (!formOpen) return;
+    if (!formOpenRef.current) return;
+    const seq = reqGuard.next();
     setProfileNote(null);
     setPickerBusy(true);
     try {
       const list = await InstanceService.ListAvailableProfiles();
+      if (!formOpenRef.current || !reqGuard.isCurrent(seq)) return;
       const options = list ?? [];
       if (options.length === 0) {
         setProfileNote("目前没有未绑定的实例文件。");
@@ -46,9 +57,10 @@ export function useProfilePicker(formOpen: boolean): ProfilePicker {
         picked: options.some((o) => o.name === currentProfileName) ? currentProfileName : "",
       });
     } catch (err) {
+      if (!formOpenRef.current || !reqGuard.isCurrent(seq)) return;
       setProfileNote(`获取实例文件列表失败：${errText(err)}`);
     } finally {
-      setPickerBusy(false);
+      if (reqGuard.isCurrent(seq)) setPickerBusy(false);
     }
   };
 

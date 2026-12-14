@@ -70,13 +70,20 @@ func (s *System) SetCapacityLimit(bytes int64) (int64, error) {
 
 // EnforceCapacity brings the total log size within the configured
 // limit by deleting the oldest closed (rotated) files across all
-// categories. Concurrent invocations are coalesced.
+// categories. Explicit calls wait for any in-flight enforcement so a
+// user-requested limit reduction is never silently skipped.
 func (s *System) EnforceCapacity() error {
+	return s.enforceCapacity(true)
+}
+
+func (s *System) enforceCapacity(wait bool) error {
 	if s == nil {
 		return nil
 	}
-	if !s.enforceSem.TryLock() {
-		return nil // another enforcement is already running
+	if wait {
+		s.enforceSem.Lock()
+	} else if !s.enforceSem.TryLock() {
+		return nil // background enforcement coalesced
 	}
 	defer s.enforceSem.Unlock()
 	limit := s.CapacityLimit()
@@ -113,13 +120,20 @@ func (s *System) EnforceCapacity() error {
 		}
 		return closed[i].cat < closed[j].cat
 	})
+	var firstErr error
 	for _, cf := range closed {
 		if total <= limit {
 			break
 		}
-		if s.writers[cf.cat].deleteClosed(cf.name) {
+		deleted, err := s.writers[cf.cat].deleteClosed(cf.name)
+		if deleted {
 			total -= cf.size
+		} else if err != nil && firstErr == nil {
+			firstErr = err
 		}
+	}
+	if total > limit && firstErr != nil {
+		return fmt.Errorf("清理历史日志文件失败：%w", firstErr)
 	}
 	return nil
 }
@@ -137,7 +151,7 @@ func (s *System) enforceThrottled() {
 	s.lastEnforce = now
 	s.capMu.Unlock()
 	if s.TotalBytes() > s.CapacityLimit() {
-		_ = s.EnforceCapacity()
+		_ = s.enforceCapacity(false)
 	}
 }
 
@@ -151,19 +165,19 @@ func (w *categoryWriter) currentName() string {
 // deleteClosed removes a rotated file of this category. It refuses
 // the file currently being written and reports whether a file was
 // actually removed.
-func (w *categoryWriter) deleteClosed(name string) bool {
+func (w *categoryWriter) deleteClosed(name string) (bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed || name == w.curName {
-		return false
+		return false, nil
 	}
 	if err := os.Remove(filepath.Join(w.dir, name)); err != nil {
 		if os.IsNotExist(err) {
-			return false
+			return false, nil
 		}
 		w.cleanupErr = err
 		w.cleanupErrN++
-		return false
+		return false, err
 	}
-	return true
+	return true, nil
 }

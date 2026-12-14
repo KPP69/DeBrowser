@@ -2,83 +2,49 @@ package service
 
 import (
 	"bytes"
-	"encoding/json"
-	"fmt"
 	"regexp"
 )
 
-// Path redaction for the log exports (Stage 5B review fix).
-//
-// Log files written before the startup record stopped carrying
-// absolute paths — and error messages generated anywhere in the
-// program — can still contain the user's filesystem layout. Since
-// log ZIPs leave the machine, every log file passes through
-// redactPaths IN MEMORY at export time; the bytes on disk are
-// never modified. The redacted bytes are what get validated,
-// scanned, hashed and archived, so the manifest describes exactly
-// what ships.
-//
-// The patterns are structural rather than tied to specific field
-// names or directories:
-//
-//   - Windows drive paths, with single or JSON-escaped (doubled)
-//     separators and either slash direction: C:\Users\…,
-//     D:/Private/…, and C:\\Users\\… as it appears in raw JSON text.
-//   - UNC paths: \\server\share\… (and its JSON-escaped form).
-//   - Unix-style absolute paths: /home/…, /Users/…, /tmp/…, …
-//
-// A segment may contain spaces (e.g. "Application Support") only
-// when another segment follows it, so trailing prose after a path
-// ("… plus other text") is not swallowed. URLs are safe: a drive
-// or root match must start at a value boundary, so a scheme like
-// "https://" is never mistaken for a path, and dates/times contain
-// neither a leading slash nor a drive prefix.
 const redactedPath = "[REDACTED_PATH]"
 
 var (
-	// pathAtom is one path segment without spaces. The charset
-	// excludes every character that can terminate a path inside
-	// JSON text or an error message, so matches end cleanly.
 	pathAtom = `[^\s"\\/:*?<>|]+`
-	// spaceSeg is a segment containing spaces ("Application
-	// Support"); it is only used in a non-final position.
+	// spaceSeg is used only in non-final positions so trailing prose is not swallowed.
 	spaceSeg = pathAtom + `(?: ` + pathAtom + `)+`
-	// seg is any non-final segment.
-	seg = `(?:` + pathAtom + `|` + spaceSeg + `)`
-	// boundary is what may precede a path: start of data, JSON
-	// punctuation, whitespace or an opening bracket — never a word
-	// character, so matches cannot start inside a word or a URL.
+	seg      = `(?:` + pathAtom + `|` + spaceSeg + `)`
+	// boundary prevents matches from starting mid-word or inside a URL scheme.
 	boundary = `(^|[\s"'(=\x60])`
 
-	uncPathRe = regexp.MustCompile(`\\{2,4}(?:` + seg + `(?:\\{1,2}|/))*` + pathAtom)
-	winPathRe = regexp.MustCompile(boundary + `[A-Za-z]:(?:\\{1,2}|/)(?:` + seg + `(?:\\{1,2}|/))*` + pathAtom)
-	// A bare drive root like "C:\" with nothing after it.
+	// UNC and Unix patterns require >=2 segments so JSON-escaped relative paths
+	// and single-segment HTTP routes (e.g. "GET /version") are preserved.
+	uncPathRe  = regexp.MustCompile(boundary + `\\{2,4}` + pathAtom + `(?:\\{1,2}|/)(?:` + seg + `(?:\\{1,2}|/))*` + pathAtom)
+	winPathRe  = regexp.MustCompile(boundary + `[A-Za-z]:(?:\\{1,2}|/)(?:` + seg + `(?:\\{1,2}|/))*` + pathAtom)
 	winRootRe  = regexp.MustCompile(boundary + `[A-Za-z]:(?:\\{1,2}|/)`)
-	unixPathRe = regexp.MustCompile(boundary + `/(?:` + seg + `/)*` + pathAtom)
+	unixPathRe = regexp.MustCompile(boundary + `/` + seg + `/(?:` + seg + `/)*` + pathAtom)
+
+	redactedPathRepl = []byte("$1" + redactedPath)
+	doubleBackslash  = []byte(`\\`)
 )
 
-// redactPaths replaces every absolute-path-shaped substring of
-// data with a stable placeholder. Non-path content — URLs,
-// timestamps, ordinary prose — is preserved.
+// redactPaths replaces absolute-path-shaped substrings (Windows drive, UNC, and
+// Unix paths, including JSON-escaped separators) in memory at export time without
+// altering on-disk logs, while preserving URLs, timestamps, and ordinary prose.
 func redactPaths(data []byte) []byte {
-	out := uncPathRe.ReplaceAll(data, []byte(redactedPath))
-	out = winPathRe.ReplaceAll(out, []byte("$1"+redactedPath))
-	out = winRootRe.ReplaceAll(out, []byte("$1"+redactedPath))
-	out = unixPathRe.ReplaceAll(out, []byte("$1"+redactedPath))
-	return out
-}
-
-// validateJSONLines verifies that data is well-formed JSON Lines:
-// every non-empty line must be valid JSON. Exported logs keep
-// their format guarantee — redaction must never corrupt a record.
-func validateJSONLines(data []byte) error {
-	for i, line := range bytes.Split(data, []byte("\n")) {
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		if !json.Valid(line) {
-			return fmt.Errorf("第 %d 行不是合法的 JSON 记录", i+1)
-		}
+	hasSlash := bytes.IndexByte(data, '/') >= 0
+	hasBackslash := bytes.IndexByte(data, '\\') >= 0
+	if !hasSlash && !hasBackslash {
+		return data
 	}
-	return nil
+	out := data
+	if hasBackslash && bytes.Contains(out, doubleBackslash) {
+		out = uncPathRe.ReplaceAll(out, redactedPathRepl)
+	}
+	if bytes.IndexByte(out, ':') >= 0 {
+		out = winPathRe.ReplaceAll(out, redactedPathRepl)
+		out = winRootRe.ReplaceAll(out, redactedPathRepl)
+	}
+	if hasSlash {
+		out = unixPathRe.ReplaceAll(out, redactedPathRepl)
+	}
+	return out
 }

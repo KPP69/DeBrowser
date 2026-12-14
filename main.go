@@ -61,10 +61,30 @@ func run() error {
 		return fmt.Errorf("configuration: %w", err)
 	}
 
+	// Single-instance protection, scoped to this portable folder,
+	// runs BEFORE opening the logging system or database so a second
+	// launch never opens, writes to, or trims the running instance's
+	// active log files.
+	lock, err := singleinstance.Acquire(cfg.Layout.InstanceLock)
+	if err != nil {
+		var already *singleinstance.AlreadyRunningError
+		if errors.As(err, &already) {
+			if serr := singleinstance.SignalActivation(cfg.Layout.ActivationFile); serr != nil {
+				fmt.Fprintf(os.Stderr, "debrowser: signal activation failed: %v\n", serr)
+			}
+			fmt.Fprintf(os.Stderr, "DeBrowser 已在运行（进程 %d），已尝试唤起现有窗口。\n", already.PID)
+			return nil
+		}
+		return err
+	}
+	defer func() {
+		_ = lock.Release()
+	}()
+
 	// The logging system (Stage 5B: run/operation/error categories)
-	// is initialized before the database and services, and closed
-	// last — this deferred close runs after the explicit database
-	// close below, preserving the drain → database → log order.
+	// is initialized after taking the single-instance lock and before
+	// the database and services, and closed after the explicit database
+	// close below, preserving the drain → database → log → lock order.
 	logSystem, err := logging.NewSystem(cfg)
 	if err != nil {
 		return err
@@ -84,31 +104,6 @@ func run() error {
 	// log files leave the machine in log exports, and
 	// absolute paths disclose the user's directory layout.
 	logger.Info("starting debrowser")
-
-	// Single-instance protection, scoped to this portable folder.
-	// A second launch never touches the database: it asks the
-	// running instance to focus its window and exits successfully.
-	lock, err := singleinstance.Acquire(cfg.Layout.InstanceLock)
-	if err != nil {
-		var already *singleinstance.AlreadyRunningError
-		if errors.As(err, &already) {
-			if serr := singleinstance.SignalActivation(cfg.Layout.ActivationFile); serr != nil {
-				logger.Warn("could not signal the running instance", "error", serr)
-			}
-			logger.Info("another instance is already running; activation signaled",
-				"pid", already.PID)
-			fmt.Fprintf(os.Stderr, "DeBrowser 已在运行（进程 %d），已尝试唤起现有窗口。\n", already.PID)
-			return nil
-		}
-		_ = failStart("获取单实例锁失败", err)
-		logger.Error("single-instance lock failed", "error", err)
-		return err
-	}
-	defer func() {
-		if rerr := lock.Release(); rerr != nil {
-			logger.Warn("release instance lock failed", "error", rerr)
-		}
-	}()
 
 	db, err := database.OpenWithOptions(cfg.Layout.DatabaseFile, database.Options{
 		BackupDir: cfg.Layout.Backups,
@@ -154,6 +149,7 @@ func run() error {
 		logger.Error("instance service failed", "error", err)
 		return failStart("初始化实例服务失败", err)
 	}
+	defer func() { _ = instanceService.ServiceShutdown() }()
 	browserService := service.NewBrowserService(db, cfg.Layout, logger)
 	bookmarkService := service.NewBookmarkService(db, instanceService, logger)
 

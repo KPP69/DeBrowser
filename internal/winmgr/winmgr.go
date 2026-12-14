@@ -1,72 +1,36 @@
-// Package winmgr owns every native window operation
-// multi-instance synchronization needs: finding an instance's
-// top-level browser window, reading and applying window
-// geometry without stealing focus, and arranging windows on a
-// chosen monitor. It is the only package that talks to the
-// Win32 window APIs.
-//
-// Rules:
-//   - A window is only ever operated on after verifying it
-//     belongs to the expected process (owner PID checked at
-//     the point of use; callers additionally verify process
-//     creation time through the instance runtime).
-//   - Geometry changes use SetWindowPos with SWP_NOACTIVATE |
-//     SWP_NOZORDER | SWP_NOOWNERZORDER: they never activate a
-//     window and never change Z-order or TOPMOST state.
-//   - State changes (maximize / restore / full placement) go
-//     through SetWindowPlacement. That API is documented to
-//     show the window; whether it also moves the foreground is
-//     a Windows behaviour this package does NOT claim to
-//     guarantee — callers surface that limitation.
-//   - Two coordinate systems are kept strictly apart:
-//     WINDOWPLACEMENT rectangles are workspace coordinates and
-//     only ever travel between GetWindowPlacement and
-//     SetWindowPlacement; SetWindowPos takes screen
-//     coordinates, sourced from GetWindowRect or monitor
-//     work areas. The two are never mixed.
+// Package winmgr owns native window operations for multi-instance sync:
+// locating a browser window by verified owner PID, reading/applying geometry
+// without stealing focus (SetWindowPos + SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER),
+// applying workspace-coordinate WINDOWPLACEMENT, and tiling windows on a monitor.
 package winmgr
 
-import (
-	"errors"
-	"fmt"
-)
-
-// ErrUnsupported marks window operations on non-Windows
-// platforms.
-var ErrUnsupported = errors.New("当前平台不支持窗口管理")
+import "fmt"
 
 var (
 	errNoWindow        = fmt.Errorf("未找到实例的浏览器窗口")
 	errAmbiguousWindow = fmt.Errorf("实例存在多个候选窗口，无法唯一确认主窗口")
 )
 
-// Rect is a window rectangle. Which coordinate system it is in
-// depends on where it came from (see package rules).
+// Rect is a window rectangle; whether it is in screen or workspace coordinates
+// depends on the API producing or consuming it (never mix the two).
 type Rect struct {
-	X      int32
-	Y      int32
-	Width  int32
-	Height int32
+	X, Y, Width, Height int32
 }
 
-// Point is a 2D point (minimized/maximized position in a
-// placement).
+// Point is a 2D coordinate (minimized/maximized position in a Placement).
 type Point struct {
-	X int32
-	Y int32
+	X, Y int32
 }
 
-// ShowCmd values mirror SW_SHOWNORMAL / SW_SHOWMINIMIZED /
-// SW_SHOWMAXIMIZED.
+// ShowCmd values mirror Win32 SW_SHOWNORMAL / SW_SHOWMINIMIZED / SW_SHOWMAXIMIZED.
 const (
 	ShowNormal    = 1
 	ShowMinimized = 2
 	ShowMaximized = 3
 )
 
-// Placement mirrors the full Win32 WINDOWPLACEMENT state of a
-// window. NormalRect is in WORKSPACE coordinates: it is only
-// meaningful to SetWindowPlacement, never to SetWindowPos.
+// Placement mirrors Win32 WINDOWPLACEMENT. NormalRect is in workspace coordinates
+// and is only valid with SetPlacement, never SetWindowRect.
 type Placement struct {
 	NormalRect  Rect
 	MinPosition Point
@@ -75,8 +39,7 @@ type Placement struct {
 	Flags       uint32
 }
 
-// Monitor describes one display's work area in SCREEN
-// coordinates.
+// Monitor describes one display's work area in screen coordinates and DPI.
 type Monitor struct {
 	ID        int
 	Primary   bool
@@ -85,43 +48,46 @@ type Monitor struct {
 	DeviceKey string
 }
 
-// PlacementsEqual reports whether two placements describe the
-// same window state.
+// WindowInfo describes one visible top-level window of a process, used for
+// main-window disambiguation.
+type WindowInfo struct {
+	HWND      uintptr
+	ClassName string
+	Title     string
+	Area      int64
+}
+
+// PlacementsEqual reports whether two Placement values are identical.
 func PlacementsEqual(a, b Placement) bool { return a == b }
 
-// GetPlacement reads the window's full placement.
+// GetPlacement reads a window's Win32 WINDOWPLACEMENT (workspace coordinates).
 func GetPlacement(hwnd uintptr) (Placement, error) { return getPlacement(hwnd) }
 
-// SetPlacement applies a full placement (state + workspace
-// rectangle). See the package rules for the foreground
-// limitation of state changes.
+// SetPlacement applies a WINDOWPLACEMENT via SetWindowPlacement (workspace
+// coordinates). Used for state changes (maximize/restore); whether Windows
+// changes foreground focus is a platform limitation.
 func SetPlacement(hwnd uintptr, p Placement) error { return setPlacement(hwnd, p) }
 
-// WindowScreenRect returns the window's actual rectangle in
-// SCREEN coordinates (GetWindowRect).
+// WindowScreenRect returns a window's bounding rectangle in screen coordinates.
 func WindowScreenRect(hwnd uintptr) (Rect, error) { return windowScreenRect(hwnd) }
 
-// SetWindowRect moves/resizes a window to a SCREEN-coordinate
-// rectangle without activating it or changing its Z-order.
+// SetWindowRect moves/resizes a window to a screen-coordinate rectangle without
+// activating it or changing its Z-order (SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER).
 func SetWindowRect(hwnd uintptr, r Rect) error { return setWindowRect(hwnd, r) }
 
-// WindowOwnerPID returns the PID owning the window, or 0 when
-// the window is invalid.
+// WindowOwnerPID returns the PID owning hwnd, or 0 if the window is invalid.
 func WindowOwnerPID(hwnd uintptr) int { return windowOwnerPID(hwnd) }
 
-// ListMonitors enumerates displays with work areas and DPI.
+// ListMonitors enumerates displays with screen-coordinate work areas and DPI.
 func ListMonitors() ([]Monitor, error) { return listMonitors() }
 
-// PlanWindowMirror decides how a follower window follows the
-// master's window state, keeping the two coordinate systems
-// apart:
-//   - both normal: mirror the master's actual SCREEN rectangle
-//     through the non-activating geometry path;
-//   - master minimized: do nothing (minimizing is not mirrored
-//     in the first version);
-//   - anything else (a state change is involved): apply the
-//     master's full placement through SetWindowPlacement,
-//     whose foreground behaviour is a documented limitation.
+// ListProcessWindows returns the visible top-level windows owned by pid.
+func ListProcessWindows(pid int) ([]WindowInfo, error) { return listProcessWindows(pid) }
+
+// PlanWindowMirror decides how a follower window mirrors the master while
+// keeping workspace (WINDOWPLACEMENT) and screen (SetWindowPos) coordinates apart:
+// master minimized is a no-op; both normal mirrors masterScreen non-activating;
+// any state change applies master's full Placement.
 func PlanWindowMirror(master Placement, masterScreen Rect, follower Placement) (screen *Rect, placement *Placement) {
 	if master.ShowCmd == ShowMinimized {
 		return nil, nil
@@ -134,12 +100,9 @@ func PlanWindowMirror(master Placement, masterScreen Rect, follower Placement) (
 	return nil, &p
 }
 
-// PlanArrange decides how one window reaches a target SCREEN
-// rectangle during auto-arrange:
-//   - already normal: apply the target directly as geometry;
-//   - maximized/minimized: first restore the window to normal
-//     using its OWN placement (workspace coordinates, never
-//     the target), then apply the target as screen geometry.
+// PlanArrange decides how one window reaches a target screen rectangle:
+// already normal applies target directly (no-op if equal); maximized/minimized
+// restores to normal using its own workspace Placement first, then applies target.
 func PlanArrange(current Placement, currentScreen Rect, target Rect) (restore *Placement, screen *Rect) {
 	if current.ShowCmd == ShowNormal {
 		if currentScreen == target {
@@ -154,9 +117,7 @@ func PlanArrange(current Placement, currentScreen Rect, target Rect) (restore *P
 	return &own, &r
 }
 
-// ArrangeRects splits a work area into near-equal tiles for n
-// windows, row-major. Pure layout math shared by the service
-// and its tests.
+// ArrangeRects splits work into near-equal row-major tiles for n windows.
 func ArrangeRects(work Rect, n int) []Rect {
 	if n <= 0 {
 		return nil
@@ -168,8 +129,7 @@ func ArrangeRects(work Rect, n int) []Rect {
 	rows := (n + cols - 1) / cols
 	out := make([]Rect, 0, n)
 	for i := 0; i < n; i++ {
-		c := int32(i % cols)
-		r := int32(i / cols)
+		c, r := int32(i%cols), int32(i/cols)
 		x0 := work.X + c*work.Width/int32(cols)
 		x1 := work.X + (c+1)*work.Width/int32(cols)
 		y0 := work.Y + r*work.Height/int32(rows)
@@ -179,28 +139,10 @@ func ArrangeRects(work Rect, n int) []Rect {
 	return out
 }
 
-// WindowInfo describes one visible top-level window of a
-// process, for identity disambiguation.
-type WindowInfo struct {
-	HWND      uintptr
-	ClassName string
-	Title     string
-	Area      int64
-}
-
-// ListProcessWindows returns the visible top-level windows
-// owned by the process, with class and title.
-func ListProcessWindows(pid int) ([]WindowInfo, error) { return listProcessWindows(pid) }
-
-// chromiumMainWindowClass is the window class Chromium uses
-// for its top-level browser windows.
 const chromiumMainWindowClass = "Chrome_WidgetWin_1"
 
-// PickMainWindow uniquely identifies a process's main browser
-// window: exactly one Chromium-class top-level window wins;
-// with no Chromium-class window, a single candidate wins;
-// anything else is ambiguous and returns an error — the first
-// window is never guessed.
+// PickMainWindow uniquely identifies a process's main browser window;
+// ambiguous candidates always return an error rather than guessing.
 func PickMainWindow(wins []WindowInfo) (uintptr, error) {
 	var chromium []WindowInfo
 	for _, w := range wins {

@@ -33,7 +33,7 @@ type Settings struct {
 	LogCapacityBytes int64 `json:"logCapacityBytes,omitempty"`
 }
 
-// Default returns the first-run settings: Simplified Chinese, dark.
+// Default returns the first-run settings: Simplified Chinese, light.
 func Default() Settings {
 	return Settings{Theme: ThemeLight}
 }

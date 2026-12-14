@@ -114,12 +114,28 @@ func checkedProfileDir(userDataDir, name string) (string, error) {
 	if filepath.Dir(dir) != filepath.Clean(userDataDir) {
 		return "", fmt.Errorf("chromebookmarks: profile directory %q escapes the user data directory", name)
 	}
-	info, err := os.Stat(dir)
+	// Reject symlinks/reparse points via Lstat and verify with EvalSymlinks that
+	// neither a Windows junction nor an intermediate link escapes userDataDir.
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return "", fmt.Errorf("chromebookmarks: profile directory %q: %w", name, err)
 	}
+	if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return "", fmt.Errorf("chromebookmarks: profile directory %q is a symlink or reparse point", name)
+	}
 	if !info.IsDir() {
 		return "", fmt.Errorf("chromebookmarks: profile directory %q is not a directory", name)
+	}
+	realBase, err := filepath.EvalSymlinks(userDataDir)
+	if err != nil {
+		return "", fmt.Errorf("chromebookmarks: resolve user data directory: %w", err)
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", fmt.Errorf("chromebookmarks: resolve profile directory %q: %w", name, err)
+	}
+	if filepath.Dir(realDir) != filepath.Clean(realBase) {
+		return "", fmt.Errorf("chromebookmarks: profile directory %q escapes the user data directory", name)
 	}
 	return dir, nil
 }

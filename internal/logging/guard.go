@@ -2,28 +2,16 @@ package logging
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
 	"unicode/utf8"
 )
 
-// The guard handler is the log pipeline's safety net. The primary
-// protection is by construction — audit records are built from a
-// fixed field whitelist (see System.Audit) and services never pass
-// business objects to the logger — but any attribute that still
-// reaches the run/error logs passes through here:
-//
-//   - attributes whose key names a credential-bearing field are
-//     dropped outright (never written in any form);
-//   - error values are reduced to a scrubbed string (URL userinfo,
-//     key=value secrets and long token-like runs removed, length
-//     capped).
-//
-// Dropping is deliberate: a missing debug attribute is harmless,
-// while a leaked credential in a log file — which a log export
-// copies out of the machine — is not.
-
+// deniedAttrKeys lists exact attribute keys dropped by guardHandler (credential
+// fields and filesystem paths that must not leak into exportable logs).
+// Substring matches from sensitiveMetaKeyParts are also dropped in sanitizeAttr.
 var deniedAttrKeys = map[string]bool{
 	"password": true, "passwd": true, "pwd": true,
 	"secret": true, "secrets": true, "secret_ref": true, "secretref": true,
@@ -36,11 +24,6 @@ var deniedAttrKeys = map[string]bool{
 	"config": true, "config_json": true, "configjson": true,
 	"apikey": true, "api_key": true, "api-key": true,
 	"vault": true, "envelope": true, "blob": true,
-	// Filesystem locations: absolute paths disclose the user's
-	// directory layout and must not reach log files (log export
-	// exports leave the machine). Error TEXT can still contain a
-	// path; the export pipeline redacts those (see the log export
-	// service), but path-valued attributes stop here.
 	"dir": true, "path": true, "file": true, "filename": true,
 	"root": true, "datadir": true, "data_dir": true,
 	"profile_dir": true, "userdatadir": true, "database": true,
@@ -49,22 +32,90 @@ var deniedAttrKeys = map[string]bool{
 var (
 	urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
 	kvSecretRe    = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[-_ ]?key)\s*[:=]\s*[^\s,;]+`)
+	bearerRe      = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
 	longTokenRe   = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
 )
 
-// ScrubErrorText reduces an error message to a log-safe string.
+func toLowerASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= 'A' && c <= 'Z' {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
+// containsFoldASCII reports whether s contains needle (which must be lowercase ASCII)
+// using case-insensitive ASCII matching, without allocating.
+func containsFoldASCII(s, needle string) bool {
+	n := len(needle)
+	if n == 0 || len(s) < n {
+		return false
+	}
+	for i := 0; i <= len(s)-n; i++ {
+		match := true
+		for j := 0; j < n; j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func isSensitiveMetaKey(key string) bool {
+	lk := toLowerASCII(key)
+	for _, part := range sensitiveMetaKeyParts {
+		if strings.Contains(lk, part) {
+			return true
+		}
+	}
+	return false
+}
+
+// scrubCredentials removes explicit credential patterns (URL userinfo,
+// key=value secrets, Bearer tokens) from any free-text string.
+func scrubCredentials(s string) string {
+	if s == "" {
+		return ""
+	}
+	if strings.IndexByte(s, '@') >= 0 && strings.Contains(s, "://") {
+		s = urlUserinfoRe.ReplaceAllString(s, "$1***@")
+	}
+	if strings.ContainsAny(s, ":=") {
+		s = kvSecretRe.ReplaceAllString(s, "$1=***")
+	}
+	if len(s) >= 15 && containsFoldASCII(s, "bearer") {
+		s = bearerRe.ReplaceAllString(s, "${1}***")
+	}
+	return s
+}
+
+// ScrubErrorText reduces an error message to a log-safe string by stripping
+// explicit credentials, masking 48+ char token-like runs, and capping length
+// at 512 bytes on a valid UTF-8 boundary.
 func ScrubErrorText(s string) string {
-	s = urlUserinfoRe.ReplaceAllString(s, "$1***@")
-	s = kvSecretRe.ReplaceAllString(s, "$1=***")
-	s = longTokenRe.ReplaceAllString(s, "***")
+	if s == "" {
+		return ""
+	}
+	s = scrubCredentials(s)
+	if len(s) >= 48 {
+		s = longTokenRe.ReplaceAllString(s, "***")
+	}
 	if len(s) > 512 {
 		s = truncateUTF8(s, 512) + "…"
 	}
 	return s
 }
 
-// truncateUTF8 returns the longest valid UTF-8 prefix of s whose
-// byte length does not exceed maxBytes.
 func truncateUTF8(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
@@ -76,21 +127,19 @@ func truncateUTF8(s string, maxBytes int) string {
 	return s[:i]
 }
 
-// sanitizeAttr filters one attribute; ok=false drops it.
+// sanitizeAttr drops denied or sensitive-substring keys and scrubs remaining
+// values before they reach the log files. KindAny values are either scrubbed as
+// errors or formatted and credential-scrubbed so arbitrary structs/types cannot
+// smuggle credentials into logs.
 func sanitizeAttr(a slog.Attr) (slog.Attr, bool) {
-	key := strings.ToLower(a.Key)
-	if deniedAttrKeys[key] {
+	key := toLowerASCII(a.Key)
+	if deniedAttrKeys[key] || isSensitiveMetaKey(key) {
 		return slog.Attr{}, false
 	}
 	v := a.Value.Resolve()
 	switch v.Kind() {
 	case slog.KindGroup:
-		var kept []slog.Attr
-		for _, sub := range v.Group() {
-			if sa, ok := sanitizeAttr(sub); ok {
-				kept = append(kept, sa)
-			}
-		}
+		kept := sanitizeAttrs(v.Group())
 		if len(kept) == 0 {
 			return slog.Attr{}, false
 		}
@@ -99,12 +148,12 @@ func sanitizeAttr(a slog.Attr) (slog.Attr, bool) {
 		if err, isErr := v.Any().(error); isErr {
 			return slog.Attr{Key: a.Key, Value: slog.StringValue(ScrubErrorText(err.Error()))}, true
 		}
-		return a, true
+		return slog.Attr{Key: a.Key, Value: slog.StringValue(scrubCredentials(fmt.Sprint(v.Any())))}, true
 	case slog.KindString:
 		if key == "error" || key == "err" {
 			return slog.Attr{Key: a.Key, Value: slog.StringValue(ScrubErrorText(v.String()))}, true
 		}
-		return a, true
+		return slog.Attr{Key: a.Key, Value: slog.StringValue(scrubCredentials(v.String()))}, true
 	default:
 		return a, true
 	}
@@ -120,10 +169,7 @@ func sanitizeAttrs(attrs []slog.Attr) []slog.Attr {
 	return out
 }
 
-// guardHandler wraps another handler and sanitizes every record.
-type guardHandler struct {
-	next slog.Handler
-}
+type guardHandler struct{ next slog.Handler }
 
 func newGuardHandler(next slog.Handler) *guardHandler { return &guardHandler{next: next} }
 
@@ -132,7 +178,7 @@ func (h *guardHandler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h *guardHandler) Handle(ctx context.Context, r slog.Record) error {
-	clean := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
+	clean := slog.NewRecord(r.Time, r.Level, scrubCredentials(r.Message), r.PC)
 	r.Attrs(func(a slog.Attr) bool {
 		if sa, ok := sanitizeAttr(a); ok {
 			clean.AddAttrs(sa)
@@ -150,16 +196,13 @@ func (h *guardHandler) WithGroup(name string) slog.Handler {
 	return &guardHandler{next: h.next.WithGroup(name)}
 }
 
-// teeHandler fans records out to the run handler and, for errors,
-// additionally to the error-category handler.
+// teeHandler fans records to run and, for errors, additionally to errs.
 type teeHandler struct {
 	run, errs slog.Handler
 	level     slog.Level
 }
 
-func (h *teeHandler) Enabled(_ context.Context, level slog.Level) bool {
-	return level >= h.level
-}
+func (h *teeHandler) Enabled(_ context.Context, level slog.Level) bool { return level >= h.level }
 
 func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 	err := h.run.Handle(ctx, r)
@@ -179,8 +222,7 @@ func (h *teeHandler) WithGroup(name string) slog.Handler {
 	return &teeHandler{run: h.run.WithGroup(name), errs: h.errs.WithGroup(name), level: h.level}
 }
 
-// renameAttr maps slog's built-in keys onto the Stage 5B record
-// schema: time → timestamp, msg → event.
+// renameAttr maps slog's built-in time/msg keys to the JSONL schema's timestamp/event.
 func renameAttr(_ []string, a slog.Attr) slog.Attr {
 	switch a.Key {
 	case slog.TimeKey:

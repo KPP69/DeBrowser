@@ -1,15 +1,16 @@
 package service
 
-// Proxy node parsing, listing and connectivity testing.
-
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"gopkg.in/yaml.v3"
+	"math"
 	"strings"
 	"sync"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -22,11 +23,7 @@ type parsedNode struct {
 	cfg  map[string]any
 }
 
-// parseProxyNodes extracts the node list from a Clash/Mihomo
-// YAML document (a full configuration or a proxies-only file —
-// both carry the nodes under the same top-level `proxies:`).
-// URI-list / Base64 subscription formats are rejected with a
-// specific message: the core cannot use them either.
+// parseProxyNodes extracts nodes from a Clash/Mihomo YAML document.
 func parseProxyNodes(data []byte) ([]parsedNode, error) {
 	if looksLikeURIList(data) {
 		return nil, fmt.Errorf("该内容是 URI/Base64 格式的订阅，DeBrowser 仅支持 Clash/Mihomo 的 YAML 配置格式")
@@ -43,7 +40,7 @@ func parseProxyNodes(data []byte) ([]parsedNode, error) {
 	if len(doc.Proxies) > proxyMaxNodes {
 		return nil, fmt.Errorf("配置中的节点数量超过上限（%d）", proxyMaxNodes)
 	}
-	seen := map[string]bool{}
+	seen := make(map[string]struct{}, len(doc.Proxies))
 	out := make([]parsedNode, 0, len(doc.Proxies))
 	for _, raw := range doc.Proxies {
 		name, _ := raw["name"].(string)
@@ -51,36 +48,97 @@ func parseProxyNodes(data []byte) ([]parsedNode, error) {
 		if strings.TrimSpace(name) == "" || strings.TrimSpace(typ) == "" {
 			return nil, fmt.Errorf("配置中存在缺少名称或类型的节点，无法导入")
 		}
-		if seen[name] {
+		if _, dup := seen[name]; dup {
 			return nil, fmt.Errorf("配置中存在同名节点「%s」，同一配置内的节点名称必须唯一", name)
 		}
-		seen[name] = true
-		out = append(out, parsedNode{name: name, cfg: raw})
+		norm, err := normalizeYAMLMap(raw)
+		if err != nil {
+			return nil, fmt.Errorf("节点「%s」包含无效配置：%w", name, err)
+		}
+		seen[name] = struct{}{}
+		out = append(out, parsedNode{name: name, cfg: norm})
 	}
 	return out, nil
 }
 
-func looksLikeURIList(data []byte) bool {
-	text := strings.TrimSpace(string(data))
-	if strings.Contains(text, "://") && !strings.Contains(text, "proxies:") {
-		return true
+// normalizeYAMLMap validates/normalizes YAML values in place, allocating only
+// when converting legacy map[any]any maps.
+func normalizeYAMLMap(m map[string]any) (map[string]any, error) {
+	for k, v := range m {
+		nv, changed, err := normalizeYAMLValue(v)
+		if err != nil {
+			return nil, err
+		}
+		if changed {
+			m[k] = nv
+		}
 	}
-	// Base64 blobs decode to URI lists; a YAML document never
-	// consists of one long unbroken token.
-	if !strings.ContainsAny(text, "\n ") && len(text) > 64 {
-		return true
-	}
-	return false
+	return m, nil
 }
 
-// ListNodes returns every imported node across all sources.
+func normalizeYAMLValue(v any) (any, bool, error) {
+	switch x := v.(type) {
+	case map[string]any:
+		_, err := normalizeYAMLMap(x)
+		return x, false, err
+	case map[any]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			ks, ok := k.(string)
+			if !ok {
+				return nil, false, fmt.Errorf("嵌套映射键必须为字符串（遇到 %T）", k)
+			}
+			nv, _, err := normalizeYAMLValue(val)
+			if err != nil {
+				return nil, false, err
+			}
+			out[ks] = nv
+		}
+		return out, true, nil
+	case []any:
+		for i, elem := range x {
+			nv, changed, err := normalizeYAMLValue(elem)
+			if err != nil {
+				return nil, false, err
+			}
+			if changed {
+				x[i] = nv
+			}
+		}
+		return x, false, nil
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil, false, fmt.Errorf("不支持非有限数值（NaN/Inf）")
+		}
+		return x, false, nil
+	default:
+		return v, false, nil
+	}
+}
+
+// looksLikeURIList detects URI-list or Base64 subscription payloads so they can
+// be rejected with a clear message instead of a generic YAML parse error.
+func looksLikeURIList(data []byte) bool {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.HasPrefix(trimmed, []byte("{")) || bytes.Contains(trimmed, []byte("proxies:")) || bytes.Contains(trimmed, []byte(`"proxies":`)) {
+		return false
+	}
+	if bytes.Contains(trimmed, []byte("://")) {
+		return true
+	}
+	return !bytes.ContainsAny(trimmed, "\n ") && len(trimmed) > 64
+}
+
+// ListNodes returns all imported proxy nodes across all sources without
+// exposing raw node credentials or ConfigJSON.
 func (s *ProxyService) ListNodes() ([]NodeView, error) {
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
 	sources, err := s.store.ListProxySources(ctx)
 	if err != nil {
 		return nil, err
 	}
-	names := map[string]string{}
+	names := make(map[string]string, len(sources))
 	for _, src := range sources {
 		names[src.ID] = src.Name
 	}
@@ -90,26 +148,20 @@ func (s *ProxyService) ListNodes() ([]NodeView, error) {
 	}
 	out := make([]NodeView, 0, len(nodes))
 	for _, n := range nodes {
-		var cfg map[string]any
+		var cfg struct {
+			Type string `json:"type"`
+		}
 		_ = json.Unmarshal([]byte(n.ConfigJSON), &cfg)
-		typ, _ := cfg["type"].(string)
 		out = append(out, NodeView{
 			ID: n.ID, SourceID: n.SourceID, SourceName: names[n.SourceID],
-			Name: n.Name, Type: typ,
+			Name: n.Name, Type: cfg.Type,
 		})
 	}
 	return out, nil
 }
 
-// ListBindings returns every instance binding with display
-// names resolved. This is the single binding read both pages
-// use.
-// TestNodes runs a one-off connectivity test for the given
-// nodes through the running core, using the core's native
-// per-proxy delay measurement against one fixed target. It
-// only answers when the user clicks 测速 — nothing runs in
-// the background — and it changes no data: results go back
-// to the caller for display only.
+// TestNodes runs an on-demand connectivity delay test for the given node IDs
+// through the running Mihomo core without mutating stored state.
 func (s *ProxyService) TestNodes(operationID string, nodeIDs []string) ([]NodeTestResultView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.node_test", "proxy_node", "")
 	results, err := s.testNodes(nodeIDs)
@@ -125,34 +177,38 @@ func (s *ProxyService) testNodes(nodeIDs []string) ([]NodeTestResultView, error)
 	if len(nodeIDs) == 0 {
 		return results, nil
 	}
-	// Snapshot what the tests need, then release the lock:
-	// a full run can take seconds and must not stall other
-	// proxy operations behind it.
+	// Snapshot running state and delay hook under s.mu, then release before
+	// running network probes so other proxy operations are not blocked.
 	s.mu.Lock()
 	if err := s.initCoreLocked(); err != nil {
 		s.mu.Unlock()
 		return nil, err
 	}
-	running := s.coreRunningLocked()
-	delay := s.delayNode
+	running, delay := s.coreRunningLocked(), s.delayNode
 	s.mu.Unlock()
 	if !running {
 		return nil, fmt.Errorf("代理核心未启动，无法测速。请先启动代理核心")
 	}
-	ctx := context.Background()
+	ctx, cancel := proxyDBCtx()
+	defer cancel()
+	allNodes, err := s.store.ListProxyNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	existing := make(map[string]bool, len(allNodes))
+	for _, n := range allNodes {
+		existing[n.ID] = true
+	}
 	valid := make([]int, 0, len(nodeIDs))
 	for i, id := range nodeIDs {
-		if _, err := s.store.GetProxyNode(ctx, id); err == nil {
+		if existing[id] {
 			valid = append(valid, i)
-		} // unknown node: result stays not-OK
+		}
 	}
 	runNodeDelayTests(nodeIDs, valid, delay, results)
 	return results, nil
 }
 
-// runNodeDelayTests measures the delay of the nodes at the
-// given result indexes with bounded parallelism and fills
-// their results in place.
 func runNodeDelayTests(nodeIDs []string, indexes []int, delay func(ctx context.Context, coreName string) (int, error), results []NodeTestResultView) {
 	sem := make(chan struct{}, nodeTestConcurrency)
 	var wg sync.WaitGroup
@@ -164,8 +220,7 @@ func runNodeDelayTests(nodeIDs []string, indexes []int, delay func(ctx context.C
 			defer func() { <-sem }()
 			tctx, cancel := context.WithTimeout(context.Background(), time.Duration(nodeTestTimeoutMs)*time.Millisecond+5*time.Second)
 			defer cancel()
-			ms, err := delay(tctx, coreNodeName(nodeIDs[i]))
-			if err == nil {
+			if ms, err := delay(tctx, coreNodeName(nodeIDs[i])); err == nil {
 				results[i].OK = true
 				results[i].DelayMs = ms
 			}

@@ -5,21 +5,19 @@ import { useNotificationStore } from "../../stores/useNotificationStore";
 import { useTopLayer } from "../Modal";
 import { NotificationKindIcon } from "./NotificationToasts";
 
-const ITEM_STATUS_LABEL: Record<string, string> = {
-  success: "成功",
-  failed: "失败",
-  skipped: "跳过",
+const ITEM_STATUS: Record<string, { label: string; cls: string }> = {
+  success: { label: "成功", cls: "text-(--ok)" },
+  failed: { label: "失败", cls: "text-(--danger)" },
+  skipped: { label: "跳过", cls: "text-(--text-faint)" },
 };
 
 function RecordRow({ record }: { record: AppNotification }) {
   const [expanded, setExpanded] = useState(false);
-  const hasItems = !!record.items && record.items.length > 0;
+  const items = record.items ?? [];
   return (
     <div className="border-b border-(--border) px-4 py-3">
       <div className="flex items-start gap-2">
-        <span className="mt-0.5">
-          <NotificationKindIcon kind={record.kind} size={15} />
-        </span>
+        <span className="mt-0.5"><NotificationKindIcon kind={record.kind} size={15} /></span>
         <div className="min-w-0 flex-1">
           <p className="text-sm leading-snug text-(--text-main)">
             {record.summary}
@@ -29,59 +27,35 @@ function RecordRow({ record }: { record: AppNotification }) {
               </span>
             )}
           </p>
-          <p className="mt-0.5 text-xs text-(--text-faint)">
-            {formatNotificationTime(record.createdAt, Date.now())}
-          </p>
-          {record.detail && (
-            <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-(--text-dim)">
-              {record.detail}
-            </p>
-          )}
-          {hasItems && (
-            <button
-              type="button"
-              className="mt-1.5 flex items-center gap-1 text-xs text-(--accent)"
-              onClick={() => setExpanded((v) => !v)}
-            >
+          <p className="mt-0.5 text-xs text-(--text-faint)">{formatNotificationTime(record.createdAt, Date.now())}</p>
+          {record.detail && <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-(--text-dim)">{record.detail}</p>}
+          {items.length > 0 && (
+            <button type="button" className="mt-1.5 flex items-center gap-1 text-xs text-(--accent)" onClick={() => setExpanded((v) => !v)}>
               {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              {expanded ? "收起逐项结果" : `查看逐项结果（${record.items!.length} 项）`}
+              {expanded ? "收起逐项结果" : `查看逐项结果（${items.length} 项）`}
             </button>
           )}
         </div>
       </div>
-      {hasItems && expanded && (
+      {items.length > 0 && expanded && (
         <ul className="mt-2 space-y-1 pl-6">
-          {record.items!.map((item, idx) => (
-            <li key={idx} className="text-xs leading-relaxed text-(--text-dim)">
-              <span className="text-(--text-main)">{item.name}</span>
-              {"："}
-              <span
-                className={
-                  item.status === "failed"
-                    ? "text-(--danger)"
-                    : item.status === "skipped"
-                      ? "text-(--text-faint)"
-                      : "text-(--ok)"
-                }
-              >
-                {ITEM_STATUS_LABEL[item.status]}
-              </span>
-              {item.reason && <span> — {item.reason}</span>}
-            </li>
-          ))}
+          {items.map((item, idx) => {
+            const st = ITEM_STATUS[item.status] ?? ITEM_STATUS.success;
+            return (
+              <li key={idx} className="text-xs leading-relaxed text-(--text-dim)">
+                <span className="text-(--text-main)">{item.name}</span>：
+                <span className={st.cls}>{st.label}</span>
+                {item.reason && <span> — {item.reason}</span>}
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>
   );
 }
 
-/**
- * 通知台：从窗口右侧滑出的覆盖式面板，不改变页面布局与
- * 滚动位置，关闭后页面状态不变。全面显示最近 80 条通知
- * （最新在前），与浮窗共用同一套通知数据，可展开逐项
- * 结果，可一键清空。通知只存在于内存中，不做持久化；
- * 浮窗的消失或关闭不影响这里的通知。
- */
+// 通知台：右侧覆盖抽屉，倒序展示最近 80 条内存通知。
 export default function NotificationCenter() {
   const open = useNotificationStore((s) => s.centerOpen);
   const setCenterOpen = useNotificationStore((s) => s.setCenterOpen);
@@ -92,8 +66,7 @@ export default function NotificationCenter() {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (!isTopLayer()) return;
+      if (e.key !== "Escape" || !isTopLayer()) return;
       e.preventDefault();
       setCenterOpen(false);
     };
@@ -111,20 +84,10 @@ export default function NotificationCenter() {
         <div className="flex shrink-0 items-center gap-2 border-b border-(--border) px-4 py-3">
           <h2 className="text-[15px] font-semibold">通知台</h2>
           <div className="ml-auto flex items-center gap-1">
-            <button
-              type="button"
-              disabled={notifications.length === 0}
-              onClick={clearAll}
-              className="flex items-center gap-1 rounded-md px-2 py-1.5 text-xs text-(--text-dim) hover:bg-(--hover-bg) disabled:opacity-40"
-            >
+            <button type="button" disabled={notifications.length === 0} onClick={clearAll} className="flex items-center gap-1 rounded-md px-2 py-1.5 text-xs text-(--text-dim) hover:bg-(--hover-bg) disabled:opacity-40">
               <Trash2 size={13} /> 清空
             </button>
-            <button
-              type="button"
-              aria-label="关闭通知台"
-              onClick={() => setCenterOpen(false)}
-              className="rounded-md p-1.5 text-(--text-dim) hover:bg-(--hover-bg)"
-            >
+            <button type="button" aria-label="关闭通知台" onClick={() => setCenterOpen(false)} className="rounded-md p-1.5 text-(--text-dim) hover:bg-(--hover-bg)">
               <X size={16} />
             </button>
           </div>

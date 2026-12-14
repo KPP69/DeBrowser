@@ -62,9 +62,11 @@ type categoryWriter struct {
 	cleanupErrN int
 
 	// onThreshold, when set, is invoked (outside the writer lock)
-	// every 128 writes; the System uses it for global capacity
-	// enforcement.
+	// every 128 writes; onRoll is invoked on every volume rollover
+	// so newly closed volumes are immediately eligible for global
+	// capacity enforcement.
 	onThreshold func()
+	onRoll      func()
 }
 
 func newCategoryWriter(dir, prefix string, policy Policy) (*categoryWriter, error) {
@@ -77,7 +79,7 @@ func newCategoryWriterAt(dir, prefix string, policy Policy, now func() time.Time
 		prefix:  prefix,
 		policy:  policy,
 		now:     now,
-		pattern: regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-(\d{4}-\d{2}-\d{2})(?:\.(\d{3}))?\.log$`),
+		pattern: regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-(\d{4}-\d{2}-\d{2})(?:\.(\d{3,}))?\.log$`),
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("logging: create log directory: %w", err)
@@ -236,6 +238,9 @@ func (w *categoryWriter) writeInternal(p []byte) (int, error, func()) {
 	n, err := w.file.Write(p)
 	w.curSize += int64(n)
 	w.writes++
+	if needRoll && w.onRoll != nil {
+		return n, err, w.onRoll
+	}
 	if w.writes%128 == 0 {
 		w.enforceLocked()
 		return n, err, w.onThreshold

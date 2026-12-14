@@ -33,7 +33,7 @@ func TestBookmarkEntriesUseLastUsedProfile(t *testing.T) {
 
 	// 1. Counting reads Profile 1 (the fixture there holds its own
 	// bookmark set, distinct from Default's two).
-	infos, err := bs.ListBookmarkInstances()
+	infos, err := bs.listBookmarkInstances()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestBookmarkEntriesUseLastUsedProfile(t *testing.T) {
 func TestBookmarkEntriesFailWithoutResolvableProfile(t *testing.T) {
 	bs, isvc, _ := bookmarkTestServices(t)
 	inst := makeInstance(t, isvc, "path-b")
-	infos, err := bs.ListBookmarkInstances()
+	infos, err := bs.listBookmarkInstances()
 	if err != nil {
 		t.Fatal(err)
 	}
