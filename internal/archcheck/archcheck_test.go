@@ -403,8 +403,8 @@ func TestCIWorkflowMatchesAgentsDoc(t *testing.T) {
 	}
 	ci := string(ciBytes)
 
-	if strings.Contains(ci, "AGENTS.md section 8") {
-		t.Errorf(".github/workflows/ci.yml cites stale 'AGENTS.md section 8' (testing & quality is section 9)")
+	if m := regexp.MustCompile(`AGENTS\.md section \d+`).FindString(ci); m != "" {
+		t.Errorf(".github/workflows/ci.yml cites stale %q (AGENTS.md has 4 sections; pre-commit checks are in section 3)", m)
 	}
 	if regexp.MustCompile(`branches:\s*\[[^\]]*\bdevelop\b[^\]]*\]`).MatchString(ci) {
 		t.Errorf(".github/workflows/ci.yml references stale 'develop' branch instead of [main, dev, test]")
