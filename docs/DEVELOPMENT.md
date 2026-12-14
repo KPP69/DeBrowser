@@ -62,8 +62,8 @@ npm run build        # tsc + vite build
 
 `npm test` 实际包含两组：
 
-1. `node --test`：`tests/instancesLogic.test.ts`、`tests/bookmarksLogic.test.ts`、`tests/syncLogic.test.ts`、`tests/notifications.test.ts`、`tests/operationResult.test.ts`、`tests/syncCaptureScript.test.mjs`。
-2. `tsx --test tests/ui/*.test.tsx`：弹窗焦点、Esc/Enter、表格、删除确认等组件测试。
+1. `node --test`：`tests/instancesLogic.test.ts`、`tests/bookmarksLogic.test.ts`、`tests/bookmarksLogic.prop.test.ts`、`tests/stateMachines.prop.test.ts`、`tests/syncLogic.test.ts`、`tests/proxyLogic.test.ts`、`tests/notifications.test.ts`、`tests/operationResult.test.ts`、`tests/syncCaptureScript.test.mjs`。
+2. `tsx --test tests/ui/*.test.tsx`：弹窗焦点、IME 组合输入、Esc/Enter、表格、删除确认、异步竞态与前端不变量等组件测试。
 
 新增前端测试文件时，必须同步加入 `frontend/package.json` 的 `test` 脚本清单，否则不会被执行。
 
@@ -94,7 +94,7 @@ cd ..
 
 约定：
 
-- Go 测试必须使用 `t.TempDir()` 的数据库和目录，永不指向真实用户数据。
+- Go 测试必须使用 `t.TempDir()` 的数据库和目录，永不指向真实用户数据；`go test ./...` 自动包含 `internal/archcheck`（9 项架构分层、敏感字段 `json:"-"`、便携路径、迁移编号、前端 token/中文/测试清单、文档链接与 CI 一致性校验）及各包属性/状态机测试（`*_prop_test.go`）；热点性能基线可用 `go test -run=^$ -bench=. -benchmem ./...` 运行。
 - 前端测试文件必须加入 `package.json` 的 test 脚本。
 - 非 Windows 环境无法构建 GUI 包时，用 `GOOS=windows go vet ./...` 和 `GOOS=windows go build ./...` 做交叉校验；Windows 构建需要先生成 `frontend/dist`，完整构建以 CI 为准。
 
@@ -120,7 +120,7 @@ CI 在 GitHub Actions 的 `windows-latest` 上运行，共 17 个步骤：
 16. `wails3 build`（Windows x64）
 17. 上传产物 `DeBrowser-windows-amd64`
 
-触发条件：`main`、`dev`、`develop` 分支的推送，以及所有 Pull Request。**`test` 分支的直接推送目前不在触发列表中**；test 上的改动通过 Pull Request 触发 CI。
+触发条件：`main`、`dev`、`test` 分支的推送，以及所有 Pull Request。
 
 任何内容都不会自动发布；发布是人工批准的步骤。CI 全绿只说明自动化检查通过，不等于 Windows 11 实机验收通过。
 

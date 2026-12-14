@@ -1,9 +1,7 @@
 import { useState } from "react";
 import { AppService } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { useAppStore, type Theme } from "../stores/useAppStore";
-import { notifyError, notifySuccess } from "../stores/useNotificationStore";
-import { newOperationId, recordOperationFeedback } from "../lib/operations";
-import { errText } from "../lib/errors";
+import { runOperation } from "../lib/operations";
 
 const THEME_OPTIONS: { value: Theme; label: string }[] = [
   { value: "light", label: "浅色" },
@@ -35,22 +33,24 @@ export default function SettingsPage() {
   const changeTheme = async (next: Theme) => {
     if (next === theme || saving) return;
     const prev = theme;
-    setSaving(true);
-    setTheme(next);
     const label = THEME_OPTIONS.find((o) => o.value === next)?.label ?? next;
-    const opId = newOperationId();
-    try {
-      await AppService.SaveTheme(opId, next);
-      notifySuccess(`主题已保存：${label}`, { operationId: opId, important: true });
-      recordOperationFeedback(opId, true, `主题已切换并保存：${next}`, "设置", "settings.update_theme");
-    } catch (err: unknown) {
-      setTheme(prev);
-      const message = errText(err);
-      notifyError(`保存主题失败：${message}`, { operationId: opId, important: true });
-      recordOperationFeedback(opId, false, `保存主题失败：${message}`, "设置", "settings.update_theme");
-    } finally {
-      setSaving(false);
-    }
+    const ok = await runOperation(
+      {
+        module: "设置",
+        action: "settings.update_theme",
+        errorPrefix: "保存主题失败：",
+        onStart: () => {
+          setSaving(true);
+          setTheme(next);
+        },
+        onFinally: () => setSaving(false),
+      },
+      async (opId) => {
+        await AppService.SaveTheme(opId, next);
+        return `主题已保存：${label}`;
+      },
+    );
+    if (!ok) setTheme(prev);
   };
 
   return (

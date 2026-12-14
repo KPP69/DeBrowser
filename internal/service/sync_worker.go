@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
@@ -10,13 +9,8 @@ import (
 	"github.com/KPP69/DeBrowser/internal/cdp"
 )
 
-// syncQueue is one follower's bounded event queue with tail
-// coalescing: a pointer move replaces a still-queued tail move
-// for the same source target, and a wheel event merges its
-// deltas into a still-queued tail wheel for the same source
-// (direction and order preserved, latest position kept).
-// Critical events are never silently dropped: when one cannot
-// be queued, push reports overflow and the worker fails.
+// syncQueue is one follower's bounded event queue with tail coalescing for
+// pointermove/wheel events; critical-event overflow fails the follower.
 type syncQueue struct {
 	mu     sync.Mutex
 	items  []PageEvent
@@ -35,8 +29,6 @@ func (q *syncQueue) signal() {
 	}
 }
 
-// push queues one event; overflow=true means a CRITICAL event
-// could not be queued and the follower must fail.
 func (q *syncQueue) push(ev PageEvent) (overflow bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -61,34 +53,41 @@ func (q *syncQueue) push(ev PageEvent) (overflow bool) {
 	return false
 }
 
-// pop removes the head event, waiting briefly for one to
-// arrive. ok=false means "nothing right now".
-func (q *syncQueue) pop(wait time.Duration) (PageEvent, bool) {
-	q.mu.Lock()
-	if len(q.items) > 0 {
-		ev := q.items[0]
-		q.items = q.items[1:]
-		q.mu.Unlock()
-		return ev, true
-	}
-	q.mu.Unlock()
-	select {
-	case <-q.notify:
-	case <-time.After(wait):
-	}
+func (q *syncQueue) tryPop() (PageEvent, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(q.items) == 0 {
 		return PageEvent{}, false
 	}
 	ev := q.items[0]
+	q.items[0] = PageEvent{}
 	q.items = q.items[1:]
+	if len(q.items) == 0 {
+		q.items = q.items[:0]
+	}
 	return ev, true
+}
+
+func (q *syncQueue) notifyCh() <-chan struct{} { return q.notify }
+
+func (q *syncQueue) pop(wait time.Duration) (PageEvent, bool) {
+	if ev, ok := q.tryPop(); ok {
+		return ev, true
+	}
+	if wait <= 0 {
+		return PageEvent{}, false
+	}
+	select {
+	case <-q.notify:
+	case <-time.After(wait):
+	}
+	return q.tryPop()
 }
 
 func (q *syncQueue) clear() {
 	q.mu.Lock()
-	q.items = nil
+	clear(q.items)
+	q.items = q.items[:0]
 	q.mu.Unlock()
 }
 
@@ -98,28 +97,26 @@ func (q *syncQueue) len() int {
 	return len(q.items)
 }
 
-// targetInputs is the pressed-input state of ONE follower
-// target: releases must go to the very target that received
-// the presses, never to an arbitrary mapped target.
 type targetInputs struct {
 	keys    map[string]bool
 	buttons int
 }
 
-// followerWorker owns one follower instance's side of a sync
-// session: its CDP connection, its page tracker, the
-// master→follower target mapping, a bounded coalescing queue
-// and a single serial dispatch goroutine. ALL CDP input —
-// regular dispatch and input releases alike — is issued by
-// that one goroutine, so a release can never race a press.
-// A failure here never touches other followers.
+type targetCreation struct {
+	done   chan struct{}
+	target string
+	err    error
+}
+
+// followerWorker owns one follower's CDP connection, page tracker,
+// master->follower target mapping, bounded queue, and single serial dispatcher.
 type followerWorker struct {
 	id     string
 	client *cdp.Client
 	track  *pageTracker
 
 	queue    *syncQueue
-	control  chan struct{} // input-release requests (buffered 1)
+	control  chan struct{}
 	stopCh   chan struct{}
 	loopDone chan struct{}
 	started  bool
@@ -130,19 +127,13 @@ type followerWorker struct {
 	failMsg  string
 	mapping  map[string]string
 	creating map[string]*targetCreation
-	inputs   map[string]*targetInputs // follower target -> pressed state
+	inputs   map[string]*targetInputs
 
 	masterVP   [2]float64
 	followerVP [2]float64
 	vpKnown    bool
 
 	onFail func(id, reason string)
-}
-
-type targetCreation struct {
-	done   chan struct{}
-	target string
-	err    error
 }
 
 func newFollowerWorker(id string, client *cdp.Client, onFail func(id, reason string)) *followerWorker {
@@ -183,9 +174,6 @@ func (w *followerWorker) failureReason() string {
 	return w.failMsg
 }
 
-// markFailed fails ONLY this follower. It never issues CDP
-// itself: the release of pressed inputs is requested through
-// the control channel and executed by the dispatch goroutine.
 func (w *followerWorker) markFailed(reason string) {
 	w.mu.Lock()
 	if w.failed {
@@ -201,8 +189,6 @@ func (w *followerWorker) markFailed(reason string) {
 	}
 }
 
-// requestRelease asks the dispatch goroutine to release every
-// pressed input on every target. Non-blocking.
 func (w *followerWorker) requestRelease() {
 	select {
 	case w.control <- struct{}{}:
@@ -210,19 +196,13 @@ func (w *followerWorker) requestRelease() {
 	}
 }
 
-// requestPurgeAndRelease drops all queued events and releases
-// pressed inputs (pause semantics: nothing is replayed later).
 func (w *followerWorker) requestPurgeAndRelease() {
 	w.queue.clear()
 	w.requestRelease()
 }
 
-// clearPending drops queued events without releasing inputs.
 func (w *followerWorker) clearPending() { w.queue.clear() }
 
-// enqueue offers an event to the bounded queue. A critical
-// event that cannot be queued fails the follower instead of
-// being silently dropped.
 func (w *followerWorker) enqueue(ev PageEvent) bool {
 	if w.isFailed() {
 		return false
@@ -241,8 +221,6 @@ func (w *followerWorker) mappedTarget(masterTarget string) (string, bool) {
 	return t, ok
 }
 
-// mappedMasterTargets snapshots the master targets this
-// follower currently has counterparts for.
 func (w *followerWorker) mappedMasterTargets() []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -253,29 +231,39 @@ func (w *followerWorker) mappedMasterTargets() []string {
 	return out
 }
 
-func (w *followerWorker) setMapping(masterTarget, followerTarget string) {
+func (w *followerWorker) pairWith(masterTarget, followerTarget string) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.mapping[masterTarget] = followerTarget
+	w.mu.Unlock()
 }
 
 func (w *followerWorker) dropMapping(masterTarget string) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	delete(w.mapping, masterTarget)
+	w.mu.Unlock()
 }
 
-// ensureTarget returns the follower target corresponding to a
-// master target, creating it exactly once even under
-// concurrent triggers: callers share the in-flight creation's
-// outcome. The mapping is recorded only after the new page is
-// attached and ready; a creation that fails midway closes the
-// half-created target so no stray tab is left behind.
+// closeTargetBestEffort uses an independent short-lived context so cleanup of
+// half-created targets still completes even when the caller's ctx is canceled.
+func (w *followerWorker) closeTargetBestEffort(targetID string, forget bool) {
+	cctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_, _ = w.client.Call(cctx, "", "Target.closeTarget", targetIDParam{TargetID: targetID})
+	cancel()
+	if forget {
+		w.track.Forget(targetID)
+	}
+}
+
+// ensureTarget returns the follower target for masterTarget, creating it at
+// most once (single-flight). Writing mapping, removing creating, and closing
+// c.done happen atomically under w.mu so concurrent callers never observe a gap
+// and spawn a duplicate follower tab.
 func (w *followerWorker) ensureTarget(ctx context.Context, masterTarget, url string) (string, error) {
-	if t, ok := w.mappedTarget(masterTarget); ok {
+	w.mu.Lock()
+	if t, ok := w.mapping[masterTarget]; ok {
+		w.mu.Unlock()
 		return t, nil
 	}
-	w.mu.Lock()
 	if c, ok := w.creating[masterTarget]; ok {
 		w.mu.Unlock()
 		select {
@@ -292,6 +280,9 @@ func (w *followerWorker) ensureTarget(ctx context.Context, masterTarget, url str
 	target, err := w.createTarget(ctx, url)
 
 	w.mu.Lock()
+	if err == nil && target != "" {
+		w.mapping[masterTarget] = target
+	}
 	delete(w.creating, masterTarget)
 	c.target, c.err = target, err
 	close(c.done)
@@ -301,11 +292,6 @@ func (w *followerWorker) ensureTarget(ctx context.Context, masterTarget, url str
 
 func (w *followerWorker) createTarget(ctx context.Context, url string) (string, error) {
 	if url == "" {
-		// Never materialize a creation-instant empty URL as
-		// a permanent about:blank tab: the session offers a
-		// target for creation only once its URL is known
-		// (Target.targetInfoChanged). An empty URL here is a
-		// programming error, reported — not guessed.
 		return "", fmt.Errorf("标签页地址尚未就绪")
 	}
 	targetID, err := w.client.CallString(ctx, "", "Target.createTarget", map[string]any{
@@ -317,28 +303,16 @@ func (w *followerWorker) createTarget(ctx context.Context, url string) (string, 
 	actx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := w.track.Attach(actx, targetID); err != nil {
-		// The target exists but could not be taken over:
-		// close it rather than leaving a stray tab behind.
-		cctx, ccancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_, _ = w.client.Call(cctx, "", "Target.closeTarget", map[string]any{"targetId": targetID})
-		ccancel()
+		w.closeTargetBestEffort(targetID, false)
 		return "", err
 	}
 	if err := w.track.WaitReady(actx, targetID); err != nil {
-		cctx, ccancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_, _ = w.client.Call(cctx, "", "Target.closeTarget", map[string]any{"targetId": targetID})
-		ccancel()
+		w.closeTargetBestEffort(targetID, true)
 		return "", err
 	}
 	return targetID, nil
 }
 
-func (w *followerWorker) pairWith(masterTarget, followerTarget string) {
-	w.setMapping(masterTarget, followerTarget)
-}
-
-// sessionFor returns the follower target and session mapped
-// from a master target.
 func (w *followerWorker) sessionFor(masterTarget string) (string, string, bool) {
 	ft, ok := w.mappedTarget(masterTarget)
 	if !ok {
@@ -350,10 +324,10 @@ func (w *followerWorker) sessionFor(masterTarget string) (string, string, bool) 
 
 func (w *followerWorker) setViewports(masterW, masterH, followerW, followerH float64) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.masterVP = [2]float64{masterW, masterH}
 	w.followerVP = [2]float64{followerW, followerH}
 	w.vpKnown = masterW > 0 && masterH > 0 && followerW > 0 && followerH > 0
+	w.mu.Unlock()
 }
 
 func (w *followerWorker) scale(x, y float64) (float64, float64) {
@@ -365,13 +339,8 @@ func (w *followerWorker) scale(x, y float64) (float64, float64) {
 	return x * w.followerVP[0] / w.masterVP[0], y * w.followerVP[1] / w.masterVP[1]
 }
 
-// dispatchLoop is the follower's single serial dispatcher and
-// the ONLY goroutine that issues input commands for this
-// follower. Release requests (control channel) are handled
-// between events, so they can never race a dispatch.
 func (w *followerWorker) dispatchLoop(ctx context.Context) {
 	defer close(w.loopDone)
-	// One follower's internal failure is isolated to that follower.
 	defer func() {
 		if r := recover(); r != nil {
 			w.markFailed(fmt.Sprintf("内部错误：%v", r))
@@ -390,12 +359,21 @@ func (w *followerWorker) dispatchLoop(ctx context.Context) {
 			continue
 		default:
 		}
-		ev, ok := w.queue.pop(50 * time.Millisecond)
+		ev, ok := w.queue.tryPop()
 		if !ok {
+			select {
+			case <-w.stopCh:
+				w.drainPendingCloses()
+				return
+			case <-ctx.Done():
+				w.drainPendingCloses()
+				return
+			case <-w.control:
+				w.releaseAllInputs(ctx)
+			case <-w.queue.notifyCh():
+			}
 			continue
 		}
-		// A release request that arrived while waiting takes
-		// priority over further queued events.
 		select {
 		case <-w.control:
 			w.releaseAllInputs(ctx)
@@ -409,82 +387,58 @@ func (w *followerWorker) dispatchLoop(ctx context.Context) {
 }
 
 func (w *followerWorker) dispatch(ctx context.Context, ev PageEvent) {
-	// A failed or closing worker takes no new input — but a
-	// queued tab closure is still honored: it is the
-	// session's teardown bookkeeping, not input, and
-	// dropping it would leave a mapped tab behind on the
-	// follower (its closeTarget simply errors if this
-	// follower's own connection is already gone).
 	if w.isFailed() && ev.Kind != "targetclosed" {
 		return
 	}
-	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	// targetclosed uses an independent context so tab teardown still reaches
+	// the follower even after the session ctx has been canceled.
+	parentCtx := ctx
+	if ev.Kind == "targetclosed" {
+		parentCtx = context.Background()
+	}
+	cctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
 	defer cancel()
 	switch ev.Kind {
 	case "targetcreated":
-		ft, err := w.ensureTarget(cctx, ev.Source, ev.Text)
-		if err != nil {
-			// A single target that cannot be created is
-			// skipped (no mapping, no guessing); the
-			// follower itself stays in the session and a
-			// later activation refresh may retry.
-			return
-		}
-		w.pairWith(ev.Source, ft)
+		_, _ = w.ensureTarget(cctx, ev.Source, ev.Text)
 	case "targetclosed":
 		w.closeMappedTarget(cctx, ev.Source)
 	case "targetactivated":
 		if ft, ok := w.mappedTarget(ev.Source); ok {
-			_, _ = w.client.Call(cctx, "", "Target.activateTarget", map[string]any{"targetId": ft})
+			_, _ = w.client.Call(cctx, "", "Target.activateTarget", targetIDParam{TargetID: ft})
 		}
 	case "navigate":
 		if _, sid, ok := w.sessionFor(ev.Source); ok {
-			_, _ = w.client.Call(cctx, sid, "Page.navigate", map[string]any{"url": ev.Text})
+			_, _ = w.client.Call(cctx, sid, "Page.navigate", urlParam{URL: ev.Text})
 		}
 	case "reload":
 		if _, sid, ok := w.sessionFor(ev.Source); ok {
 			_, _ = w.client.Call(cctx, sid, "Page.reload", nil)
 		}
-	case "historyback", "historyforward":
-		w.navigateHistory(cctx, ev)
 	default:
 		w.dispatchInput(cctx, ev)
 	}
 }
 
-// closeMappedTarget closes the follower counterpart of one
-// master target: its pressed inputs are released FIRST, while
-// its session still exists, then the target is closed and the
-// mapping dropped. A master target with no mapping is a
-// no-op — which counterpart to close is never guessed from
-// order, URL or the active tab — so a duplicate destruction
-// event can never close the wrong tab.
 func (w *followerWorker) closeMappedTarget(ctx context.Context, masterTarget string) {
 	ft, ok := w.mappedTarget(masterTarget)
 	if !ok {
 		return
 	}
 	w.releaseTargetInputs(ctx, ft)
-	_, _ = w.client.Call(ctx, "", "Target.closeTarget", map[string]any{"targetId": ft})
+	_, _ = w.client.Call(ctx, "", "Target.closeTarget", targetIDParam{TargetID: ft})
 	w.dropMapping(masterTarget)
 	w.track.Forget(ft)
 }
 
-// drainPendingCloses runs on the dispatch goroutine as it
-// exits (session stop, or the master connection dying with
-// the session): tab closures that are already queued are
-// still executed — in queue order — instead of being
-// discarded with the loop, and every remaining pressed input
-// is released afterwards. Other queued events are NOT
-// replayed: stop semantics stay "nothing is replayed".
-// This is what lets the follower close its counterpart of
-// the master's LAST tab even when the master's CDP
-// connection drops immediately after the destruction event.
+// drainPendingCloses runs as the dispatch loop exits, using an independent
+// context to execute queued targetclosed events and release held inputs before
+// w.client.Close() without replaying other queued events.
 func (w *followerWorker) drainPendingCloses() {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	for {
-		ev, ok := w.queue.pop(0)
+		ev, ok := w.queue.tryPop()
 		if !ok {
 			break
 		}
@@ -495,16 +449,8 @@ func (w *followerWorker) drainPendingCloses() {
 	w.releaseAllInputs(ctx)
 }
 
-// initTargets establishes the initial one-to-one mapping for
-// ALL of the master's pre-existing page targets, before any
-// event dispatch begins. Counterparts are resolved by
-// planInitialMapping: the follower's own pre-existing tabs
-// are reused first (attached and confirmed ready before the
-// mapping is recorded), and a new tab is created only for a
-// master tab with no reusable counterpart. On failure every
-// tab THIS initialization created is closed again — reused
-// tabs are the user's own and are never closed — and no
-// mapping is left behind.
+// initTargets establishes the initial 1-to-1 mapping for all master tabs.
+// On failure, newly created follower tabs are closed; reused tabs stay untouched.
 func (w *followerWorker) initTargets(ctx context.Context, master []pageTargetInfo, activeMaster string) error {
 	follower, err := listPageTargets(ctx, w.client)
 	if err != nil {
@@ -516,18 +462,14 @@ func (w *followerWorker) initTargets(ctx context.Context, master []pageTargetInf
 	}
 	var created []string
 	cleanup := func(err error) error {
-		cctx, ccancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer ccancel()
 		for _, ft := range created {
-			_, _ = w.client.Call(cctx, "", "Target.closeTarget", map[string]any{"targetId": ft})
-			w.track.Forget(ft)
+			w.closeTargetBestEffort(ft, true)
 		}
 		w.mu.Lock()
 		w.mapping = map[string]string{}
 		w.mu.Unlock()
 		return err
 	}
-	// Reused counterparts, in the master's target order.
 	for _, mt := range master {
 		ft, ok := pairs[mt.ID]
 		if !ok {
@@ -544,63 +486,22 @@ func (w *followerWorker) initTargets(ctx context.Context, master []pageTargetInf
 		}
 		w.pairWith(mt.ID, ft)
 	}
-	// Master tabs without a reusable counterpart get exactly
-	// one newly created counterpart each.
 	for _, mt := range toCreate {
 		ft, err := w.ensureTarget(ctx, mt.ID, mt.URL)
 		if err != nil {
 			return cleanup(fmt.Errorf("创建对应标签失败：%w", err))
 		}
 		created = append(created, ft)
-		w.pairWith(mt.ID, ft)
 	}
-	// The follower shows the counterpart of the master's
-	// active tab.
 	if activeMaster != "" {
 		if ft, ok := w.mappedTarget(activeMaster); ok {
-			_, _ = w.client.Call(ctx, "", "Target.activateTarget", map[string]any{"targetId": ft})
+			_, _ = w.client.Call(ctx, "", "Target.activateTarget", targetIDParam{TargetID: ft})
 		}
 	}
 	return nil
 }
 
-func (w *followerWorker) navigateHistory(ctx context.Context, ev PageEvent) {
-	_, sid, ok := w.sessionFor(ev.Source)
-	if !ok {
-		return
-	}
-	raw, err := w.client.Call(ctx, sid, "Page.getNavigationHistory", nil)
-	if err != nil {
-		return
-	}
-	var hist struct {
-		CurrentIndex int `json:"currentIndex"`
-		Entries      []struct {
-			ID int `json:"id"`
-		} `json:"entries"`
-	}
-	if err := json.Unmarshal(raw, &hist); err != nil {
-		return
-	}
-	idx := hist.CurrentIndex
-	if ev.Kind == "historyback" {
-		idx--
-	} else {
-		idx++
-	}
-	if idx < 0 || idx >= len(hist.Entries) {
-		return // this follower's own history has no such entry; skip, never guess
-	}
-	_, _ = w.client.Call(ctx, sid, "Page.navigateToHistoryEntry", map[string]any{
-		"entryId": hist.Entries[idx].ID,
-	})
-}
-
-// inputsFor returns (creating if needed) the pressed-state
-// record of one follower target.
-func (w *followerWorker) inputsFor(ft string) *targetInputs {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+func (w *followerWorker) inputsLocked(ft string) *targetInputs {
 	st, ok := w.inputs[ft]
 	if !ok {
 		st = &targetInputs{keys: map[string]bool{}}
@@ -609,6 +510,70 @@ func (w *followerWorker) inputsFor(ft string) *targetInputs {
 	return st
 }
 
+// recordButton tracks pressed mouse buttons in a 5-bit mask; indices outside
+// [0, 5) are ignored to match cdpMouseButtons and prevent out-of-range shifts.
+func (w *followerWorker) recordButton(ft string, button int, down bool) {
+	if button < 0 || button >= 5 {
+		return
+	}
+	w.mu.Lock()
+	if down {
+		w.inputsLocked(ft).buttons |= 1 << uint(button)
+	} else if st := w.inputs[ft]; st != nil {
+		st.buttons &^= 1 << uint(button)
+	}
+	w.mu.Unlock()
+}
+
+func (w *followerWorker) recordKey(ft, code string, down bool) {
+	w.mu.Lock()
+	if down {
+		w.inputsLocked(ft).keys[code] = true
+	} else if st := w.inputs[ft]; st != nil {
+		delete(st.keys, code)
+	}
+	w.mu.Unlock()
+}
+
+// Typed CDP parameter payloads avoid per-event map[string]any allocations.
+type (
+	targetIDParam struct {
+		TargetID string `json:"targetId"`
+	}
+	urlParam struct {
+		URL string `json:"url"`
+	}
+	mouseEventParam struct {
+		Type       string  `json:"type"`
+		X          float64 `json:"x"`
+		Y          float64 `json:"y"`
+		Button     string  `json:"button,omitempty"`
+		Buttons    int     `json:"buttons"`
+		Modifiers  int     `json:"modifiers,omitempty"`
+		ClickCount int     `json:"clickCount,omitempty"`
+	}
+	wheelEventParam struct {
+		Type      string  `json:"type"`
+		X         float64 `json:"x"`
+		Y         float64 `json:"y"`
+		DeltaX    float64 `json:"deltaX"`
+		DeltaY    float64 `json:"deltaY"`
+		Modifiers int     `json:"modifiers,omitempty"`
+	}
+	keyEventParam struct {
+		Type                  string `json:"type"`
+		Key                   string `json:"key,omitempty"`
+		Code                  string `json:"code"`
+		WindowsVirtualKeyCode int    `json:"windowsVirtualKeyCode"`
+		Modifiers             int    `json:"modifiers,omitempty"`
+		IsKeypad              bool   `json:"isKeypad,omitempty"`
+		AutoRepeat            bool   `json:"autoRepeat,omitempty"`
+	}
+	insertTextParam struct {
+		Text string `json:"text"`
+	}
+)
+
 func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 	ft, sid, ok := w.sessionFor(ev.Source)
 	if !ok {
@@ -616,95 +581,59 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 	}
 	switch ev.Kind {
 	case "pointermove", "pointerdown", "pointerup":
-		// The right button is never dispatched: its press
-		// would open the follower's own native context menu,
-		// which is browser UI — not a sync object — and no
-		// page event would ever dismiss it (the master's menu
-		// interaction happens in native UI and is not
-		// captured), leaving a stuck menu on the follower.
-		// Left/middle buttons, drags and wheels are
-		// unaffected.
 		if ev.Kind != "pointermove" && ev.Button == 2 {
-			return
+			return // right-click opens native context menu
 		}
 		x, y := w.scale(ev.X, ev.Y)
-		typ := "mouseMoved"
+		p := mouseEventParam{
+			Type:      "mouseMoved",
+			X:         x,
+			Y:         y,
+			Button:    cdpMouseButton(ev.Button),
+			Buttons:   ev.Buttons,
+			Modifiers: ev.Modifiers(),
+		}
 		if ev.Kind == "pointerdown" {
-			typ = "mousePressed"
+			p.Type, p.ClickCount = "mousePressed", 1
 		} else if ev.Kind == "pointerup" {
-			typ = "mouseReleased"
+			p.Type, p.ClickCount = "mouseReleased", 1
 		}
-		params := map[string]any{
-			"type": typ, "x": x, "y": y,
-			"button":    cdpMouseButton(ev.Button),
-			"buttons":   ev.Buttons,
-			"modifiers": ev.Modifiers(),
-		}
+		_, _ = w.client.Call(ctx, sid, "Input.dispatchMouseEvent", p)
 		if ev.Kind != "pointermove" {
-			params["clickCount"] = 1
-		}
-		_, _ = w.client.Call(ctx, sid, "Input.dispatchMouseEvent", params)
-		if ev.Kind == "pointerdown" {
-			w.inputsFor(ft).buttons |= 1 << uint(max(0, ev.Button))
-		} else if ev.Kind == "pointerup" {
-			w.mu.Lock()
-			if st := w.inputs[ft]; st != nil {
-				st.buttons &^= 1 << uint(max(0, ev.Button))
-			}
-			w.mu.Unlock()
+			w.recordButton(ft, ev.Button, ev.Kind == "pointerdown")
 		}
 	case "wheel":
 		x, y := w.scale(ev.X, ev.Y)
-		_, _ = w.client.Call(ctx, sid, "Input.dispatchMouseEvent", map[string]any{
-			"type": "mouseWheel", "x": x, "y": y,
-			"deltaX": ev.DeltaX, "deltaY": ev.DeltaY,
-			"modifiers": ev.Modifiers(),
+		_, _ = w.client.Call(ctx, sid, "Input.dispatchMouseEvent", wheelEventParam{
+			Type: "mouseWheel", X: x, Y: y, DeltaX: ev.DeltaX, DeltaY: ev.DeltaY, Modifiers: ev.Modifiers(),
 		})
 	case "keydown", "keyup":
-		// The dedicated menu key would open the follower's
-		// native context menu — same reasoning as the right
-		// mouse button above.
 		if ev.Code == "ContextMenu" {
-			return
+			return // menu key opens native context menu on follower
 		}
+		// Key events omit text intentionally: characters are inserted once via
+		// Input.insertText on input/compositionend events.
 		typ := "keyDown"
 		if ev.Kind == "keyup" {
 			typ = "keyUp"
 		}
-		params := map[string]any{
-			"type": typ, "key": ev.Key, "code": ev.Code,
-			"windowsVirtualKeyCode": vkForKey(ev),
-			"modifiers":             ev.Modifiers(),
-			"isKeypad":              ev.Location == 3,
-		}
-		if ev.Repeat {
-			params["autoRepeat"] = true
-		}
-		// No text payload on key events by design: characters
-		// arrive exactly once via input increments. Paste
-		// shortcuts are ordinary key events here — DeBrowser
-		// never reads any clipboard; the follower page's own
-		// clipboard decides what a paste inserts.
-		_, _ = w.client.Call(ctx, sid, "Input.dispatchKeyEvent", params)
-		if ev.Kind == "keydown" {
-			w.inputsFor(ft).keys[ev.Code] = true
-		} else {
-			w.mu.Lock()
-			if st := w.inputs[ft]; st != nil {
-				delete(st.keys, ev.Code)
-			}
-			w.mu.Unlock()
-		}
+		_, _ = w.client.Call(ctx, sid, "Input.dispatchKeyEvent", keyEventParam{
+			Type:                  typ,
+			Key:                   ev.Key,
+			Code:                  ev.Code,
+			WindowsVirtualKeyCode: vkForKey(ev),
+			Modifiers:             ev.Modifiers(),
+			IsKeypad:              ev.Location == 3,
+			AutoRepeat:            ev.Repeat,
+		})
+		w.recordKey(ft, ev.Code, ev.Kind == "keydown")
 	case "input", "compositionend":
 		if ev.Text != "" {
-			_, _ = w.client.Call(ctx, sid, "Input.insertText", map[string]any{"text": ev.Text})
+			_, _ = w.client.Call(ctx, sid, "Input.insertText", insertTextParam{Text: ev.Text})
 		}
 	}
 }
 
-// releaseTargetInputs dispatches releases for everything
-// pressed on ONE follower target, then clears its record.
-// Runs only on the dispatch goroutine.
 func (w *followerWorker) releaseTargetInputs(ctx context.Context, ft string) {
 	w.mu.Lock()
 	st := w.inputs[ft]
@@ -715,26 +644,26 @@ func (w *followerWorker) releaseTargetInputs(ctx context.Context, ft string) {
 	}
 	sid, ok := w.track.Session(ft)
 	if !ok {
-		return // target already gone: nothing can receive releases
+		return
 	}
-	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	// Independent context so held keys/buttons are still released when the
+	// session context is already canceled during teardown.
+	cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	for code := range st.keys {
-		_, _ = w.client.Call(cctx, sid, "Input.dispatchKeyEvent", map[string]any{
-			"type": "keyUp", "code": code, "windowsVirtualKeyCode": vkForCode(code),
+		_, _ = w.client.Call(cctx, sid, "Input.dispatchKeyEvent", keyEventParam{
+			Type: "keyUp", Code: code, WindowsVirtualKeyCode: vkForCode(code),
 		})
 	}
 	for b := 0; b < 5; b++ {
 		if st.buttons&(1<<uint(b)) != 0 {
-			_, _ = w.client.Call(cctx, sid, "Input.dispatchMouseEvent", map[string]any{
-				"type": "mouseReleased", "button": cdpMouseButton(b), "buttons": 0,
+			_, _ = w.client.Call(cctx, sid, "Input.dispatchMouseEvent", mouseEventParam{
+				Type: "mouseReleased", Button: cdpMouseButton(b), Buttons: 0,
 			})
 		}
 	}
 }
 
-// releaseAllInputs releases every target's pressed inputs.
-// Runs only on the dispatch goroutine.
 func (w *followerWorker) releaseAllInputs(ctx context.Context) {
 	w.mu.Lock()
 	targets := make([]string, 0, len(w.inputs))
@@ -747,9 +676,6 @@ func (w *followerWorker) releaseAllInputs(ctx context.Context) {
 	}
 }
 
-// close releases inputs (via the dispatch goroutine), stops
-// the loop and closes the connection. Safe on a worker that
-// was never started.
 func (w *followerWorker) close() {
 	w.mu.Lock()
 	if !w.failed {
@@ -762,28 +688,17 @@ func (w *followerWorker) close() {
 		w.stopOnce.Do(func() { close(w.stopCh) })
 		select {
 		case <-w.loopDone:
-		// The loop drains queued tab closures before
-		// exiting (bounded by the drain's own 3s context);
-		// wait long enough for that drain to finish so the
-		// connection is not closed from under it.
-		case <-time.After(5 * time.Second):
+		case <-time.After(7 * time.Second):
 		}
 	}
 	w.client.Close()
 }
 
+var cdpMouseButtons = [...]string{"left", "middle", "right", "back", "forward"}
+
 func cdpMouseButton(b int) string {
-	switch b {
-	case 0:
-		return "left"
-	case 1:
-		return "middle"
-	case 2:
-		return "right"
-	case 3:
-		return "back"
-	case 4:
-		return "forward"
+	if b >= 0 && b < len(cdpMouseButtons) {
+		return cdpMouseButtons[b]
 	}
 	return "none"
 }

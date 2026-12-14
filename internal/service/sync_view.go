@@ -15,7 +15,6 @@ type SyncStateView struct {
 	PhaseCode    string                `json:"phaseCode"` // stopped / starting / running / paused / stopping
 	MasterID     string                `json:"masterId"`
 	MasterName   string                `json:"masterName"`
-	ManualStop   bool                  `json:"-"`
 	Participants []SyncParticipantView `json:"participants"`
 	// MirrorActive reports whether master window mirroring is
 	// running this session.

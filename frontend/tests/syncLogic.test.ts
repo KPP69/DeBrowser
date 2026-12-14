@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 // @ts-ignore plain TS module import for node --test
-import { refreshSelection, canStart, phaseControls } from "../src/pages/syncLogic.ts";
+import { refreshSelection, canStart, phaseControls, canRunSyncAction, isSyncStopDisabled } from "../src/pages/syncLogic.ts";
 
 const cands = [
   { instanceId: "a", cdpAvailable: true },
@@ -60,4 +60,17 @@ test("phase controls follow the session state", () => {
   assert.deepEqual(phaseControls("stopped"), { start: true, pause: false, resume: false, stop: false });
   assert.deepEqual(phaseControls("starting"), { start: false, pause: false, resume: false, stop: false });
   assert.deepEqual(phaseControls("stopping"), { start: false, pause: false, resume: false, stop: false });
+});
+
+test("stop is allowed once while StartSync is in flight and blocks double click", () => {
+  assert.equal(canRunSyncAction("start", false, false, false), true);
+  assert.equal(isSyncStopDisabled(false, false, false, false), true);
+
+  assert.equal(canRunSyncAction("start", true, true, false), false);
+  assert.equal(canRunSyncAction("pause", true, true, false), false);
+  assert.equal(canRunSyncAction("stop", true, true, false), true);
+  assert.equal(isSyncStopDisabled(true, true, false, false), false);
+
+  assert.equal(canRunSyncAction("stop", true, true, true), false);
+  assert.equal(isSyncStopDisabled(true, true, true, false), true);
 });

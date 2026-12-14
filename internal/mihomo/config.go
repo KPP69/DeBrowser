@@ -1,63 +1,37 @@
 package mihomo
 
-// Configuration generation for the proxy core: a pure function
-// from the database state to the core's config file. The shape
-// is deliberately the smallest one that gives every bound
-// instance its own node:
-//
-//   - every imported node appears once under `proxies:`, under
-//     a core-side name derived from its database id (so same-
-//     named nodes from different sources never collide);
-//   - every binding becomes one loopback `listeners:` entry
-//     whose `proxy:` names exactly the bound node — the core's
-//     native per-listener proxy selection, verified against
-//     this core version. A listener bound this way sends all
-//     of its traffic through that one node.
-//
-// There are no rules, no rule providers, no proxy groups and
-// no DNS overrides: nothing else is needed for the feature,
-// and the core's own defaults apply everywhere else.
-
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
 	"strings"
 )
 
-func jsonCompact(v any) string {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return "null"
-	}
-	return string(data)
-}
-
-// NodeDef is one node for the generated configuration: its
-// core-side name and its full definition (as parsed at import
-// time, with the display name still inside — Generate replaces
-// the name with the core-side one).
+// NodeDef is one node for the generated configuration.
 type NodeDef struct {
 	CoreName string
 	Config   map[string]any
 }
 
-// BindingDef is one instance binding for the generated
-// configuration: the listener's port and the core-side name of
-// the node it must use.
+// BindingDef is one instance binding for the generated configuration.
 type BindingDef struct {
 	Port         int
 	NodeCoreName string
 }
 
-// Generate renders the complete core configuration. Output is
-// deterministic: nodes sort by core name, listeners by port.
+// Generate renders the complete core configuration deterministically:
+// nodes sorted by core name, listeners sorted by port.
 func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret string) string {
 	var b strings.Builder
+	b.Grow(256 + len(nodes)*256 + len(bindings)*128)
 	b.WriteString("# DeBrowser 生成的 Mihomo 配置：请勿手动编辑，重新生成会覆盖。\n")
-	fmt.Fprintf(&b, "external-controller: 127.0.0.1:%d\n", controllerPort)
-	fmt.Fprintf(&b, "secret: %s\n", yamlScalar(secret))
-	b.WriteString("log-level: warning\n")
+	b.WriteString("external-controller: 127.0.0.1:")
+	b.WriteString(strconv.Itoa(controllerPort))
+	b.WriteString("\nsecret: ")
+	writeYAMLScalar(&b, secret)
+	b.WriteString("\nlog-level: warning\n")
 
 	sortedNodes := append([]NodeDef(nil), nodes...)
 	sort.Slice(sortedNodes, func(i, j int) bool { return sortedNodes[i].CoreName < sortedNodes[j].CoreName })
@@ -65,15 +39,11 @@ func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret
 		b.WriteString("proxies: []\n")
 	} else {
 		b.WriteString("proxies:\n")
+		var keys []string
 		for _, n := range sortedNodes {
-			cfg := make(map[string]any, len(n.Config)+1)
-			for k, v := range n.Config {
-				cfg[k] = v
-			}
-			cfg["name"] = n.CoreName
 			b.WriteString("  - ")
-			b.WriteString(yamlFlowMap(cfg))
-			b.WriteString("\n")
+			writeYAMLFlowMap(&b, n.Config, n.CoreName, &keys)
+			b.WriteByte('\n')
 		}
 	}
 
@@ -84,86 +54,104 @@ func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret
 	} else {
 		b.WriteString("listeners:\n")
 		for _, bd := range sortedBindings {
-			fmt.Fprintf(&b, "  - name: %s\n", yamlScalar("inst-"+fmt.Sprint(bd.Port)))
-			b.WriteString("    type: mixed\n")
-			b.WriteString("    listen: 127.0.0.1\n")
-			fmt.Fprintf(&b, "    port: %d\n", bd.Port)
-			fmt.Fprintf(&b, "    proxy: %s\n", yamlScalar(bd.NodeCoreName))
+			portStr := strconv.Itoa(bd.Port)
+			b.WriteString("  - name: \"inst-")
+			b.WriteString(portStr)
+			b.WriteString("\"\n    type: mixed\n    listen: 127.0.0.1\n    port: ")
+			b.WriteString(portStr)
+			b.WriteString("\n    proxy: ")
+			writeYAMLScalar(&b, bd.NodeCoreName)
+			b.WriteByte('\n')
 		}
 	}
 	return b.String()
 }
 
-// yamlScalar renders a string as a YAML scalar using JSON
-// double-quote escaping, which is valid YAML and unambiguous
-// for arbitrary names.
-func yamlScalar(s string) string {
-	var b strings.Builder
+func writeYAMLScalar(b *strings.Builder, s string) {
 	b.WriteByte('"')
 	for _, r := range s {
 		switch r {
 		case '"':
-			b.WriteString("\\\"")
+			b.WriteString(`\"`)
 		case '\\':
-			b.WriteString("\\\\")
+			b.WriteString(`\\`)
 		case '\n':
-			b.WriteString("\\n")
+			b.WriteString(`\n`)
 		case '\r':
-			b.WriteString("\\r")
+			b.WriteString(`\r`)
 		case '\t':
-			b.WriteString("\\t")
+			b.WriteString(`\t`)
 		default:
-			if r < 0x20 {
-				fmt.Fprintf(&b, "\\u%04x", r)
+			if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029 {
+				fmt.Fprintf(b, `\u%04x`, r)
 			} else {
 				b.WriteRune(r)
 			}
 		}
 	}
 	b.WriteByte('"')
-	return b.String()
 }
 
-// yamlFlowMap renders a node definition as a one-line YAML flow
-// mapping with sorted keys. Node definitions are flat scalar
-// maps in practice (name/type/server/port and option scalars);
-// nested values (rare plugin options) are rendered as JSON,
-// which YAML flow style accepts.
-func yamlFlowMap(m map[string]any) string {
-	keys := make([]string, 0, len(m))
+func writeYAMLFlowMap(b *strings.Builder, m map[string]any, coreName string, keysBuf *[]string) {
+	keys := (*keysBuf)[:0]
+	hasName := false
 	for k := range m {
+		if k == "name" {
+			hasName = true
+		}
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		parts = append(parts, yamlScalar(k)+": "+yamlValue(m[k]))
+	if !hasName {
+		keys = append(keys, "name")
 	}
-	return "{" + strings.Join(parts, ", ") + "}"
+	sort.Strings(keys)
+	*keysBuf = keys
+
+	b.WriteByte('{')
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		writeYAMLScalar(b, k)
+		b.WriteString(": ")
+		if k == "name" {
+			writeYAMLScalar(b, coreName)
+		} else {
+			writeYAMLValue(b, m[k])
+		}
+	}
+	b.WriteByte('}')
 }
 
-func yamlValue(v any) string {
+func writeYAMLValue(b *strings.Builder, v any) {
 	switch t := v.(type) {
 	case string:
-		return yamlScalar(t)
+		writeYAMLScalar(b, t)
 	case bool:
 		if t {
-			return "true"
+			b.WriteString("true")
+		} else {
+			b.WriteString("false")
 		}
-		return "false"
 	case int:
-		return fmt.Sprint(t)
+		b.WriteString(strconv.Itoa(t))
 	case int64:
-		return fmt.Sprint(t)
+		b.WriteString(strconv.FormatInt(t, 10))
 	case float64:
-		if t == float64(int64(t)) {
-			return fmt.Sprint(int64(t))
+		if math.IsNaN(t) || math.IsInf(t, 0) {
+			b.WriteString("null")
+		} else if t >= -9007199254740992 && t <= 9007199254740992 && t == float64(int64(t)) {
+			b.WriteString(strconv.FormatInt(int64(t), 10))
+		} else {
+			b.WriteString(strconv.FormatFloat(t, 'g', -1, 64))
 		}
-		return fmt.Sprint(t)
 	case nil:
-		return "null"
+		b.WriteString("null")
 	default:
-		// Nested maps/slices: JSON is valid YAML flow style.
-		return jsonCompact(v)
+		if data, err := json.Marshal(v); err == nil {
+			b.Write(data)
+		} else {
+			b.WriteString("null")
+		}
 	}
 }

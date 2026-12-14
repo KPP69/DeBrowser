@@ -156,10 +156,15 @@ func TestDateRangeAndCollect(t *testing.T) {
 	if earliest.Format("2006-01-02") != "2026-10-20" || latest.Format("2006-01-02") != "2026-11-15" {
 		t.Fatalf("range = %s .. %s", earliest, latest)
 	}
-	lines, refs, _ := sys.CollectLines(EventCategoryOperation,
-		time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), time.Time{})
-	if len(lines) != 1 || len(refs) != 1 {
-		t.Fatalf("collect from Nov: %d lines", len(lines))
+	var streamed int
+	_, err = sys.StreamLines(EventCategoryOperation,
+		time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), time.Time{},
+		func(_ []byte, _ RecordRef) error {
+			streamed++
+			return nil
+		})
+	if err != nil || streamed != 1 {
+		t.Fatalf("stream from Nov: %d lines, err=%v", streamed, err)
 	}
 	if _, _, _, _, ok := sys.DateRange("bogus"); ok {
 		t.Fatal("bogus category reported records")

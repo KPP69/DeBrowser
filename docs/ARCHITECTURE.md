@@ -60,13 +60,15 @@ DeBrowser 是模块化单体：一个 Go 二进制内嵌 React 前端，通过 W
 | `internal/paths` | 便携数据布局的唯一路径来源 |
 | `internal/config`、`internal/settings` | 配置解析与 `config/settings.json` |
 | `internal/singleinstance`、`internal/lifecycle` | 单实例锁与后台循环治理 |
+| `internal/version` | 应用版本与构建元数据 |
+| `internal/archcheck` | 架构分层、安全标签、前端约束与文档一致性的自动化校验测试 |
 | `frontend/src` | 页面、组件、状态、工具 |
 | `frontend/bindings` | Wails 生成的 TypeScript bindings，永不手工编辑 |
 
 ## 3. 前后端通信规范
 
-- **Bindings**：Go 服务导出方法经 `wails3 generate bindings` 生成 TypeScript；当前 7 个服务、53 个方法。内部跨服务协作方法不导出到前端 bindings（通过包内非导出方法或包级接线函数协作，如 `service.WireProxy`）。前端只能调用明确注册的方法。
-- **事件**：目前只有 `app:status`，每 10 秒推送一次应用状态；前端也可调用 `AppService.GetStatus()` 按需获取。
+- **Bindings**：Go 服务导出方法经 `wails3 generate bindings` 生成 TypeScript；当前 7 个服务、52 个方法。内部跨服务协作方法不导出到前端 bindings（通过包内非导出方法或包级接线函数协作，如 `service.WireProxy`）。前端只能调用明确注册的方法。
+- **事件**：`app:status` 每 10 秒推送一次应用状态（前端也可调用 `AppService.GetStatus()` 按需获取）；另由后端在状态变更时推送轻量信号 `instances:changed`、`proxy:changed`、`sync:changed`，驱动对应页面即时刷新。
 - **operation_id**：用户发起的变更操作由前端生成唯一 ID，作为 bindings 调用的第一个参数传入，贯穿该操作的全部日志记录；只读同步状态查询（`GetSyncCandidates`、`GetSyncState`、`ListSyncMonitors`）不传 `operationID`。
 - **状态码**：`SyncStateView` 同时提供中文展示文本 `phase` 与稳定状态码 `phaseCode`（`stopped` / `starting` / `running` / `paused` / `stopping`），前端逻辑以 `phaseCode` 为准。
 - **原生对话框**：选择浏览器程序、导入代理配置、日志导出保存位置由 `internal/app` 接线；服务层不依赖 GUI。
@@ -91,13 +93,13 @@ model ← store ← service ← app / main
 
 | 服务 | 职责 |
 | --- | --- |
-| `AppService` | 应用状态、主题与日志容量设置 |
+| `AppService` | 应用状态与主题设置 |
 | `InstanceService` | 实例 CRUD、Profile 分配/重命名/换绑、进程启动/关闭/监控、重启对账 |
 | `BrowserService` | 浏览器路径登记与实例内核关联解析 |
 | `BookmarkService` | 书签资源库、实例真实书签分发、聚合搜索、编辑与删除 |
 | `SyncService` | 多开同步会话、窗口排列与镜像 |
 | `ProxyService` | Mihomo 核心、代理源/节点、实例绑定与测速 |
-| `DataService` | 版本、数据库状态、日志查看与导出 |
+| `DataService` | 版本、数据库状态、日志查看、日志容量设置与导出 |
 
 ### 4.3 错误与状态
 
@@ -109,7 +111,7 @@ model ← store ← service ← app / main
 
 ### 4.4 并发与生命周期
 
-- **实例文件锁**：`fileMu` + 每实例锁串行化启动、删除、重命名/换绑和书签文件读写；门禁判断与实际文件操作必须处于同一把实例锁内。
+- **实例文件锁**：`fileMu` + 每实例锁串行化启动、删除、重命名/换绑和书签文件读写；门禁判断与实际文件操作必须处于同一把实例锁内；实例名大小写不敏感查重由 `nameMu` 串行化，锁获取严格遵循 `fileLock → nameMu → rtMu` 顺序。
 - **运行时锁**：`rtMu` 保护运行进程映射、过渡状态和“无法确认”集合；进程监控协程退出时更新状态。
 - **代理锁**：`ProxyService` 的互斥锁串行化核心启动/停止、配置生成、绑定写入与热重载。
 - **同步**：每个会话有自己的状态与关闭流程；跟随实例的输入派发相互隔离，单个 follower 故障不影响主控和其他 follower。
@@ -143,8 +145,8 @@ model ← store ← service ← app / main
 - 边框：`--border`、`--border-strong`
 - 文字：`--text-main`、`--text-dim`、`--text-faint`、`--text-disabled`
 - 主色：`--accent`、`--accent-contrast`、`--accent-soft`
-- 状态：`--ok`、`--warn`、`--warn-bg`、`--danger`、`--danger-bg`、`--danger-border`
-- 其他：`--hover-bg`、`--overlay`、`--scrollbar`
+- 状态：`--ok`、`--warn`、`--warn-bg`、`--danger`、`--danger-bg`、`--danger-border`、`--danger-contrast`
+- 其他：`--badge-bg`、`--hover-bg`、`--overlay`、`--scrollbar`
 
 主题选择由 `AppService.SaveTheme` 持久化到 `config/settings.json`；保存失败时前端回滚到上一个主题并提示。首次启动默认浅色。
 
@@ -157,9 +159,9 @@ model ← store ← service ← app / main
 
 ### 5.4 组件与交互
 
-- 所有页面复用 `frontend/src/components/ui` 的按钮、弹窗、表格、空态、页头等组件；不在页面内另造一套样式。
-- 弹窗：打开时焦点进入第一个可聚焦元素（或 `data-autofocus`），关闭后焦点回到触发元素；Tab 在弹窗内循环。
-- Esc：只有最上层弹窗响应；一次 Esc 只关一层。
+- 公共弹窗、样式与并发守卫复用 `frontend/src/components/Modal.tsx`、`frontend/src/lib/uiStyles.ts`、`frontend/src/lib/seqGuard.ts` 及对应领域组件目录（`components/{instances,bookmarks,proxy,layout,notifications}/`），不在页面内重复造样式。
+- 弹窗：打开时焦点进入第一个可聚焦元素（或 `data-autofocus`），关闭后焦点回到触发元素；Tab/Shift+Tab 在弹窗内循环（焦点落在面板外时强制拉回），多层弹窗通过 `useId()` 生成唯一 `aria-labelledby`。
+- Esc 与中文输入法（IME）：只有最上层弹窗响应 Esc（一次只关一层）；中文输入法组合态（`isComposing` / `keyCode === 229`）下屏蔽 Enter 提交与 Esc 关闭。
 - Enter：输入框内提交；`<select>`、`<textarea>`、按钮、链接不触发提交；带 `data-no-submit` 的输入框（如节点搜索框）由组件自己处理 Enter。
 - 通知：一套数据、两种展示。所有操作结果进入通知台（最近 80 条，仅内存）；显式标记的重点结果同时浮窗（最多 3 条，每条 3 秒）。
 - 加载/空态/错误态必须分开：加载中显示加载，空数据显示空态，加载失败显示错误与重试，不能用空态伪装失败。
@@ -170,7 +172,7 @@ model ← store ← service ← app / main
 - 应用 store：当前页面、后端状态、主题。
 - 通知 store：通知台与浮窗。
 - 页面本地状态：选中项、弹窗、筛选、表单草稿。
-- 列表刷新：页面可见时按需刷新；页面隐藏时停止轮询，回到页面时刷新一次。
+- 列表刷新：页面可见时通过后端事件推送（`instances:changed`、`proxy:changed`、`sync:changed`）即时刷新，并保留 15 秒低频兜底轮询；页面隐藏时停止订阅与轮询，回到页面时刷新一次。
 
 ## 6. 运行机制
 
@@ -179,13 +181,13 @@ model ← store ← service ← app / main
 `main.go` 启动顺序固定：
 
 1. `config`/`paths` 从可执行文件目录解析便携布局，创建目录并探测可写性；不可写时明确报错中止，不回退到 `%AppData%`。
-2. `logging` 打开日志系统（数据库与服务之前；关闭时最后关闭）。
-3. `singleinstance` 取得按安装划分的 `data/app.lock`。锁由操作系统仲裁，持有者退出自动释放；第二次启动写 `data/activate.request` 请已运行实例聚焦窗口，然后不碰数据库直接退出。
+2. `singleinstance` 取得按安装划分的 `data/app.lock`。锁由操作系统仲裁，持有者退出自动释放；第二次启动写 `data/activate.request` 请已运行实例聚焦窗口，然后不碰日志与数据库直接退出。
+3. `logging` 打开日志系统（在单实例锁之后、数据库与服务之前；关闭时在数据库之后、实例锁之前或同阶段安全关闭）。
 4. `database` 打开 SQLite 并应用待执行迁移；升级前先做经验证的备份。
 5. 构建服务：AppService（加载设置并应用日志容量）→ InstanceService（对账运行身份记录）→ BrowserService → BookmarkService → DataService → SyncService → ProxyService（经 `service.WireProxy` 接线实例启动的代理端口查询钩子）。
 6. `app` 组装 Wails 并运行。后台循环：状态事件每 10 秒、激活信号监视每 500 毫秒，由 `lifecycle` 治理。
 
-关闭顺序：应用停止并排空后台循环 → 同步服务清理活动会话（释放 CDP 连接与窗口钩子）→ 代理服务停掉自有 Mihomo 核心 → 数据库 → 实例锁 → 日志。DeBrowser 退出不关闭用户浏览器。
+关闭顺序：应用停止并排空后台循环 → 同步服务清理活动会话（释放 CDP 连接与窗口钩子）→ 实例服务排空进程监视协程（不触碰已运行的浏览器）→ 代理服务停掉自有 Mihomo 核心 → 数据库 → 实例锁 → 日志。DeBrowser 退出不关闭用户浏览器。
 
 ### 6.2 浏览器实例与进程
 
@@ -204,7 +206,7 @@ model ← store ← service ← app / main
 - 新建：默认顺序编号（P-1、P-2……，只增不减、永不复用）、自定新建、绑定已有未绑定文件夹（不复制内容）。
 - 编辑：重命名当前文件夹（数据随文件夹移动）或更换绑定（原文件夹保留在磁盘）。
 - 删除：默认只删记录、保留文件夹；显式“删除实例及实例文件”才删除，流程为：路径与符号链接/重解析点校验（`verifiedProfileTarget` 证明真实路径严格位于受管 `profiles` 目录内）→ 重命名移入隔离目录 → 删除数据库记录（失败时自动重命名回原路径）→ 清理隔离目录（`os.RemoveAll`，遇只读属性时清除后重试）。
-- 书签解析：实际 Profile 目录由 `chromebookmarks.ResolveProfileDir` 解析，优先 `Local State` 的 `profile.last_used`，缺失/无有效记录时仅在 `Default` 存在时回退；不扫描其他 Profile。
+- 书签解析：实际 Profile 目录由 `chromebookmarks.ResolveProfileDir` 解析，优先 `Local State` 的 `profile.last_used`，缺失/无有效记录时仅在 `Default` 存在时回退；不扫描其他 Profile，并通过 `os.Lstat` 与真实路径解析拒绝指向 `userDataDir` 之外的符号链接或重解析点（junction）。
 
 ### 6.4 代理
 
@@ -213,7 +215,7 @@ model ← store ← service ← app / main
 - **来源**：订阅下载解析，或本地 Clash/Mihomo YAML 导入（副本保存在 `data/mihomo/sources/`）。订阅地址（`proxy_sources.subscription_url`）与节点完整定义（`proxy_nodes.config_json`）均以便携明文存于 `data/debrowser.db`，支持整个应用文件夹跨电脑直接迁移；Go 模型字段标记 `json:"-"`，不向前端序列化，也不写入日志。
 - **绑定**：绑定关系只有一份（`instance_proxy_bindings`），代理页和实例页共用。每个绑定从 21001 起分配最低空闲本地端口，生命周期内保持不变。核心配置由数据库生成：全部节点 + 每绑定一条 loopback 监听，通过 Mihomo 的 `proxy:` 字段直达节点，不引入规则、规则组或运行模式。
 - **启动门禁**：无绑定直连；有绑定且核心运行、监听可用时追加 `--proxy-server=http://127.0.0.1:<port>`；有绑定但核心未运行或监听不可用则明确拒绝启动，绝不静默直连。
-- **热重载**：核心运行期间修改绑定会重新生成配置并热重载；失败时错误写明“修改已保存，重启核心后生效”，不回滚数据。
+- **热重载**：核心运行期间修改绑定或删除已绑定实例会重新生成配置并热重载，及时释放旧监听端口；失败时错误写明“修改已保存，重启核心后生效”，不回滚数据。
 - **测速**：手动触发，固定测试目标，单节点超时 5 秒，有限并发（8）；结果只显示，不落库。
 
 ### 6.5 书签
@@ -247,22 +249,10 @@ model ← store ← service ← app / main
 
 数据管理页可按类别与日期范围导出 ZIP，包含逐文件 SHA-256 清单；导出前做敏感性扫描，命中即中止，路径脱敏。
 
-## 7. 数据目录
+## 7. 数据目录与安全边界
 
-| 路径 | 内容 |
-| --- | --- |
-| `data/debrowser.db` | SQLite 数据库 |
-| `data/profiles/` | 各实例的 Profile |
-| `data/logs/` | 三类 JSONL 记录 |
-| `data/backups/` | 迁移前数据库快照 |
-| `data/mihomo/` | Mihomo 核心、生成配置、导入文件副本、控制器密钥 |
-| `config/settings.json` | 用户设置（主题、日志容量） |
-| `webview2-data/` | 应用窗口的 WebView2 用户数据 |
-
-## 8. 安全边界
-
-- **Profile 隔离**：实例文件互不共享；运行中的实例之间不共享用户数据目录；不在浏览器使用期间复制活动 Profile；不宣称指纹隔离。
-- **删除保护**：拒绝删除运行中实例、拒绝 `profiles` 根目录本身、拒绝无法证明严格位于受管根内的目标（含符号链接、重解析点与每个路径组件）；先重命名移入隔离目录，数据库记录删除成功后才执行 `RemoveAll` 清理（数据库删除失败则自动还原）；无法保证时失败关闭。
-- **进程操作**：只操作 DeBrowser 自己启动并核验过的浏览器进程和自己启动的 Mihomo 核心；身份不明时冻结，不误关、误删。
-- **凭据与便携性**：订阅地址（`proxy_sources.subscription_url`）与节点完整定义（`proxy_nodes.config_json`）以便携明文保存在本地 `data/debrowser.db` 中以支持跨电脑直接迁移；Go 模型标记 `json:"-"`，不向前端序列化，且不写入日志或错误文本。
-- **记录**：永不记录 Cookie、密码、Token、订阅地址、代理节点明文配置、浏览器历史或网页内容；CDP、代理监听和控制器都只绑定回环地址。
+- **便携目录布局**：全部数据位于可执行文件同级便携目录，唯一路径来源 `internal/paths`（完整目录树见 [README.md](../README.md)，表结构与约束见 [DATABASE.md](DATABASE.md)）。
+- **核心安全红线**：
+  - **隔离与删除保护**：运行中实例互不共享或复制活动 Profile；删除实例文件前拒绝根目录及任何符号链接/重解析点，经隔离重命名、DB 删除（失败回滚）后再清理。
+  - **进程与核心控制**：仅操作经四项身份核验的自启浏览器进程（退出不关用户浏览器）；Mihomo 子进程挂入 Windows Job Object 随主进程退出。
+  - **回环与凭据保护**：CDP、代理监听与 Mihomo 控制器均只绑定 `127.0.0.1`；`proxy_sources.subscription_url` 与 `proxy_nodes.config_json` 强制 `json:"-"`，永不进入前端、日志或错误文本（由 `internal/archcheck` 自动校验）。

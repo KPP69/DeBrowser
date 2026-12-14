@@ -3,8 +3,8 @@
 // component only renders the form (prefix, count, kernel) with
 // its live name preview.
 /** @jsxRuntime automatic */
-import { Dialog } from "../Modal";
-import { inputCls, labelCls } from "./formStyles";
+import { Dialog, ModalFooter } from "../Modal";
+import { inputCls, labelCls } from "../../lib/uiStyles";
 
 export interface BatchCreateState {
   prefix: string;
@@ -100,22 +100,7 @@ export default function BatchCreateDialog({
         {error && <p className="text-sm text-(--danger)">{error}</p>}
       </div>
       <div className="mt-5 flex justify-end gap-2">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onCancel}
-          className="rounded-md border border-(--border) px-3 py-1.5 text-sm text-(--text-dim) hover:bg-(--hover-bg) disabled:opacity-50"
-        >
-          取消
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onSubmit}
-          className="rounded-md bg-(--accent) px-3 py-1.5 text-sm font-medium text-(--accent-contrast) hover:opacity-90 disabled:opacity-50"
-        >
-          创建
-        </button>
+        <ModalFooter busy={busy} submitLabel="创建" onCancel={onCancel} onSubmit={onSubmit} />
       </div>
     </Dialog>
   );

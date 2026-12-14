@@ -189,3 +189,45 @@ test("loading, error and empty states render", () => {
     cleanup(empty.root, empty.container);
   }
 });
+
+test("actions column uses 3-part layout (primary button, aria-hidden divider, secondary icon group) with CSS tokens", () => {
+  const { container, root } = renderTable();
+  try {
+    const rows = [...container.querySelectorAll("tbody tr")];
+    assert.equal(rows.length, 2);
+
+    for (const [idx, row] of rows.entries()) {
+      const actionCell = row.querySelector("td:last-child");
+      assert.ok(actionCell, "action cell exists");
+      const outer = actionCell.firstElementChild as HTMLDivElement | null;
+      assert.ok(outer, "outer flex wrapper exists");
+      assert.ok(outer.className.includes("gap-5") && outer.className.includes("items-center") && outer.className.includes("justify-center"));
+      assert.equal(outer.children.length, 3, "outer container must have strictly 3 direct children");
+
+      const [primary, divider, secondaryGroup] = [...outer.children];
+      assert.equal(primary.tagName, "BUTTON");
+      if (idx === 0) {
+        assert.ok(primary.className.includes("bg-(--accent-soft)") && primary.className.includes("text-(--accent)"));
+        assert.ok(primary.className.includes("color-mix(in_srgb,var(--accent)_30%,transparent)"));
+        assert.ok(primary.className.includes("enabled:hover:border-(--accent)"));
+      } else {
+        assert.ok(primary.className.includes("bg-(--danger-bg)") && primary.className.includes("text-(--danger)"));
+        assert.ok(primary.className.includes("border-(--danger-border)") && primary.className.includes("enabled:hover:border-(--danger)"));
+      }
+
+      assert.equal(divider.tagName, "SPAN");
+      assert.equal(divider.getAttribute("aria-hidden"), "true");
+      assert.ok(divider.className.includes("h-[15px]") && divider.className.includes("w-px") && divider.className.includes("shrink-0") && divider.className.includes("bg-(--border)"));
+
+      assert.equal(secondaryGroup.tagName, "DIV");
+      assert.ok(secondaryGroup.className.includes("inline-flex") && secondaryGroup.className.includes("items-center") && secondaryGroup.className.includes("gap-3"));
+      assert.equal(secondaryGroup.children.length, 2, "secondary group must wrap edit and delete buttons");
+      for (const secBtn of [...secondaryGroup.children]) {
+        assert.equal(secBtn.tagName, "BUTTON");
+        assert.ok(secBtn.className.includes("h-7") && secBtn.className.includes("w-7") && secBtn.className.includes("bg-(--input-bg)") && secBtn.className.includes("border-(--border)"));
+      }
+    }
+  } finally {
+    cleanup(root, container);
+  }
+});

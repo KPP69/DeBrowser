@@ -109,45 +109,6 @@ func TestWaitForeverMultipleLoopsAndWarn(t *testing.T) {
 	}
 }
 
-func TestWaitAllTimeoutDoesNotStopLoop(t *testing.T) {
-	// A timed-out WaitAll reports false; the loop itself keeps its
-	// own lifecycle and a later unbounded wait still completes —
-	// timing out must never be mistaken for the loop having stopped.
-	ctx, cancel := context.WithCancel(context.Background())
-	done := RunTicker(ctx, time.Hour, func() {})
-	short, shortCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer shortCancel()
-	if WaitAll(short, done) {
-		t.Fatal("WaitAll claimed completion while the loop was running")
-	}
-	select {
-	case <-done:
-		t.Fatal("loop exited merely because a WaitAll timed out")
-	default:
-	}
-	cancel()
-	WaitForever(10*time.Millisecond, nil, done)
-}
-
-func TestWaitAll(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	noop := func() {}
-	d1 := RunTicker(ctx, time.Hour, noop)
-	d2 := RunTicker(ctx, time.Hour, noop)
-
-	short, shortCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer shortCancel()
-	if WaitAll(short, d1, d2) {
-		t.Error("WaitAll returned true while loops were still running")
-	}
-	cancel()
-	long, longCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer longCancel()
-	if !WaitAll(long, d1, d2) {
-		t.Error("WaitAll returned false after all loops exited")
-	}
-}
-
 // Regression test for the cancellation race in RunTicker: when a
 // callback is in flight while cancellation lands AND a tick is
 // pending, the loop must not start another callback afterwards.

@@ -20,6 +20,9 @@ func TestRedactPathsCases(t *testing.T) {
 		{`"dir":"/var/log/debrowser/run.log"`, "[REDACTED_PATH]", "/var/log"},
 		{`error at /usr/local/bin/tool (code 3)`, "[REDACTED_PATH] (code 3)", "/usr/local"},
 		{`D:\Games\Steam Library\app\run.exe failed`, "[REDACTED_PATH] failed", "Steam"},
+		{`open \\fileserver\share\secret.txt`, "[REDACTED_PATH]", "fileserver"},
+		{`{"rel":"data\\logs"}`, `"data\\logs"`, "REDACTED"},
+		{`HTTP GET /version 200 OK`, "GET /version", "REDACTED"},
 	}
 	for _, c := range cases {
 		got := string(redactPaths([]byte(c.in)))

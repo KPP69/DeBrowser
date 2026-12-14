@@ -102,6 +102,7 @@ export async function runOperation(
       }
       recordOperationFeedback(opId, result.ok, result.message, opts.module, opts.action);
       if (result.ok) await opts.onSuccess?.();
+      return result.ok;
     } else if (opts.successMessage) {
       notifySuccess(opts.successMessage, { operationId: opId, important: true });
       recordOperationFeedback(opId, true, opts.successMessage, opts.module, opts.action);

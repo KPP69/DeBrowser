@@ -19,7 +19,7 @@ import (
 // created twice; a target whose URL is still unknown is
 // left to the targetInfoChanged path, as before.
 func (s *SyncService) reconcileMasterTargets(sess *syncSession) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(sess.ctx, 10*time.Second)
 	defer cancel()
 	targets, err := listPageTargets(ctx, sess.masterClient)
 	if err != nil {
@@ -45,13 +45,15 @@ func (s *SyncService) startFollower(sess *syncSession, followerID string, master
 	if info.CDPPort == 0 {
 		return nil, "实例没有可用的调试端口，请重新启动该实例"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(sess.ctx, 20*time.Second)
 	defer cancel()
 	client, err := dialInstance(ctx, info)
 	if err != nil {
 		return nil, "连接调试通道失败"
 	}
+	scope := "follower:" + followerID
 	w := newFollowerWorker(followerID, client, func(id, reason string) {
+		sess.dropDialogScope("follower:" + id)
 		sess.noteFollowerFailed(id, reason)
 	})
 	if _, err := client.Call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}); err != nil {
@@ -78,10 +80,32 @@ func (s *SyncService) startFollower(sess *syncSession, followerID string, master
 	// when it closes, target state is re-confirmed through
 	// the normal activation refresh before dispatch resumes.
 	client.On("Page.javascriptDialogOpening", func(ev cdp.Event) {
-		sess.setSystemPause("dialog-follower", true)
+		tid, ok := w.track.TargetOfSession(ev.SessionID)
+		if !ok {
+			return
+		}
+		sess.openDialog(scope, tid)
 	})
 	client.On("Page.javascriptDialogClosed", func(ev cdp.Event) {
-		sess.setSystemPause("dialog-follower", false)
+		if tid, ok := w.track.TargetOfSession(ev.SessionID); ok {
+			sess.closeDialog(scope, tid)
+		}
+		if ev.SessionID != "" {
+			sess.closeDialog(scope, ev.SessionID)
+		}
+	})
+	client.On("Target.targetDestroyed", func(ev cdp.Event) {
+		var p struct {
+			TargetID string `json:"targetId"`
+		}
+		if err := json.Unmarshal(ev.Params, &p); err != nil || p.TargetID == "" {
+			return
+		}
+		sid := w.track.Forget(p.TargetID)
+		sess.dropDialogTarget(scope, p.TargetID)
+		if sid != "" {
+			sess.dropDialogTarget(scope, sid)
+		}
 	})
 	w.start(sess.ctx)
 	return w, ""

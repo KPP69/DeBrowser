@@ -1,21 +1,11 @@
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, type ReactNode } from "react";
+import { createLayerStack, type LayerStack } from "../lib/seqGuard";
+import { btnModalCancel, btnModalDanger, btnModalPrimary } from "../lib/uiStyles";
 
-/**
- * 弹窗统一行为：仅栈顶弹窗响应 Esc、Tab 焦点循环、打开时聚焦
- * 首个元素（或带 data-autofocus 的元素）、关闭后把焦点还给
- * 触发元素。
- * 输入框内按 Enter 触发 onSubmit；文本域、按钮、下拉框与带
- * data-no-submit 标记的输入框不触发提交。
- */
-// 顶层栈：记录当前打开的弹窗与弹出层，按打开顺序排列；
-// Esc 只由栈顶的层响应，避免一次 Esc 关掉多层弹窗。
-const layerStack: object[] = [];
+export { createLayerStack, type LayerStack };
 
-/**
- * 把一个弹出层（弹窗或下拉菜单）注册到顶层栈；返回判断
- * 本层是否为栈顶的函数。打开顺序即栈顺序：后打开的层在
- * 栈顶，先响应 Esc；关闭时从栈中移除。
- */
+const layerStack = createLayerStack();
+
 export function useTopLayer(active: boolean): () => boolean {
   const entryRef = useRef<object | null>(null);
   if (entryRef.current === null) entryRef.current = {};
@@ -23,16 +13,13 @@ export function useTopLayer(active: boolean): () => boolean {
     if (!active) return;
     const entry = entryRef.current as object;
     layerStack.push(entry);
-    return () => {
-      const i = layerStack.indexOf(entry);
-      if (i >= 0) layerStack.splice(i, 1);
-    };
+    return () => layerStack.remove(entry);
   }, [active]);
-  return useCallback(
-    () => layerStack.length > 0 && layerStack[layerStack.length - 1] === entryRef.current,
-    [],
-  );
+  return useCallback(() => layerStack.isTop(entryRef.current as object), []);
 }
+
+const FOCUSABLE_SEL =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
 export function useDialogBehavior(
   open: boolean,
@@ -40,14 +27,10 @@ export function useDialogBehavior(
   onClose: () => void,
   onSubmit?: () => void,
 ) {
-  // 回调放 ref：父组件每次输入都会生成新的内联函数，如果直接写进
-  // 依赖数组，effect 会在每个字符后重跑并重新聚焦首元素，输入框就会
-  // 在每敲一个字后丢焦点。
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   const submitRef = useRef(onSubmit);
   submitRef.current = onSubmit;
-  // 本弹窗是否为顶层栈的栈顶；Esc 只由栈顶响应。
   const isTopLayer = useTopLayer(open);
 
   useEffect(() => {
@@ -55,58 +38,40 @@ export function useDialogBehavior(
     const previous = document.activeElement as HTMLElement | null;
     const panel = containerRef.current;
     if (!panel) return;
-    const focusables = () =>
-      Array.from(
-        panel.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-        ),
-      );
-    // 只在焦点不在弹窗内时做初始聚焦，避免重渲染抢走输入焦点。
+    const focusables = () => Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SEL));
     const active = document.activeElement as HTMLElement | null;
     if (!active || !panel.contains(active)) {
-      const first = panel.querySelector<HTMLElement>("[data-autofocus]") ?? focusables()[0];
-      first?.focus();
+      (panel.querySelector<HTMLElement>("[data-autofocus]") ?? focusables()[0])?.focus();
     }
 
     const onKey = (e: KeyboardEvent) => {
+      if (!isTopLayer()) return;
       if (e.key === "Escape") {
-        // 只有栈顶的弹窗响应 Esc；下层弹窗等上层关闭后
-        // 再响应，避免一次 Esc 关掉多层弹窗、丢掉输入。
-        if (!isTopLayer()) return;
+        if (e.isComposing || e.keyCode === 229) return;
         e.preventDefault();
         closeRef.current();
         return;
       }
       if (e.key === "Enter" && submitRef.current) {
-        if (!isTopLayer()) return;
+        if (e.isComposing || e.keyCode === 229) return;
         const target = e.target as HTMLElement | null;
         const tag = target?.tagName;
-        // 下拉框的 Enter 用于打开选项，不应提交；带
-        // data-no-submit 的输入框（如节点选择器的搜索框）
-        // 同样不触发提交。
-        const noSubmit =
-          target && typeof target.closest === "function"
-            ? target.closest("[data-no-submit]")
-            : null;
-        if (
-          tag !== "TEXTAREA" &&
-          tag !== "BUTTON" &&
-          tag !== "A" &&
-          tag !== "SELECT" &&
-          !noSubmit
-        ) {
+        const noSubmit = target && typeof target.closest === "function" ? target.closest("[data-no-submit]") : null;
+        if (tag !== "TEXTAREA" && tag !== "BUTTON" && tag !== "A" && tag !== "SELECT" && !noSubmit) {
           e.preventDefault();
           submitRef.current();
         }
         return;
       }
       if (e.key !== "Tab") return;
-      if (!isTopLayer()) return;
       const list = focusables();
       if (list.length === 0) return;
       const firstEl = list[0];
       const lastEl = list[list.length - 1];
-      if (e.shiftKey && document.activeElement === firstEl) {
+      if (!panel.contains(document.activeElement)) {
+        e.preventDefault();
+        (e.shiftKey ? lastEl : firstEl).focus();
+      } else if (e.shiftKey && document.activeElement === firstEl) {
         e.preventDefault();
         lastEl.focus();
       } else if (!e.shiftKey && document.activeElement === lastEl) {
@@ -122,10 +87,6 @@ export function useDialogBehavior(
   }, [open, containerRef]);
 }
 
-/**
- * 弹窗遮罩层：只负责遮罩、点击外部关闭与键盘行为，
- * 面板内容与样式由调用方提供（便于逐步替换旧弹窗）。
- */
 export function DialogLayer({
   open,
   onClose,
@@ -156,7 +117,6 @@ export function DialogLayer({
   );
 }
 
-/** 带标题与页脚的弹窗。 */
 export function Modal({
   open,
   title,
@@ -166,6 +126,7 @@ export function Modal({
   labelledBy,
   hideTitle = false,
   onSubmit,
+  zIndex,
 }: {
   open: boolean;
   title: string;
@@ -175,21 +136,19 @@ export function Modal({
   labelledBy?: string;
   hideTitle?: boolean;
   onSubmit?: () => void;
+  zIndex?: number;
 }) {
-  const titleId = labelledBy ?? "modal-title";
+  const autoId = useId();
+  const titleId = labelledBy ?? autoId;
   return (
-    <DialogLayer open={open} onClose={onClose} onSubmit={onSubmit}>
+    <DialogLayer open={open} onClose={onClose} onSubmit={onSubmit} zIndex={zIndex}>
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby={hideTitle ? undefined : titleId}
         className="w-full max-w-md rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl"
       >
-        {!hideTitle && (
-          <h3 id={titleId} className="text-base font-semibold">
-            {title}
-          </h3>
-        )}
+        {!hideTitle && <h3 id={titleId} className="text-base font-semibold">{title}</h3>}
         <div className={hideTitle ? "" : "mt-3"}>{children}</div>
         {footer && <div className="mt-5 flex justify-end gap-2">{footer}</div>}
       </div>
@@ -197,7 +156,39 @@ export function Modal({
   );
 }
 
-/** 统一确认弹窗：动词 + 对象、影响说明、数量、危险色。 */
+export function ModalFooter({
+  cancelLabel = "取消",
+  submitLabel,
+  danger = false,
+  busy = false,
+  cancelDisabled = busy,
+  submitDisabled = busy,
+  autoFocusCancel = false,
+  onCancel,
+  onSubmit,
+}: {
+  cancelLabel?: string;
+  submitLabel: string;
+  danger?: boolean;
+  busy?: boolean;
+  cancelDisabled?: boolean;
+  submitDisabled?: boolean;
+  autoFocusCancel?: boolean;
+  onCancel: () => void;
+  onSubmit: () => void;
+}) {
+  return (
+    <>
+      <button type="button" data-autofocus={autoFocusCancel ? "" : undefined} disabled={cancelDisabled} onClick={onCancel} className={btnModalCancel}>
+        {cancelLabel}
+      </button>
+      <button type="button" disabled={submitDisabled} onClick={onSubmit} className={danger ? btnModalDanger : btnModalPrimary}>
+        {submitLabel}
+      </button>
+    </>
+  );
+}
+
 export function ConfirmDialog({
   open,
   title,
@@ -232,46 +223,26 @@ export function ConfirmDialog({
       open={open}
       title={title}
       onClose={busy ? () => undefined : onCancel}
-      labelledBy="confirm-dialog-title"
       footer={
-        <>
-          <button
-            type="button"
-            data-autofocus
-            disabled={busy}
-            onClick={onCancel}
-            className="rounded-md border border-(--border) px-3 py-1.5 text-sm text-(--text-dim) hover:bg-(--hover-bg) disabled:opacity-50"
-          >
-            {cancelLabel}
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onConfirm}
-            className={
-              danger
-                ? "rounded-md bg-(--danger) px-3 py-1.5 text-sm font-medium text-(--danger-contrast) hover:opacity-90 disabled:opacity-50"
-                : "rounded-md bg-(--accent) px-3 py-1.5 text-sm font-medium text-(--accent-contrast) hover:opacity-90 disabled:opacity-50"
-            }
-          >
-            {confirmLabel}
-          </button>
-        </>
+        <ModalFooter
+          cancelLabel={cancelLabel}
+          submitLabel={confirmLabel}
+          danger={danger}
+          busy={busy}
+          autoFocusCancel
+          onCancel={onCancel}
+          onSubmit={onConfirm}
+        />
       }
     >
       <p className="text-sm leading-relaxed text-(--text-dim)">{impact}</p>
-      {count !== undefined && (
-        <p className="mt-2 text-sm text-(--text-main)">
-          数量：{count} {countLabel ?? ""}
-        </p>
-      )}
+      {count !== undefined && <p className="mt-2 text-sm text-(--text-main)">数量：{count} {countLabel ?? ""}</p>}
       {details}
       {note && <p className="mt-2 text-xs text-(--text-faint)">{note}</p>}
     </Modal>
   );
 }
 
-/** 表单类弹窗：沿用 Modal 的键盘/焦点行为，标题由内容自带。 */
 export function Dialog({
   open,
   onClose,
