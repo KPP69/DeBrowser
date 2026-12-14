@@ -94,7 +94,13 @@ cd ..
 
 约定：
 
-- Go 测试必须使用 `t.TempDir()` 的数据库和目录，永不指向真实用户数据；`go test ./...` 自动包含 `internal/archcheck`（9 项架构分层、敏感字段 `json:"-"`、便携路径、迁移编号、前端 token/中文/测试清单、文档链接与 CI 一致性校验）及各包属性/状态机测试（`*_prop_test.go`）；热点性能基线可用 `go test -run=^$ -bench=. -benchmem ./...` 运行。
+- Go 测试必须使用 `t.TempDir()` 的数据库和目录，永不指向真实用户数据；`go test -race ./...` 自动包含 `internal/archcheck`（9 项架构分层、敏感字段 `json:"-"`、便携路径、迁移编号、前端 token/中文/测试清单、文档链接与 CI 一致性校验）及各包属性/状态机测试（`*_prop_test.go`）。
+- 性能基准：基线原始数据记录于 [benchmarks-baseline.txt](benchmarks-baseline.txt)。复现并对比改动前后性能：
+  ```powershell
+  go test -run=^$ -bench=. -benchmem -count=5 ./... | Tee-Object -FilePath bench-new.txt
+  go install golang.org/x/perf/cmd/benchstat@latest
+  benchstat docs/benchmarks-baseline.txt bench-new.txt
+  ```
 - 前端测试文件必须加入 `package.json` 的 test 脚本。
 - 非 Windows 环境无法构建 GUI 包时，用 `GOOS=windows go vet ./...` 和 `GOOS=windows go build ./...` 做交叉校验；Windows 构建需要先生成 `frontend/dist`，完整构建以 CI 为准。
 

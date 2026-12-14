@@ -1,0 +1,85 @@
+# DeBrowser Benchmark Baseline
+#
+# Captured before any Stage 1 modifications.
+# Baseline Commit SHA: cf7ea0a0db77d3182791fd9fdde1c85f201e853a (branch: test)
+# Captured At (UTC):   2026-12-14T22:44:49Z
+# OS / Kernel:         Linux x86_64 (6.12.117+)
+# CPU:                 AMD EPYC 9B45 128-Core Processor (2 vCPUs allocated)
+# Go:                  go1.26.10 linux/amd64
+# Node.js / npm:       v22.24.0 / 10.9.9
+#
+# Command:
+#   go test -run=^$ -bench=. -benchmem -count=5 ./internal/archcheck ./internal/capture ./internal/cdp ./internal/chromebookmarks ./internal/config ./internal/database ./internal/lifecycle ./internal/logging ./internal/mihomo ./internal/model ./internal/paths ./internal/settings ./internal/store ./internal/version
+#
+# Note:
+#   Windows-only packages (root GUI main, internal/app, internal/runner, internal/service,
+#   internal/singleinstance, internal/winmgr) require Windows APIs / WebView2 and cannot run
+#   native benchmarks on Linux. All 4 benchmark suites in the repository reside in the
+#   cross-platform packages captured below (chromebookmarks, logging, mihomo, store).
+
+PASS
+ok  	github.com/KPP69/DeBrowser/internal/archcheck	0.005s
+?   	github.com/KPP69/DeBrowser/internal/capture	[no test files]
+PASS
+ok  	github.com/KPP69/DeBrowser/internal/cdp	0.017s
+goos: linux
+goarch: amd64
+pkg: github.com/KPP69/DeBrowser/internal/chromebookmarks
+cpu: AMD EPYC 9B45 128-Core Processor               
+BenchmarkChromeBookmarksParseAndSave-2   	     171	   5885983 ns/op	 3726033 B/op	   38334 allocs/op
+BenchmarkChromeBookmarksParseAndSave-2   	     196	   8147252 ns/op	 3715732 B/op	   38334 allocs/op
+BenchmarkChromeBookmarksParseAndSave-2   	     171	   7571301 ns/op	 3701605 B/op	   38334 allocs/op
+BenchmarkChromeBookmarksParseAndSave-2   	     224	   5173707 ns/op	 3723749 B/op	   38336 allocs/op
+BenchmarkChromeBookmarksParseAndSave-2   	     230	   5270605 ns/op	 3740679 B/op	   38336 allocs/op
+PASS
+ok  	github.com/KPP69/DeBrowser/internal/chromebookmarks	10.157s
+PASS
+ok  	github.com/KPP69/DeBrowser/internal/config	0.002s
+PASS
+ok  	github.com/KPP69/DeBrowser/internal/database	0.003s
+PASS
+ok  	github.com/KPP69/DeBrowser/internal/lifecycle	0.004s
+goos: linux
+goarch: amd64
+pkg: github.com/KPP69/DeBrowser/internal/logging
+cpu: AMD EPYC 9B45 128-Core Processor               
+BenchmarkLoggingWrite-2   	  385994	      3672 ns/op	    1453 B/op	      20 allocs/op
+BenchmarkLoggingWrite-2   	  405838	      3675 ns/op	    1462 B/op	      20 allocs/op
+BenchmarkLoggingWrite-2   	  397250	      3715 ns/op	    1458 B/op	      20 allocs/op
+BenchmarkLoggingWrite-2   	  401863	      3738 ns/op	    1459 B/op	      20 allocs/op
+BenchmarkLoggingWrite-2   	  408781	      3690 ns/op	    1463 B/op	      20 allocs/op
+BenchmarkLoggingGuard-2   	   61306	     19236 ns/op	    1507 B/op	      29 allocs/op
+BenchmarkLoggingGuard-2   	   59071	     19266 ns/op	    1510 B/op	      29 allocs/op
+BenchmarkLoggingGuard-2   	   62803	     19215 ns/op	    1510 B/op	      29 allocs/op
+BenchmarkLoggingGuard-2   	   62518	     19163 ns/op	    1509 B/op	      29 allocs/op
+BenchmarkLoggingGuard-2   	   62346	     19410 ns/op	    1510 B/op	      29 allocs/op
+PASS
+ok  	github.com/KPP69/DeBrowser/internal/logging	14.526s
+goos: linux
+goarch: amd64
+pkg: github.com/KPP69/DeBrowser/internal/mihomo
+cpu: AMD EPYC 9B45 128-Core Processor               
+BenchmarkMihomoGenerateConfig-2   	    3799	    309734 ns/op	  130926 B/op	    2066 allocs/op
+BenchmarkMihomoGenerateConfig-2   	    3810	    314508 ns/op	  130925 B/op	    2066 allocs/op
+BenchmarkMihomoGenerateConfig-2   	    3764	    307652 ns/op	  130925 B/op	    2066 allocs/op
+BenchmarkMihomoGenerateConfig-2   	    3849	    308007 ns/op	  130926 B/op	    2066 allocs/op
+BenchmarkMihomoGenerateConfig-2   	    3792	    307805 ns/op	  130925 B/op	    2066 allocs/op
+PASS
+ok  	github.com/KPP69/DeBrowser/internal/mihomo	6.060s
+?   	github.com/KPP69/DeBrowser/internal/model	[no test files]
+PASS
+ok  	github.com/KPP69/DeBrowser/internal/paths	0.002s
+PASS
+ok  	github.com/KPP69/DeBrowser/internal/settings	0.002s
+goos: linux
+goarch: amd64
+pkg: github.com/KPP69/DeBrowser/internal/store
+cpu: AMD EPYC 9B45 128-Core Processor               
+BenchmarkStoreInstancesListAndGet-2   	    8452	    129709 ns/op	   64232 B/op	    1251 allocs/op
+BenchmarkStoreInstancesListAndGet-2   	    8646	    129600 ns/op	   64232 B/op	    1251 allocs/op
+BenchmarkStoreInstancesListAndGet-2   	    8870	    130213 ns/op	   64232 B/op	    1251 allocs/op
+BenchmarkStoreInstancesListAndGet-2   	    8587	    129293 ns/op	   64232 B/op	    1251 allocs/op
+BenchmarkStoreInstancesListAndGet-2   	    8976	    129124 ns/op	   64232 B/op	    1251 allocs/op
+PASS
+ok  	github.com/KPP69/DeBrowser/internal/store	5.775s
+?   	github.com/KPP69/DeBrowser/internal/version	[no test files]
