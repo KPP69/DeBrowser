@@ -84,7 +84,7 @@ wails3 generate bindings -clean=true -ts -i
 ```powershell
 gofmt -l .            # 必须无输出
 go vet ./...
-go test ./...
+go test -race ./...
 cd frontend
 npm test
 npm run typecheck
@@ -106,7 +106,7 @@ cd ..
 
 ## 7. CI
 
-CI 在 GitHub Actions 的 `windows-latest` 上运行，共 17 个步骤：
+CI 在 GitHub Actions 的 `windows-latest` 上运行，共 16 个步骤：
 
 1. Check out repository
 2. Set up Go 1.26.10
@@ -116,15 +116,14 @@ CI 在 GitHub Actions 的 `windows-latest` 上运行，共 17 个步骤：
 6. `npm ci`
 7. 生成 bindings
 8. 校验 bindings 与已提交版本一致
-9. 界面语言检查（仅简体中文）
-10. 前端类型检查
-11. 前端单元测试
-12. 前端生产构建
-13. `go vet`
-14. `go test`
-15. 从 `build/appicon.png` 生成 `build/windows/icon.ico`
-16. `wails3 build`（Windows x64）
-17. 上传产物 `DeBrowser-windows-amd64`
+9. 前端类型检查
+10. 前端单元测试
+11. 前端生产构建
+12. `go vet`
+13. `go test -race ./...`（含 `internal/archcheck` 中文界面与架构守卫）
+14. 从 `build/appicon.png` 生成 `build/windows/icon.ico`
+15. `wails3 build`（Windows x64）
+16. 上传产物 `DeBrowser-windows-amd64`
 
 触发条件：`main`、`dev`、`test` 分支的推送，以及所有 Pull Request。
 

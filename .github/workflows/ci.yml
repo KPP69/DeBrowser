@@ -65,18 +65,6 @@ jobs:
             exit 1
           }
 
-      - name: Check UI language (Simplified Chinese only)
-        shell: pwsh
-        run: |
-          $forbidden = @('Backend status', 'Coming in later stages', 'PLANNED MODULE', 'LOCAL-FIRST DESKTOP', 'Refresh status', 'Toggle console', 'No messages yet', 'Multi-profile browser manager', 'Project foundation is running', 'What Stage 1 includes', 'Browser Instances', 'Backup & Recovery')
-          $hits = Select-String -Path frontend/src/*.tsx, frontend/src/*.ts, frontend/src/**/*.tsx, frontend/src/**/*.ts -Pattern $forbidden -SimpleMatch
-          if ($hits) {
-            $hits | ForEach-Object { Write-Error "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
-            Write-Error "English UI strings found. The UI is Simplified Chinese only."
-            exit 1
-          }
-          Write-Host "UI language check passed"
-
       - name: Frontend type check
         working-directory: frontend
         run: npm run typecheck
@@ -93,7 +81,7 @@ jobs:
         run: go vet ./...
 
       - name: Go tests
-        run: go test ./...
+        run: go test -race ./...
 
       - name: Generate application icon
         # build/appicon.png is the committed 1024x1024 brand asset; the
