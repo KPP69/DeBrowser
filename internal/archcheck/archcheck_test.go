@@ -89,91 +89,342 @@ func TestSecretModelFieldsHiddenFromJSON(t *testing.T) {
 	}
 }
 
-// TestArchitectureLayering enforces:
-//  1. internal/model imports no internal/* packages.
-//  2. internal/service does not import database/sql or modernc.org/sqlite.
-//  3. No production Go code calls os.UserConfigDir / os.UserCacheDir or
-//     reads APPDATA / LOCALAPPDATA (portable-only invariant).
-//  4. Portable root filenames ("debrowser.db", "settings.json", "webview2-data")
-//     are only constructed in internal/paths.
-func TestArchitectureLayering(t *testing.T) {
-	root := repoRoot(t)
-	internalDir := filepath.Join(root, "internal")
-
-	fset := token.NewFileSet()
-	err := filepath.WalkDir(internalDir, func(path string, d fs.DirEntry, err error) error {
+func collectProdGoFiles(t *testing.T, root string) []string {
+	t.Helper()
+	var files []string
+	// Root main*.go files
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatalf("read repo root: %v", err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), "main") && strings.HasSuffix(e.Name(), ".go") && !strings.HasSuffix(e.Name(), "_test.go") {
+			files = append(files, filepath.Join(root, e.Name()))
+		}
+	}
+	// All internal/**/*.go production files
+	err = filepath.WalkDir(filepath.Join(root, "internal"), func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
+		if !d.IsDir() && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+			files = append(files, path)
 		}
-
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		relSlash := filepath.ToSlash(rel)
-
-		file, err := parser.ParseFile(fset, path, nil, 0)
-		if err != nil {
-			t.Errorf("parse %s: %v", relSlash, err)
-			return nil
-		}
-
-		// 1 & 2: Import checks
-		for _, imp := range file.Imports {
-			impPath := strings.Trim(imp.Path.Value, `"`)
-			if strings.HasPrefix(relSlash, "internal/model/") {
-				if strings.Contains(impPath, "DeBrowser/internal/") {
-					t.Errorf("%s: internal/model must not import internal package %q", relSlash, impPath)
-				}
-			}
-			if strings.HasPrefix(relSlash, "internal/service/") {
-				if impPath == "database/sql" || strings.HasPrefix(impPath, "modernc.org/sqlite") {
-					t.Errorf("%s: internal/service must not import %q (SQL belongs in internal/store)", relSlash, impPath)
-				}
-			}
-		}
-
-		// 3 & 4: AST checks for portable boundary & internal/paths ownership
-		inPaths := strings.HasPrefix(relSlash, "internal/paths/")
-		ast.Inspect(file, func(n ast.Node) bool {
-			switch node := n.(type) {
-			case *ast.CallExpr:
-				if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
-					if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "os" {
-						switch sel.Sel.Name {
-						case "UserConfigDir", "UserCacheDir":
-							t.Errorf("%s: forbidden call os.%s (portable-only invariant)", relSlash, sel.Sel.Name)
-						case "Getenv", "LookupEnv":
-							if len(node.Args) > 0 {
-								if lit, ok := node.Args[0].(*ast.BasicLit); ok {
-									envName := strings.ToUpper(strings.Trim(lit.Value, "`\""))
-									if envName == "APPDATA" || envName == "LOCALAPPDATA" {
-										t.Errorf("%s: forbidden %s lookup (portable-only invariant)", relSlash, envName)
-									}
-								}
-							}
-						}
-					}
-				}
-			case *ast.BasicLit:
-				if !inPaths && node.Kind == token.STRING {
-					val := strings.Trim(node.Value, "`\"")
-					if val == "debrowser.db" || val == "settings.json" || val == "webview2-data" {
-						t.Errorf("%s: hardcoded portable path literal %q outside internal/paths", relSlash, val)
-					}
-				}
-			}
-			return true
-		})
-
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("walk internal/: %v", err)
 	}
+	return files
+}
+
+var lowerLayerPackages = map[string]bool{
+	"store":           true,
+	"database":        true,
+	"paths":           true,
+	"logging":         true,
+	"mihomo":          true,
+	"cdp":             true,
+	"chromebookmarks": true,
+	"runner":          true,
+	"winmgr":          true,
+	"settings":        true,
+	"singleinstance":  true,
+	"config":          true,
+	"lifecycle":       true,
+	"capture":         true,
+	"version":         true,
+}
+
+func checkLayeringFile(relSlash string, file *ast.File) []string {
+	var errs []string
+	var pkgDir string
+	if strings.HasPrefix(relSlash, "internal/") {
+		parts := strings.Split(relSlash, "/")
+		if len(parts) >= 2 {
+			pkgDir = parts[1]
+		}
+	}
+	for _, imp := range file.Imports {
+		impPath := strings.Trim(imp.Path.Value, `"`)
+		if pkgDir == "model" && strings.Contains(impPath, "DeBrowser/internal/") {
+			errs = append(errs, relSlash+": internal/model must not import internal package "+strconv.Quote(impPath))
+		}
+		if pkgDir == "service" && (impPath == "database/sql" || strings.HasPrefix(impPath, "modernc.org/sqlite")) {
+			errs = append(errs, relSlash+": internal/service must not import "+strconv.Quote(impPath)+" (SQL belongs in internal/store)")
+		}
+		if lowerLayerPackages[pkgDir] {
+			if strings.HasSuffix(impPath, "/internal/service") || strings.Contains(impPath, "/internal/service/") ||
+				strings.HasSuffix(impPath, "/internal/app") || strings.Contains(impPath, "/internal/app/") {
+				errs = append(errs, relSlash+": lower-layer package internal/"+pkgDir+" must not import "+strconv.Quote(impPath))
+			}
+		}
+	}
+	return errs
+}
+
+func checkPortableBoundaryFile(relSlash string, file *ast.File) []string {
+	var errs []string
+	inPaths := strings.HasPrefix(relSlash, "internal/paths/")
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.CallExpr:
+			if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
+				if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "os" {
+					switch sel.Sel.Name {
+					case "UserConfigDir", "UserCacheDir", "UserHomeDir":
+						errs = append(errs, relSlash+": forbidden call os."+sel.Sel.Name+" (portable-only invariant)")
+					case "Getenv", "LookupEnv":
+						if len(node.Args) > 0 {
+							if lit, ok := node.Args[0].(*ast.BasicLit); ok {
+								envName := strings.ToUpper(strings.Trim(lit.Value, "`\""))
+								if envName == "APPDATA" || envName == "LOCALAPPDATA" {
+									errs = append(errs, relSlash+": forbidden "+envName+" lookup (portable-only invariant)")
+								}
+							}
+						}
+					}
+				}
+			}
+		case *ast.BasicLit:
+			if !inPaths && node.Kind == token.STRING {
+				val := strings.Trim(node.Value, "`\"")
+				if val == "debrowser.db" || val == "settings.json" || val == "webview2-data" {
+					errs = append(errs, relSlash+": hardcoded portable path literal "+strconv.Quote(val)+" outside internal/paths")
+				}
+			}
+		}
+		return true
+	})
+	return errs
+}
+
+func checkLoopbackOnlyFile(relSlash string, file *ast.File) []string {
+	var errs []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.CallExpr:
+			if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
+				if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "net" && sel.Sel.Name == "Listen" && len(node.Args) >= 2 {
+					if netLit, ok := node.Args[0].(*ast.BasicLit); ok && netLit.Kind == token.STRING {
+						network := strings.Trim(netLit.Value, "`\"")
+						if strings.HasPrefix(network, "tcp") {
+							addrLit, ok := node.Args[1].(*ast.BasicLit)
+							if !ok || addrLit.Kind != token.STRING {
+								errs = append(errs, relSlash+": net.Listen("+strconv.Quote(network)+", ...) must bind explicit 127.0.0.1 literal")
+							} else {
+								addr := strings.Trim(addrLit.Value, "`\"")
+								if !strings.HasPrefix(addr, "127.0.0.1:") {
+									errs = append(errs, relSlash+": net.Listen("+strconv.Quote(network)+", "+strconv.Quote(addr)+") must bind 127.0.0.1 only")
+								}
+							}
+						}
+					}
+				}
+			}
+		case *ast.BasicLit:
+			if node.Kind == token.STRING {
+				val, err := strconv.Unquote(node.Value)
+				if err != nil {
+					val = strings.Trim(node.Value, "`\"")
+				}
+				lower := strings.ToLower(val)
+				if strings.Contains(lower, "allow-lan: true") || strings.Contains(lower, "0.0.0.0") {
+					errs = append(errs, relSlash+": non-loopback bind literal "+strconv.Quote(val)+" is forbidden")
+				}
+				for _, line := range strings.Split(val, "\n") {
+					trimmed := strings.TrimSpace(line)
+					if strings.HasPrefix(trimmed, "external-controller:") {
+						rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "external-controller:"))
+						if !strings.HasPrefix(rest, "127.0.0.1:") {
+							errs = append(errs, relSlash+": Mihomo external-controller must bind 127.0.0.1, got "+strconv.Quote(trimmed))
+						}
+					}
+					if strings.HasPrefix(trimmed, "listen:") {
+						rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "listen:"))
+						if rest != "127.0.0.1" && !strings.HasPrefix(rest, "127.0.0.1:") {
+							errs = append(errs, relSlash+": Mihomo listen address must be 127.0.0.1, got "+strconv.Quote(trimmed))
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
+	return errs
+}
+
+func checkNoMkdirTempFile(relSlash string, file *ast.File) []string {
+	var errs []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+			if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "os" && sel.Sel.Name == "MkdirTemp" {
+				errs = append(errs, relSlash+": forbidden os.MkdirTemp in test (use t.TempDir())")
+			}
+		}
+		return true
+	})
+	return errs
+}
+
+// TestArchitectureLayering enforces:
+//  1. Complete layering DAG: internal/model imports no internal/*;
+//     internal/service imports no database/sql or sqlite; lower-layer packages
+//     never import internal/service or internal/app.
+//  2. Portable boundary across both main*.go and internal/**/*.go: no
+//     os.UserConfigDir/UserCacheDir/UserHomeDir, no APPDATA/LOCALAPPDATA,
+//     and portable root filenames live exclusively in internal/paths.
+func TestArchitectureLayering(t *testing.T) {
+	root := repoRoot(t)
+	fset := token.NewFileSet()
+
+	for _, path := range collectProdGoFiles(t, root) {
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			t.Fatalf("rel %s: %v", path, err)
+		}
+		relSlash := filepath.ToSlash(rel)
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Errorf("parse %s: %v", relSlash, err)
+			continue
+		}
+		for _, e := range checkLayeringFile(relSlash, file) {
+			t.Error(e)
+		}
+		for _, e := range checkPortableBoundaryFile(relSlash, file) {
+			t.Error(e)
+		}
+	}
+
+	t.Run("negative_portable_boundary", func(t *testing.T) {
+		bad := `package main
+import "os"
+func f() { _, _ = os.UserHomeDir(); _ = os.Getenv("LOCALAPPDATA") }
+`
+		f, err := parser.ParseFile(token.NewFileSet(), "main.go", bad, 0)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		got := checkPortableBoundaryFile("main.go", f)
+		if len(got) < 2 {
+			t.Fatalf("expected >=2 portable boundary violations, got %v", got)
+		}
+	})
+
+	t.Run("negative_layering_dag", func(t *testing.T) {
+		bad := `package store
+import _ "github.com/KPP69/DeBrowser/internal/service"
+`
+		f, err := parser.ParseFile(token.NewFileSet(), "internal/store/bad.go", bad, 0)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		got := checkLayeringFile("internal/store/bad.go", f)
+		if len(got) == 0 {
+			t.Fatal("expected layering DAG violation for store -> service, got none")
+		}
+	})
+}
+
+// TestLoopbackOnlyBinding enforces that production net.Listen(tcp) calls and
+// Mihomo controller/listener configs bind exclusively to 127.0.0.1.
+func TestLoopbackOnlyBinding(t *testing.T) {
+	root := repoRoot(t)
+	fset := token.NewFileSet()
+
+	for _, path := range collectProdGoFiles(t, root) {
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			t.Fatalf("rel %s: %v", path, err)
+		}
+		relSlash := filepath.ToSlash(rel)
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Errorf("parse %s: %v", relSlash, err)
+			continue
+		}
+		for _, e := range checkLoopbackOnlyFile(relSlash, file) {
+			t.Error(e)
+		}
+	}
+
+	t.Run("negative_loopback_only", func(t *testing.T) {
+		bad := `package mihomo
+import "net"
+func f() {
+	_, _ = net.Listen("tcp", ":8080")
+	_ = "external-controller: 0.0.0.0:9090\nlisten: 0.0.0.0"
+}
+`
+		f, err := parser.ParseFile(token.NewFileSet(), "internal/mihomo/bad.go", bad, 0)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		got := checkLoopbackOnlyFile("internal/mihomo/bad.go", f)
+		if len(got) < 2 {
+			t.Fatalf("expected >=2 loopback violations, got %v", got)
+		}
+	})
+}
+
+// TestGoTestsUseTempDir enforces that no *_test.go file calls os.MkdirTemp
+// (tests must use t.TempDir() so temporary files never leak).
+func TestGoTestsUseTempDir(t *testing.T) {
+	root := repoRoot(t)
+	fset := token.NewFileSet()
+
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == "frontend" || name == "build" || name == "bin" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(rel)
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Errorf("parse %s: %v", relSlash, err)
+			return nil
+		}
+		for _, e := range checkNoMkdirTempFile(relSlash, file) {
+			t.Error(e)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk repo for *_test.go: %v", err)
+	}
+
+	t.Run("negative_no_mkdir_temp", func(t *testing.T) {
+		bad := `package sample_test
+import "os"
+func f() { _, _ = os.MkdirTemp("", "leak-*") }
+`
+		f, err := parser.ParseFile(token.NewFileSet(), "internal/sample/bad_test.go", bad, 0)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		got := checkNoMkdirTempFile("internal/sample/bad_test.go", f)
+		if len(got) == 0 {
+			t.Fatal("expected os.MkdirTemp violation, got none")
+		}
+	})
 }
 
 // TestMigrationsSequentialNaming enforces that every file in
