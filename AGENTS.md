@@ -20,16 +20,16 @@
 
 ## 2. 安全与数据红线
 
-- **便携隔离**：全部数据位于可执行文件旁便携目录（路径唯一来源 `internal/paths`），永不回退 `%AppData%`/`%LocalAppData%`；实例与 Profile 一对一，不共享/复制活动 Profile。
+- **便携隔离**：全部数据仅读写可执行文件旁便携目录，实例与 Profile 一对一、不共享/复制活动 Profile（路径与系统目录禁令由 `internal/archcheck` 守卫）。
 - **进程与删除保护**：四项身份核验（PID + 创建时间 + 可执行路径 + 精确 `--user-data-dir`），无法确认即冻结危险操作；仅对已核验进程优雅关闭，DeBrowser 退出不关闭用户浏览器；删除实例文件须证明严格位于受管根内（拒绝符号链接/重解析点）并经隔离重命名与 DB 删除回滚保护；Mihomo 子进程用 Windows Job Object 防孤儿。
-- **凭据与日志**：Cookie 与 Profile 内容永不入库；`proxy_sources.subscription_url` 与 `proxy_nodes.config_json` 以便携明文存于本地 SQLite，Go 模型保持 `json:"-"`，永不暴露给前端、日志或错误文本；拼接外部错误前先剥离 URL 等敏感信息；日志写入失败不得导致业务失败。
+- **凭据与日志**：Cookie 与 Profile 内容永不入库；敏感凭据永不暴露给前端、日志或错误文本，拼接外部错误前先剥离 URL；日志写入失败不得导致业务失败（模型隐藏规则见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 与 `internal/archcheck`）。
 - **数据库迁移**：`internal/database/migrations/` 只追加不改不删；正式基线 `0001_baseline.sql`（8 张表）。
 - **诚实反馈**：部分成功必须如实说明（如“已保存，重启核心后生效”）；加载/空态/错误三态分离；复用既有锁与状态所有者，锁内避免长 IO。
 
 ## 3. 机械校验与提交前检查
 
 提交前运行与改动相称的检查（详见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)）：
-- 后端：`gofmt -l .`、`go vet ./...`、`go test -race ./...`（含 `internal/archcheck` 自动校验分层、`json:"-"`、便携路径、迁移编号、前端 token/中文/测试清单、文档链接与 CI 一致性）、`go build ./...`。Go 测试必须使用 `t.TempDir()`。
+- 后端：`gofmt -l .`、`go vet ./...`、`go test -race ./...`（自动包含 `internal/archcheck` 全部机械守卫）、`go build ./...`。
 - 前端（`frontend/`）：`npm run typecheck`、`npm test`、`npm run build`。修改导出 Go 服务方法或类型后执行 `wails3 generate bindings -clean=true -ts -i` 并提交，永不手改 `frontend/bindings`。
 - 汇报时区分本地检查、CI 结果与 Windows 11 实机验收，不以 CI 全绿冒充实机验收。
 

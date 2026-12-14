@@ -5,7 +5,7 @@
 ## 1. 概览
 
 - 引擎：SQLite，纯 Go 驱动 `modernc.org/sqlite`，不需要 CGO。
-- 文件：`data/debrowser.db`，路径只来自 `internal/paths`，没有 AppData 回退。
+- 文件：`data/debrowser.db`（路径由 `internal/paths` 解析，便携边界详见 [ARCHITECTURE.md](ARCHITECTURE.md)）。
 - 当前产品实际使用 **8 张表**：`browser_instances`、`external_browsers`、`bookmark_nodes`、`instance_runtime`、`profile_counter`、`proxy_sources`、`proxy_nodes`、`instance_proxy_bindings`。
 - 浏览器 Profile 内容（Cookie、历史、书签文件等）永不进入数据库，只保存实例与文件夹的绑定关系。
 
@@ -117,7 +117,7 @@ DeBrowser 书签资源库的树。
 | `id` | 主键，UUID |
 | `name` | 来源名称 |
 | `kind` | `subscription` / `file`，CHECK |
-| `subscription_url` | 订阅地址（便携明文存储，Go 模型标记 `json:"-"` 不向前端序列化）；本地文件来源为空 |
+| `subscription_url` | 订阅地址（便携明文存储，敏感字段）；本地文件来源为空 |
 | `file_name` | 本地文件来源在 `data/mihomo/sources/` 中副本的文件名；订阅来源为空 |
 | `created_at`、`updated_at` | 时间戳 |
 
@@ -130,7 +130,7 @@ DeBrowser 书签资源库的树。
 | `id` | 主键，UUID |
 | `source_id` | 外键 → `proxy_sources(id)`，`ON DELETE CASCADE` |
 | `name` | 节点名 |
-| `config_json` | 节点完整定义（便携明文 JSON 存储，Go 模型标记 `json:"-"` 不向前端序列化） |
+| `config_json` | 节点完整定义（便携明文 JSON 存储，敏感字段） |
 | `created_at` | 时间戳 |
 
 `UNIQUE(source_id, name)`；索引 `(source_id, name)`。不同来源的同名节点是不同行。节点身份就是行本身。
@@ -183,6 +183,6 @@ DeBrowser 书签资源库的树。
 
 - 永不把浏览器 Cookie 或 Profile 内容存入 SQLite；数据库只保存实例与文件夹的绑定关系（相对路径）。
 - 订阅地址（`proxy_sources.subscription_url`）与节点完整定义（`proxy_nodes.config_json`）以便携明文形式保存在本地 `data/debrowser.db` 中，不依赖绑定单机的加密机制，确保整个应用文件夹复制到其他电脑后可直接运行。
-- 上述敏感字段在 Go 模型中均标记 `json:"-"`，不向前端 bindings 序列化，且禁止写入日志或错误文本。
+- 上述敏感字段的 Go 模型隐藏与防泄漏约束见 [ARCHITECTURE.md](ARCHITECTURE.md)（由 `internal/archcheck` 自动校验）。
 - 用户数据库、`*.db-wal`、`*.db-shm` 永不提交到 Git。
 - 日志与用户设置不进数据库：日志在 `data/logs/`，设置在 `config/settings.json`（主题、日志容量）。
