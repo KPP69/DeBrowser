@@ -62,7 +62,7 @@ npm run build        # tsc + vite build
 
 `npm test` 实际包含两组：
 
-1. `node --test`：`tests/instancesLogic.test.ts`、`tests/bookmarksLogic.test.ts`、`tests/bookmarksLogic.prop.test.ts`、`tests/syncLogic.test.ts`、`tests/proxyLogic.test.ts`、`tests/notifications.test.ts`、`tests/operationResult.test.ts`、`tests/syncCaptureScript.test.mjs`。
+1. `node --test`：`tests/instancesLogic.test.ts`、`tests/bookmarksLogic.test.ts`、`tests/bookmarksLogic.prop.test.ts`、`tests/stateMachines.prop.test.ts`、`tests/syncLogic.test.ts`、`tests/proxyLogic.test.ts`、`tests/notifications.test.ts`、`tests/operationResult.test.ts`、`tests/syncCaptureScript.test.mjs`。
 2. `tsx --test tests/ui/*.test.tsx`：弹窗焦点、IME 组合输入、Esc/Enter、表格、删除确认、异步竞态与前端不变量等组件测试。
 
 新增前端测试文件时，必须同步加入 `frontend/package.json` 的 `test` 脚本清单，否则不会被执行。

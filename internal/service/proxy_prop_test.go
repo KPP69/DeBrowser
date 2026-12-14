@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KPP69/DeBrowser/internal/config"
+	"github.com/KPP69/DeBrowser/internal/database"
 	"github.com/KPP69/DeBrowser/internal/mihomo"
+	"github.com/KPP69/DeBrowser/internal/paths"
 )
 
 // TestProp_ProxyStartStop_NonBlockingCancel verifies that StartCore runs its
@@ -250,5 +254,85 @@ func TestProp_ProxyStart_ConcurrentStopRace(t *testing.T) {
 	}
 	if st := fx.svc.GetCoreStatus(); st.Running || st.Starting {
 		t.Fatalf("expected core stopped after StopCore race, got %+v", st)
+	}
+}
+
+func openProtocolPropDB(t *testing.T) (*database.DB, paths.Layout) {
+	t.Helper()
+	cfg, err := config.Load(func(key string) string {
+		if key == config.EnvAppRoot {
+			return t.TempDir()
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	if err := cfg.Layout.Ensure(); err != nil {
+		t.Fatalf("layout ensure: %v", err)
+	}
+	db, err := database.Open(cfg.Layout.DatabaseFile)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Migrate(context.Background()); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return db, cfg.Layout
+}
+
+// Covers BUG-PROXY-1 (DeleteSource surfaces reload failure) & BUG-PROXY-2 (nil logger safety).
+func TestProp_Proxy_DeleteSource_ReportsReloadErrorAndNilLoggerSafe(t *testing.T) {
+	db, layout := openProtocolPropDB(t)
+	ps := NewProxyService(db, layout, nil)
+	ps.fetchSubscription = func(ctx context.Context, rawURL string) ([]byte, error) {
+		return []byte("proxies:\n  - name: n1\n    type: ss\n    server: 1.2.3.4\n    port: 443\n"), nil
+	}
+	src, err := ps.AddSubscriptionSource("op1", "sub1", "https://example.com/sub")
+	if err != nil {
+		t.Fatalf("AddSubscriptionSource: %v", err)
+	}
+	ps.mu.Lock()
+	ps.state = coreRunning
+	ps.reloadFn = func(ctx context.Context) error {
+		return errors.New("simulated core reload failure")
+	}
+	ps.mu.Unlock()
+
+	err = ps.DeleteSource("op2", src.ID)
+	if err == nil || !strings.Contains(err.Error(), "simulated core reload failure") {
+		t.Fatalf("expected DeleteSource to propagate reload error, got %v", err)
+	}
+}
+
+// Covers BUG-PROXY-4a (compact flow YAML) & BUG-PROXY-4b (NaN/Inf rejection during parse).
+func TestProp_Proxy_ParseNodes_FlowYAMLAndFiniteNumbers(t *testing.T) {
+	compact := []byte(`{"proxies":[{"name":"node-1","type":"ss","server":"1.2.3.4","port":8388,"cipher":"aes-128-gcm","password":"secret"}]}`)
+	nodes, err := parseProxyNodes(compact)
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("parseProxyNodes rejected valid compact flow YAML: nodes=%d err=%v", len(nodes), err)
+	}
+	if _, err := json.Marshal(nodes[0].cfg); err != nil {
+		t.Fatalf("json.Marshal(parsed node): %v", err)
+	}
+
+	for _, bad := range []string{".nan", ".inf", "-.inf"} {
+		raw := []byte("proxies:\n  - name: n1\n    type: ss\n    server: 1.2.3.4\n    port: 443\n    extra: " + bad + "\n")
+		if _, err := parseProxyNodes(raw); err == nil {
+			t.Fatalf("parseProxyNodes accepted non-finite YAML value %s", bad)
+		}
+	}
+}
+
+// Covers BUG-PROXY-5 (fetchSubscriptionHTTP never leaks URL/token on request-build error).
+func TestProp_Proxy_FetchSubscription_NeverLeaksToken(t *testing.T) {
+	secretURL := "https://sub.example.com/api?token=SUPERSECRET123\n"
+	_, err := fetchSubscriptionHTTP(context.Background(), secretURL)
+	if err == nil {
+		t.Fatal("expected error for URL with newline")
+	}
+	if strings.Contains(err.Error(), "SUPERSECRET123") || strings.Contains(err.Error(), "sub.example.com") {
+		t.Fatalf("fetchSubscriptionHTTP leaked subscription URL: %v", err)
 	}
 }

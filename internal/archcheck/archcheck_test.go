@@ -413,3 +413,29 @@ func TestCIWorkflowMatchesAgentsDoc(t *testing.T) {
 		t.Errorf(".github/workflows/ci.yml push branches should include 'test' to match AGENTS.md branch workflow")
 	}
 }
+
+// TestDevelopmentDocListsFrontendTests verifies every top-level frontend
+// logic test file under frontend/tests/ is documented in docs/DEVELOPMENT.md
+// so the guide never silently drifts behind frontend/package.json.
+func TestDevelopmentDocListsFrontendTests(t *testing.T) {
+	root := repoRoot(t)
+	devDoc, err := os.ReadFile(filepath.Join(root, "docs", "DEVELOPMENT.md"))
+	if err != nil {
+		t.Fatalf("read docs/DEVELOPMENT.md: %v", err)
+	}
+	docText := string(devDoc)
+
+	entries, err := os.ReadDir(filepath.Join(root, "frontend", "tests"))
+	if err != nil {
+		t.Fatalf("read frontend/tests: %v", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.Contains(e.Name(), ".test.") {
+			continue
+		}
+		rel := "tests/" + e.Name()
+		if !strings.Contains(docText, rel) {
+			t.Errorf("docs/DEVELOPMENT.md does not mention frontend test %s", rel)
+		}
+	}
+}
