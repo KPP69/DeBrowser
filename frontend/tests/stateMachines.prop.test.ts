@@ -175,7 +175,7 @@ test("Out-of-order async sequence guard state machine: stale responses never ove
         const idx = Math.floor(rand() * inFlight.length);
         const [req] = inFlight.splice(idx, 1);
         const accepted = guard.isCurrent(req.seq);
-        const shouldAccept = !invalidated && req.seq === latestIssuedSeq;
+        const shouldAccept: boolean = !invalidated && req.seq === latestIssuedSeq;
         assert.equal(accepted, shouldAccept, `seed=${seed} step=${step}: stale/current decision mismatch`);
         if (accepted) {
           assert.ok(req.seq > committedSeq, "accepted response must never regress committed sequence");
