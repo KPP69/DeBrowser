@@ -184,8 +184,9 @@ func Dial(ctx context.Context, wsURL string) (*Client, error) {
 		readDone:   make(chan struct{}),
 		drained:    make(chan struct{}),
 	}
+	interval, timeout := pingInterval, pingTimeout
 	go c.readLoop()
-	go c.keepaliveLoop()
+	go c.keepaliveLoop(interval, timeout)
 	go c.dispatchLoop()
 	return c, nil
 }
@@ -313,10 +314,12 @@ func (c *Client) deliver(ev Event) {
 
 // keepaliveLoop periodically pings the browser WebSocket so a hung or
 // half-open peer cannot leave readLoop blocked indefinitely.
-func (c *Client) keepaliveLoop() {
-	interval := pingInterval
+func (c *Client) keepaliveLoop(interval, timeout time.Duration) {
 	if interval <= 0 {
 		return
+	}
+	if timeout <= 0 {
+		timeout = 5 * time.Second
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -325,10 +328,6 @@ func (c *Client) keepaliveLoop() {
 		case <-c.connCtx.Done():
 			return
 		case <-ticker.C:
-			timeout := pingTimeout
-			if timeout <= 0 {
-				timeout = 5 * time.Second
-			}
 			pctx, cancel := context.WithTimeout(c.connCtx, timeout)
 			err := c.conn.Ping(pctx)
 			cancel()
