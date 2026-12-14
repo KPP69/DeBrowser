@@ -45,9 +45,13 @@ export function useInstancesData(): InstancesData {
   const [loading, setLoading] = useState(true);
   const [proxyNodes, setProxyNodes] = useState<NodeView[]>([]);
   const [proxyBindings, setProxyBindings] = useState<BindingView[]>([]);
-  // Sequence guard: when background polling and post-action refreshes overlap,
-  // only the latest in-flight request may commit its response to state.
+  // Independent per-domain sequence guards: background polling (instances/bindings)
+  // must never cancel or starve full-load-only fetches (browsers/proxyNodes), and
+  // any latest instances request clearing loading prevents stuck loading state.
   const listGuard = useRef(createSeqGuard()).current;
+  const browsersGuard = useRef(createSeqGuard()).current;
+  const nodesGuard = useRef(createSeqGuard()).current;
+  const bindingsGuard = useRef(createSeqGuard()).current;
   const pollFails = useRef(0);
   // Skip setState when a background poll returns identical JSON to avoid redundant re-renders.
   const lastListJSON = useRef("");
@@ -72,10 +76,13 @@ export function useInstancesData(): InstancesData {
       // Pause background polling after 3 consecutive failures while keeping the last known list.
       pollFails.current += 1;
       if (pollFails.current >= 3) setPollPaused(true);
+    } finally {
+      if (listGuard.isCurrent(seq)) setLoading(false);
     }
+    const bdSeq = bindingsGuard.next();
     try {
       const bds = (await ProxyService.ListBindings()) ?? [];
-      if (!listGuard.isCurrent(seq)) return;
+      if (!bindingsGuard.isCurrent(bdSeq)) return;
       const nextJSON = JSON.stringify(bds);
       if (nextJSON !== lastBindingsJSON.current) {
         lastBindingsJSON.current = nextJSON;
@@ -84,7 +91,7 @@ export function useInstancesData(): InstancesData {
     } catch {
       // 保留上次绑定数据。
     }
-  }, [listGuard]);
+  }, [listGuard, bindingsGuard]);
 
   const loadAll = useCallback(async (initial: boolean) => {
     if (initial) {
@@ -92,43 +99,56 @@ export function useInstancesData(): InstancesData {
       setLoading(true);
     }
     const seq = listGuard.next();
-    try {
-      const nextList = (await InstanceService.ListInstances()) ?? [];
-      if (listGuard.isCurrent(seq)) {
-        lastListJSON.current = JSON.stringify(nextList);
-        setInstances(nextList);
-        setInstancesError(null);
+    const bSeq = browsersGuard.next();
+    const nSeq = nodesGuard.next();
+    const bdSeq = bindingsGuard.next();
+
+    const loadInstances = (async () => {
+      try {
+        const nextList = (await InstanceService.ListInstances()) ?? [];
+        if (listGuard.isCurrent(seq)) {
+          lastListJSON.current = JSON.stringify(nextList);
+          setInstances(nextList);
+          setInstancesError(null);
+        }
+      } catch (err) {
+        if (listGuard.isCurrent(seq)) {
+          const message = errText(err);
+          setInstancesError(message);
+          notifyError(`加载实例列表失败：${message}`);
+        }
+      } finally {
+        if (listGuard.isCurrent(seq)) setLoading(false);
       }
-    } catch (err) {
-      if (listGuard.isCurrent(seq)) {
-        const message = errText(err);
-        setInstancesError(message);
-        notifyError(`加载实例列表失败：${message}`);
+    })();
+
+    const loadBrowsers = (async () => {
+      try {
+        const regs = await BrowserService.ListBrowsers();
+        if (!browsersGuard.isCurrent(bSeq)) return;
+        setBrowsers(regs ?? []);
+        setBrowsersError(null);
+        setBrowsersLoaded(true);
+      } catch (err) {
+        if (!browsersGuard.isCurrent(bSeq)) return;
+        setBrowsersError(errText(err));
       }
-    } finally {
-      if (initial && listGuard.isCurrent(seq)) setLoading(false);
-    }
-    try {
-      const regs = await BrowserService.ListBrowsers();
-      if (!listGuard.isCurrent(seq)) return;
-      setBrowsers(regs ?? []);
-      setBrowsersError(null);
-      setBrowsersLoaded(true);
-    } catch (err) {
-      if (!listGuard.isCurrent(seq)) return;
-      setBrowsersError(errText(err));
-    }
-    try {
-      const [nds, bds] = await Promise.all([ProxyService.ListNodes(), ProxyService.ListBindings()]);
-      if (!listGuard.isCurrent(seq)) return;
-      setProxyNodes(nds ?? []);
-      const nextBindings = bds ?? [];
-      lastBindingsJSON.current = JSON.stringify(nextBindings);
-      setProxyBindings(nextBindings);
-    } catch {
-      // 保留上次代理数据。
-    }
-  }, [listGuard]);
+    })();
+
+    const loadProxy = (async () => {
+      const [ndsRes, bdsRes] = await Promise.allSettled([ProxyService.ListNodes(), ProxyService.ListBindings()]);
+      if (ndsRes.status === "fulfilled" && nodesGuard.isCurrent(nSeq)) {
+        setProxyNodes(ndsRes.value ?? []);
+      }
+      if (bdsRes.status === "fulfilled" && bindingsGuard.isCurrent(bdSeq)) {
+        const nextBindings = bdsRes.value ?? [];
+        lastBindingsJSON.current = JSON.stringify(nextBindings);
+        setProxyBindings(nextBindings);
+      }
+    })();
+
+    await Promise.all([loadInstances, loadBrowsers, loadProxy]);
+  }, [listGuard, browsersGuard, nodesGuard, bindingsGuard]);
 
   const load = useCallback(() => { void loadAll(true); }, [loadAll]);
   const refresh = useCallback(() => loadAll(false), [loadAll]);
@@ -144,6 +164,12 @@ export function useInstancesData(): InstancesData {
   usePageRefresh("instances", refresh);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => () => {
+    listGuard.invalidate();
+    browsersGuard.invalidate();
+    nodesGuard.invalidate();
+    bindingsGuard.invalidate();
+  }, [listGuard, browsersGuard, nodesGuard, bindingsGuard]);
   useEffect(() => {
     if (pollPaused || appPage !== "instances") return;
     const unsub = subscribeEvent(AppEvents.InstancesChanged, () => void refreshInstances());

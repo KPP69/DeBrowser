@@ -202,3 +202,89 @@ test("Out-of-order async sequence guard state machine: stale responses never ove
     }
   }
 });
+
+test("useInstancesData 4-domain guard state machine: loading never sticks true and browsersLoaded/proxyNodes never starve across 250+ ops per seed", () => {
+  type Domain = "instances" | "browsers" | "nodes" | "bindings";
+  interface PendingReq {
+    domain: Domain;
+    seq: number;
+    generation: number;
+    ok: boolean;
+  }
+
+  for (const seed of SEEDS) {
+    const rand = mulberry32(seed);
+    const guards: Record<Domain, ReturnType<typeof createSeqGuard>> = {
+      instances: createSeqGuard(),
+      browsers: createSeqGuard(),
+      nodes: createSeqGuard(),
+      bindings: createSeqGuard(),
+    };
+    let loading = true;
+    let browsersLoaded = false;
+    let committed: Record<Domain, number> = { instances: 0, browsers: 0, nodes: 0, bindings: 0 };
+    let pending: PendingReq[] = [];
+    let gen = 0;
+    let latestBrowsersOkAfterInitial = false;
+
+    const fireLoadAll = (initial: boolean) => {
+      if (initial) {
+        browsersLoaded = false;
+        loading = true;
+        latestBrowsersOkAfterInitial = false;
+      }
+      gen++;
+      pending.push({ domain: "instances", seq: guards.instances.next(), generation: gen, ok: rand() < 0.85 });
+      const bOk = rand() < 0.85;
+      latestBrowsersOkAfterInitial = bOk;
+      pending.push({ domain: "browsers", seq: guards.browsers.next(), generation: gen, ok: bOk });
+      pending.push({ domain: "nodes", seq: guards.nodes.next(), generation: gen, ok: rand() < 0.9 });
+      pending.push({ domain: "bindings", seq: guards.bindings.next(), generation: gen, ok: rand() < 0.9 });
+    };
+
+    const fireRefreshInstances = () => {
+      gen++;
+      pending.push({ domain: "instances", seq: guards.instances.next(), generation: gen, ok: rand() < 0.85 });
+      pending.push({ domain: "bindings", seq: guards.bindings.next(), generation: gen, ok: rand() < 0.9 });
+    };
+
+    const settle = (req: PendingReq) => {
+      const g = guards[req.domain];
+      if (!g.isCurrent(req.seq)) return;
+      if (req.domain === "instances") {
+        loading = false;
+      }
+      if (!req.ok) return;
+      assert.ok(req.seq > committed[req.domain], `seed=${seed}: stale overwrite on ${req.domain}`);
+      committed[req.domain] = req.seq;
+      if (req.domain === "browsers") browsersLoaded = true;
+    };
+
+    // Always begin with initial loadAll(true)
+    fireLoadAll(true);
+
+    for (let step = 0; step < 250; step++) {
+      const r = rand();
+      if (r < 0.12) fireLoadAll(true);
+      else if (r < 0.25) fireLoadAll(false);
+      else if (r < 0.50) fireRefreshInstances();
+      else if (pending.length > 0) {
+        const idx = Math.floor(rand() * pending.length);
+        const [req] = pending.splice(idx, 1);
+        settle(req);
+      }
+    }
+
+    // Drain all remaining in-flight requests in random order
+    while (pending.length > 0) {
+      const idx = Math.floor(rand() * pending.length);
+      const [req] = pending.splice(idx, 1);
+      settle(req);
+    }
+
+    assert.equal(loading, false, `seed=${seed}: loading must ALWAYS be false once all requests settle`);
+    if (latestBrowsersOkAfterInitial) {
+      assert.equal(browsersLoaded, true, `seed=${seed}: browsersLoaded must be true when latest ListBrowsers succeeded`);
+    }
+  }
+});

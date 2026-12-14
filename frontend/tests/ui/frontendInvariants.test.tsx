@@ -302,3 +302,188 @@ test("SyncDialog SearchTab refreshes with last searched query and strips newUrl 
     container.remove();
   }
 });
+
+test("useInstancesData: overlapping refreshInstances during initial load never leaves loading stuck true", async () => {
+  const LIST_INSTANCES_ID = 1127233450;
+  const LIST_BROWSERS_ID = 4098277220;
+  const LIST_NODES_ID = 1554052754;
+  const LIST_BINDINGS_ID = 42450507;
+  const instanceCalls: ReturnType<typeof deferred<unknown[]>>[] = [];
+
+  setTransport({
+    call: async (_o: unknown, _m: unknown, _w: unknown, args: unknown) => {
+      const { methodID } = args as { methodID: number };
+      if (methodID === LIST_INSTANCES_ID) {
+        const d = deferred<unknown[]>();
+        instanceCalls.push(d);
+        return d.promise;
+      }
+      if (methodID === LIST_BROWSERS_ID) return [{ id: "b1", name: "Chrome", executablePath: "C:\\chrome.exe" }];
+      if (methodID === LIST_NODES_ID) return [{ id: "n1", name: "Node1", sourceId: "s1", sourceName: "Sub1" }];
+      if (methodID === LIST_BINDINGS_ID) return [];
+      return [];
+    },
+  });
+
+  let latestData!: ReturnType<typeof useInstancesData>;
+  function Harness() {
+    latestData = useInstancesData();
+    return null;
+  }
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(<Harness />);
+    });
+    await flush();
+    assert.equal(latestData.loading, true);
+    assert.equal(instanceCalls.length, 1);
+
+    // Overlapping refreshInstances() fires while initial loadAll(true) is still in flight.
+    const refreshPromise = latestData.refreshInstances();
+    await flush();
+    assert.equal(instanceCalls.length, 2);
+
+    // Resolve both in-flight ListInstances calls.
+    await act(async () => {
+      instanceCalls[0].resolve([]);
+      instanceCalls[1].resolve([]);
+      await refreshPromise;
+    });
+    await flush();
+
+    assert.equal(latestData.loading, false, "loading must never stay stuck true after overlapping refreshInstances");
+  } finally {
+    instanceCalls.forEach((d) => d.resolve([]));
+    act(() => root.unmount());
+    container.remove();
+  }
+});
+
+test("useInstancesData: overlapping refreshInstances during initial load never leaves browsersLoaded false or proxyNodes empty", async () => {
+  const LIST_INSTANCES_ID = 1127233450;
+  const LIST_BROWSERS_ID = 4098277220;
+  const LIST_NODES_ID = 1554052754;
+  const LIST_BINDINGS_ID = 42450507;
+  const browsersDeferred = deferred<unknown[]>();
+
+  setTransport({
+    call: async (_o: unknown, _m: unknown, _w: unknown, args: unknown) => {
+      const { methodID } = args as { methodID: number };
+      if (methodID === LIST_INSTANCES_ID) return [];
+      if (methodID === LIST_BROWSERS_ID) return browsersDeferred.promise;
+      if (methodID === LIST_NODES_ID) return [{ id: "n1", name: "Node1", sourceId: "s1", sourceName: "Sub1" }];
+      if (methodID === LIST_BINDINGS_ID) return [];
+      return [];
+    },
+  });
+
+  let latestData!: ReturnType<typeof useInstancesData>;
+  function Harness() {
+    latestData = useInstancesData();
+    return null;
+  }
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(<Harness />);
+    });
+    await flush();
+    assert.equal(latestData.browsersLoaded, false);
+
+    // Background refreshInstances() completes while initial ListBrowsers is still in flight.
+    await act(async () => {
+      await latestData.refreshInstances();
+    });
+    await flush();
+
+    // Now ListBrowsers finishes: browsersLoaded must become true and proxyNodes must populate.
+    await act(async () => {
+      browsersDeferred.resolve([{ id: "b1", name: "Chrome", executablePath: "C:\\chrome.exe" }]);
+    });
+    await flush();
+
+    assert.equal(latestData.browsersLoaded, true, "browsersLoaded must become true even after overlapping refreshInstances");
+    assert.equal(latestData.browsers.length, 1);
+    assert.equal(latestData.proxyNodes.length, 1, "proxyNodes must populate even after overlapping refreshInstances");
+  } finally {
+    browsersDeferred.resolve([]);
+    act(() => root.unmount());
+    container.remove();
+  }
+});
+
+test("SyncDialog SearchTab disables kind switch while apply is in flight and preserves lastKindRef", async () => {
+  const SEARCH_ID = 4110893655;
+  const APPLY_EDIT_ID = 2457382095;
+  const LIST_INSTANCES_ID = 1127233450;
+  const applyDeferred = deferred<unknown>();
+  const searches: unknown[][] = [];
+
+  setTransport({
+    call: async (_o: unknown, _m: unknown, _w: unknown, args: unknown) => {
+      const { methodID, args: callArgs } = args as { methodID: number; args: unknown[] };
+      if (methodID === LIST_INSTANCES_ID) return [];
+      if (methodID === SEARCH_ID) {
+        searches.push(callArgs);
+        return {
+          token: "tok-1",
+          kind: callArgs[2],
+          groups: [{ key: "g1", name: "书签A", url: "https://a.example", instanceCount: 1 }],
+          uncheckedInstances: 0,
+        };
+      }
+      if (methodID === APPLY_EDIT_ID) return applyDeferred.promise;
+      return null;
+    },
+  });
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(<SyncDialog nodes={[]} onClose={() => {}} />);
+    });
+    await flush();
+    const btn = (label: string) => {
+      const b = Array.from(container.querySelectorAll("button")).find((x) => x.textContent?.trim() === label);
+      assert.ok(b, `button ${label} not found`);
+      return b as HTMLButtonElement;
+    };
+
+    act(() => btn("编辑").click());
+    const searchInput = container.querySelector('input[placeholder="输入书签名称或网址"]') as HTMLInputElement;
+    typeText(searchInput, "书签A");
+    act(() => btn("搜索").click());
+    await flush();
+
+    const cb = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    act(() => cb.click());
+    const nameInput = container.querySelector('input[placeholder="留空表示不修改名称"]') as HTMLInputElement;
+    typeText(nameInput, "书签B");
+    act(() => btn("确认修改所选 1 项").click());
+    await flush();
+
+    // Kind toggle button must be disabled while apply is in flight.
+    const folderToggle = btn("文件夹");
+    assert.equal(folderToggle.disabled, true, "kind toggle must be disabled while apply is in flight");
+
+    await act(async () => {
+      applyDeferred.resolve({ updatedInstances: 1, failedInstances: 0, skippedInstances: 0, affectedNodes: 1, failedNodes: 0 });
+    });
+    await flush();
+    assert.equal(searches.length, 2);
+    assert.equal(searches[1][2], "bookmark", "post-apply refresh must keep last searched kind");
+  } finally {
+    applyDeferred.resolve({ updatedInstances: 0, failedInstances: 0, skippedInstances: 0, affectedNodes: 0, failedNodes: 0 });
+    act(() => root.unmount());
+    container.remove();
+  }
+});

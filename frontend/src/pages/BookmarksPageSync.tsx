@@ -305,6 +305,7 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
   const [armDelete, setArmDelete] = useState(false);
   const searchGuard = useRef(createSeqGuard()).current;
   const lastQueryRef = useRef("");
+  const lastKindRef = useRef("bookmark");
 
   const doSearch = () => {
     if (busy) return;
@@ -312,6 +313,7 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
     const targetQuery = query;
     const targetKind = kind;
     lastQueryRef.current = targetQuery;
+    lastKindRef.current = targetKind;
     void run("搜索实例书签", async (opId) => {
       const res = await BookmarkService.SearchInstanceBookmarks(opId, targetQuery, targetKind);
       if (!searchGuard.isCurrent(seq)) return;
@@ -338,7 +340,7 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
     setArmDelete(false);
     const refreshSeq = searchGuard.next();
     try {
-      const fresh = await BookmarkService.SearchInstanceBookmarks(newOperationId(), lastQueryRef.current, kind);
+      const fresh = await BookmarkService.SearchInstanceBookmarks(newOperationId(), lastQueryRef.current, lastKindRef.current);
       if (searchGuard.isCurrent(refreshSeq)) setSearch(fresh);
     } catch {
       notifyWarning(`${verb}已完成，但列表刷新失败，请重新搜索。`);
@@ -358,8 +360,10 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
             <button
               key={k}
               type="button"
+              disabled={busy}
               className={segTabCls(kind === k)}
               onClick={() => {
+                if (busy) return;
                 searchGuard.invalidate();
                 setKind(k);
                 setSearch(null);
