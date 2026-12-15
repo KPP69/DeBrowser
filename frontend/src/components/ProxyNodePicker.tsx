@@ -77,7 +77,7 @@ export default function ProxyNodePicker({
         type="button"
         disabled={disabled}
         aria-label={ariaLabel}
-        className="flex w-full items-center gap-2 rounded-md border border-(--border) bg-(--input-bg) px-2.5 py-1.5 text-left text-sm text-(--text-main) outline-none transition hover:bg-(--hover-bg) disabled:opacity-50"
+        className="flex w-full items-center gap-2 rounded-md border border-(--border) bg-(--input-bg) px-2.5 py-1.5 text-left text-sm text-(--text-main) outline-none transition enabled:hover:bg-(--hover-bg) disabled:opacity-40 disabled:cursor-not-allowed"
         onClick={() => setOpen((v) => !v)}
       >
         <span className="min-w-0 flex-1 truncate">{selected ? selected.name : "未设置"}</span>

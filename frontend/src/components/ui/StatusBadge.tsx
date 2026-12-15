@@ -44,7 +44,7 @@ export function StatusBadge({
   title,
   className,
 }: StatusBadgeProps) {
-  const baseCls = `inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium ${BADGE_CLS[tone]}`;
+  const baseCls = `inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium ${BADGE_CLS[tone]}`;
   return (
     <span
       role={live ? "status" : undefined}
@@ -52,7 +52,7 @@ export function StatusBadge({
       className={className ? `${baseCls} ${className}` : baseCls}
     >
       {showDot && <StatusDot tone={tone} />}
-      {label}
+      <span className="min-w-0 truncate">{label}</span>
     </span>
   );
 }

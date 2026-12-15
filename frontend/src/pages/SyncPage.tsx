@@ -268,7 +268,7 @@ export default function SyncPage() {
         <SurfaceCard>
           <div className="mb-3 flex items-center justify-between gap-2">
             <h2 className="text-sm font-medium text-(--text-main)">同步控制</h2>
-            <StatusBadge live tone={syncPhaseTone(phaseCode, starting)} label={state?.phase ?? "已停止"} />
+            <StatusBadge live tone={syncPhaseTone(phaseCode, starting)} label={starting ? "启动中" : (state?.phase ?? "已停止")} />
           </div>
           <table className="w-full text-sm">
             <thead>
