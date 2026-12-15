@@ -1,22 +1,28 @@
 /** @jsxRuntime automatic */
 import { AppWindow, Pencil, Play, Square, Trash2 } from "lucide-react";
 import { ACTIVE_STATUSES, STATUS_LABEL } from "../../pages/instancesLogic";
-import { EmptyState, ErrorState, LoadingState, SurfaceCard } from "../ui";
+import { Button, EmptyState, ErrorState, LoadingState, StatusDot, SurfaceCard, type StatusTone } from "../ui";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import type { BindingView } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 
-const STATUS_DOT: Record<string, { dot: string; text: string }> = {
-  stopped: { dot: "bg-(--text-dim)", text: "text-(--text-dim)" },
-  running: { dot: "bg-(--ok)", text: "text-(--ok)" },
-  unknown: { dot: "bg-(--danger)", text: "text-(--danger)" },
-};
 const TH_CLS = "sticky top-0 z-[1] border-b border-(--border) bg-(--panel-bg) px-4 py-2.5 font-medium";
-const PRIMARY_BTN = "inline-flex shrink-0 items-center gap-[5px] whitespace-nowrap rounded-[6px] border px-3 py-[5px] text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40";
-const START_BTN = `${PRIMARY_BTN} border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-(--accent-soft) text-(--accent) enabled:hover:border-(--accent) enabled:hover:bg-[color-mix(in_srgb,var(--accent)_16%,var(--accent-soft))]`;
-const STOP_BTN = `${PRIMARY_BTN} border-(--danger-border) bg-(--danger-bg) text-(--danger) enabled:hover:border-(--danger) enabled:hover:bg-[color-mix(in_srgb,var(--danger)_14%,var(--danger-bg))]`;
-const SEC_BTN = "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] border border-(--border) bg-(--input-bg) text-(--text-dim) transition-colors disabled:cursor-not-allowed disabled:opacity-40";
-const EDIT_BTN = `${SEC_BTN} enabled:hover:border-(--border-strong) enabled:hover:text-(--text-main)`;
-const DELETE_BTN = `${SEC_BTN} enabled:hover:border-(--danger-border) enabled:hover:bg-(--danger-bg) enabled:hover:text-(--danger)`;
+
+const STATUS_TONE: Record<string, StatusTone> = {
+  stopped: "neutral",
+  running: "ok",
+  starting: "accent",
+  stopping: "accent",
+  error: "danger",
+  unknown: "danger",
+};
+
+const TONE_TEXT_CLS: Record<StatusTone, string> = {
+  ok: "text-(--ok)",
+  accent: "text-(--accent)",
+  warn: "text-(--warn)",
+  danger: "text-(--danger)",
+  neutral: "text-(--text-dim)",
+};
 
 export interface InstanceTableProps {
   instances: Instance[];
@@ -95,7 +101,7 @@ export default function InstanceTable({
               const active = ACTIVE_STATUSES.has(inst.status);
               const transitioning = inst.status === "starting" || inst.status === "stopping";
               const binding = bindingMap.get(inst.id);
-              const dot = STATUS_DOT[inst.status];
+              const tone = STATUS_TONE[inst.status] ?? "neutral";
               return (
                 <tr key={inst.id} className="border-b border-(--border) last:border-0 hover:bg-(--hover-bg)">
                   <td className="px-2 py-2.5 text-center">
@@ -118,48 +124,55 @@ export default function InstanceTable({
                     </span>
                   </td>
                   <td className="px-4 py-2.5 text-center">
-                    {dot ? (
-                      <span className={`inline-flex items-center gap-1.5 text-xs ${dot.text}`}>
-                        <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${dot.dot}`} />
-                        {STATUS_LABEL[inst.status]}
-                      </span>
-                    ) : (
-                      <span className="rounded-full bg-(--badge-bg) px-2 py-0.5 text-xs text-(--text-dim)">
-                        {STATUS_LABEL[inst.status] ?? inst.status}
-                      </span>
-                    )}
+                    <span className={`inline-flex items-center gap-1.5 text-xs ${TONE_TEXT_CLS[tone]}`}>
+                      <StatusDot tone={tone} />
+                      {STATUS_LABEL[inst.status] ?? inst.status}
+                    </span>
                   </td>
                   <td className="whitespace-nowrap px-4 py-2.5">
                     <div className="flex items-center justify-center gap-5">
                       {inst.status === "running" || inst.status === "stopping" ? (
-                        <button
-                          type="button"
+                        <Button
+                          variant="soft-danger"
+                          size="sm"
                           title="关闭"
                           disabled={batchBusy || transitioning || actingId === inst.id || inst.status === "stopping"}
                           onClick={() => void onRunAction(inst, "stop")}
-                          className={STOP_BTN}
                         >
                           <Square size={13} /> 关闭
-                        </button>
+                        </Button>
                       ) : (
-                        <button
-                          type="button"
+                        <Button
+                          variant="soft-accent"
+                          size="sm"
                           title="启动"
                           disabled={batchBusy || active || transitioning || actingId === inst.id}
                           onClick={() => void onRunAction(inst, "start")}
-                          className={START_BTN}
                         >
                           <Play size={13} /> 启动
-                        </button>
+                        </Button>
                       )}
                       <span aria-hidden="true" className="inline-block h-[15px] w-px shrink-0 bg-(--border)" />
                       <div className="inline-flex items-center gap-3">
-                        <button type="button" title={browsersLoaded ? "编辑" : "内核列表加载完成后可编辑"} disabled={batchBusy || !browsersLoaded || transitioning} className={EDIT_BTN} onClick={() => onEdit(inst)}>
+                        <Button
+                          variant="ghost-icon"
+                          size="icon"
+                          title={browsersLoaded ? "编辑" : "内核列表加载完成后可编辑"}
+                          disabled={batchBusy || !browsersLoaded || transitioning}
+                          onClick={() => onEdit(inst)}
+                        >
                           <Pencil size={14} />
-                        </button>
-                        <button type="button" title={active ? "实例运行期间不能删除" : "删除实例"} disabled={batchBusy || active} onClick={() => onDelete(inst)} className={DELETE_BTN}>
+                        </Button>
+                        <Button
+                          variant="ghost-icon"
+                          size="icon"
+                          dangerHover
+                          title={active ? "实例运行期间不能删除" : "删除实例"}
+                          disabled={batchBusy || active}
+                          onClick={() => onDelete(inst)}
+                        >
                           <Trash2 size={14} />
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   </td>

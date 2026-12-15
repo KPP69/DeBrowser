@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Play, Plus, Square } from "lucide-react";
+import { Play, Plus, Square } from "lucide-react";
 import {
   InstanceService,
   ProxyService,
@@ -19,12 +19,11 @@ import AddSourceDialog, { type AddSourceTab } from "../components/proxy/AddSourc
 import SourceCard from "../components/proxy/SourceCard";
 import BindingCard from "../components/proxy/BindingCard";
 import DeleteSourceDialog from "../components/proxy/DeleteSourceDialog";
-import { btnPrimary, btnSecondary } from "../lib/uiStyles";
 import { PICKER_CANCELLED } from "../lib/constants";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
-import { coreToggleMeta, describeCoreStatus, isCoreStarting, isCoreToggleDisabled } from "./proxyLogic";
-import { ErrorState, LoadingState, PageShell } from "../components/ui";
+import { coreStatusTone, coreToggleMeta, describeCoreStatus, isCoreStarting, isCoreToggleDisabled } from "./proxyLogic";
+import { Button, ErrorState, LoadingState, PageShell, StatusBadge } from "../components/ui";
 
 // 代理配置：核心启停、代理源管理、节点测速与实例绑定（与实例页共用 ProxyService 绑定关系）。
 export default function ProxyConfigPage() {
@@ -218,20 +217,40 @@ export default function ProxyConfigPage() {
   const startingNow = isCoreStarting(status, coreStarting);
   const coreMeta = coreToggleMeta(status, coreStarting);
   const coreToggleDisabled = isCoreToggleDisabled(busy, status, coreStarting, coreStopping);
+  const coreLoading = busy === "core" && (!startingNow || coreStopping);
   const statusDisplay = describeCoreStatus(status, coreStarting);
 
   return (
     <PageShell variant="workspace">
       <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <button type="button" className={coreMeta.isStop ? btnSecondary : btnPrimary} disabled={coreToggleDisabled} onClick={toggleCore}>
-          {busy === "core" && (!startingNow || coreStopping) ? <Loader2 size={15} className="animate-spin" /> : coreMeta.isStop ? <Square size={15} /> : <Play size={15} />}
+        <Button
+          variant={coreMeta.isStop ? "soft-danger" : "primary"}
+          size="md"
+          loading={coreLoading}
+          disabled={coreToggleDisabled}
+          onClick={toggleCore}
+        >
+          {!coreLoading && (coreMeta.isStop ? <Square size={14} /> : <Play size={14} />)}
           {coreMeta.buttonLabel}
-        </button>
-        <button type="button" className={btnSecondary} disabled={busy !== null} onClick={() => setAddOpen(true)}>
-          <Plus size={15} /> 添加
-        </button>
-        <span className="ml-1 text-sm text-(--text-dim)">{statusDisplay.summary}</span>
-        {statusDisplay.errorMessage && <span className="text-sm text-(--danger)">{statusDisplay.errorMessage}</span>}
+        </Button>
+        <Button variant="secondary" size="md" disabled={busy !== null} onClick={() => setAddOpen(true)}>
+          <Plus size={14} /> 添加
+        </Button>
+        <StatusBadge
+          live
+          tone={coreStatusTone(status, coreStarting)}
+          label={statusDisplay.summary}
+          className="ml-1"
+        />
+        {statusDisplay.errorMessage && (
+          <StatusBadge
+            tone="danger"
+            label={statusDisplay.errorMessage}
+            showDot={false}
+            title={statusDisplay.errorMessage}
+            className="max-w-md truncate"
+          />
+        )}
       </div>
 
       {loading && !loadedRef.current ? (

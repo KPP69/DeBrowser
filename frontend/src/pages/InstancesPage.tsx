@@ -18,6 +18,7 @@ import {
   planBatchCreate,
   profileFolderOf,
   pruneSelection,
+  summarizeBatchSelection,
   type BatchAction,
   type BatchPlanItem,
 } from "./instancesLogic";
@@ -301,13 +302,14 @@ export default function InstancesPage() {
   };
 
   const allSelected = displayInstances.length > 0 && displayInstances.every((i) => selectedIds.has(i.id));
+  const selectionSummary = summarizeBatchSelection(displayInstances, selectedIds);
   const closeBatchCreate = () => { if (!batchCreateBusy) setBatchCreate(null); };
 
   return (
     <PageShell variant="standard">
       <InstancesToolbar
         batchBusy={batchBusy}
-        hasSelection={selectedIds.size > 0}
+        selectionSummary={selectionSummary}
         batchProgress={batchProgress}
         pollPaused={pollPaused}
         onCreate={openCreate}

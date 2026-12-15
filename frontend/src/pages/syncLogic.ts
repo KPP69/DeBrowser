@@ -1,5 +1,6 @@
 // Pure selection/state logic for the sync page, kept apart
 // from the component so it is unit-testable.
+import type { StatusTone } from "../components/ui/StatusBadge";
 
 export interface SyncCandidateLike {
   instanceId: string;
@@ -85,4 +86,51 @@ export function isSyncStopDisabled(
   controlStop: boolean,
 ): boolean {
   return (busy && (!starting || stopping)) || (!controlStop && !starting);
+}
+
+// syncPrimaryToggleMeta maps the current session phase + local starting flag
+// to the mutually exclusive in-place primary toggle button state.
+export function syncPrimaryToggleMeta(
+  phaseCode: string,
+  starting: boolean,
+): { isStop: boolean; label: string } {
+  if (starting || phaseCode === "starting") {
+    return { isStop: true, label: "取消启动" };
+  }
+  if (phaseCode === "running" || phaseCode === "paused" || phaseCode === "stopping") {
+    return { isStop: true, label: "停止同步" };
+  }
+  return { isStop: false, label: "开始同步" };
+}
+
+// syncPhaseTone maps the session phase to a unified StatusTone.
+export function syncPhaseTone(phaseCode: string, starting: boolean): StatusTone {
+  if (starting || phaseCode === "starting" || phaseCode === "stopping") {
+    return "accent";
+  }
+  if (phaseCode === "running") return "ok";
+  if (phaseCode === "paused") return "warn";
+  return "neutral";
+}
+
+// syncParticipantTone maps each row's sync participant status or readiness
+// to a unified StatusTone.
+export function syncParticipantTone(
+  status: string | null,
+  cdpAvailable: boolean,
+): StatusTone {
+  if (status) {
+    if (
+      status.includes("异常") ||
+      status.includes("失败") ||
+      status.includes("断开") ||
+      status.includes("错误")
+    ) {
+      return "danger";
+    }
+    if (status.includes("暂停")) return "warn";
+    if (status.includes("同步中") || status.includes("运行")) return "ok";
+    return "neutral";
+  }
+  return cdpAvailable ? "accent" : "neutral";
 }

@@ -10,9 +10,9 @@ import type { BookmarkNode, Instance } from "../../bindings/github.com/KPP69/DeB
 import { newOperationId, runOperation, type OperationOutcome } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard, toggleSet } from "../lib/seqGuard";
-import { btnModalPrimary, inputCls, segTabCls } from "../lib/uiStyles";
+import { btnModalPrimary, inputCls } from "../lib/uiStyles";
 import { ConfirmDialog, DialogLayer } from "../components/Modal";
-import { Button } from "../components/ui";
+import { Button, SegmentedControl, type SegmentedOption } from "../components/ui";
 import SyncGateDialog from "../components/bookmarks/SyncGateDialog";
 import { notify, notifyError, notifyWarning } from "../stores/useNotificationStore";
 import { classifyApplyResult, classifySyncResult } from "../lib/operationResult";
@@ -20,10 +20,18 @@ import type { NotificationItem } from "../lib/notifications";
 import { buildTree, checkSelectedSyncInstances, visibleRows, type InstanceStatusLike } from "./bookmarksLogic";
 
 type SyncTab = "bookmarks" | "edit" | "delete";
+type SearchKind = "bookmark" | "folder";
 type RunFn = (action: string, fn: (opId: string) => Promise<OperationOutcome | void>) => Promise<boolean>;
 
-const SYNC_TABS: [SyncTab, string][] = [["bookmarks", "书签"], ["edit", "编辑"], ["delete", "删除"]];
-const SEARCH_KINDS: [string, string][] = [["bookmark", "书签"], ["folder", "文件夹"]];
+const SYNC_TABS: readonly SegmentedOption<SyncTab>[] = [
+  { value: "bookmarks", label: "书签" },
+  { value: "edit", label: "编辑" },
+  { value: "delete", label: "删除" },
+];
+const SEARCH_KINDS: readonly SegmentedOption<SearchKind>[] = [
+  { value: "bookmark", label: "书签" },
+  { value: "folder", label: "文件夹" },
+];
 const SYNC_SUMMARY: Record<string, string> = {
   success: "书签同步完成",
   warning: "书签同步部分完成",
@@ -72,13 +80,12 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
       <div role="dialog" aria-modal="true" aria-label="同步" className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-lg bg-(--panel-bg) p-4 shadow-xl">
         <div className="flex items-center gap-2">
           <h3 className="text-base font-semibold">同步</h3>
-          <div className="ml-2 flex rounded-md bg-(--hover-bg) p-0.5">
-            {SYNC_TABS.map(([t, label]) => (
-              <button key={t} type="button" className={segTabCls(tab === t)} onClick={() => setTab(t)}>
-                {label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            className="ml-2"
+            options={SYNC_TABS}
+            value={tab}
+            onChange={setTab}
+          />
           <button type="button" className="ml-auto text-(--text-faint)" onClick={onClose}>
             <X size={17} />
           </button>
@@ -297,7 +304,7 @@ function SyncBookmarksTab(props: {
 }
 
 function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean; run: RunFn }) {
-  const [kind, setKind] = useState("bookmark");
+  const [kind, setKind] = useState<SearchKind>("bookmark");
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState<BookmarkSearchResult | null>(null);
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
@@ -306,7 +313,7 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
   const [armDelete, setArmDelete] = useState(false);
   const searchGuard = useRef(createSeqGuard()).current;
   const lastQueryRef = useRef("");
-  const lastKindRef = useRef("bookmark");
+  const lastKindRef = useRef<SearchKind>("bookmark");
 
   const doSearch = () => {
     if (busy) return;
@@ -356,26 +363,19 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
-        <div className="flex rounded-md bg-(--hover-bg) p-0.5">
-          {SEARCH_KINDS.map(([k, label]) => (
-            <button
-              key={k}
-              type="button"
-              disabled={busy}
-              className={segTabCls(kind === k)}
-              onClick={() => {
-                if (busy) return;
-                searchGuard.invalidate();
-                setKind(k);
-                setSearch(null);
-                setPicked(new Set());
-                setArmDelete(false);
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          disabled={busy}
+          options={SEARCH_KINDS}
+          value={kind}
+          onChange={(k) => {
+            if (busy) return;
+            searchGuard.invalidate();
+            setKind(k);
+            setSearch(null);
+            setPicked(new Set());
+            setArmDelete(false);
+          }}
+        />
         <label className="flex flex-1 items-center gap-1 rounded-md bg-(--hover-bg) px-2 py-1.5">
           <Search size={14} className="text-(--text-faint)" />
           <input
