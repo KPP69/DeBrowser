@@ -1,7 +1,7 @@
 <div align="center">
   <img src="./build/appicon.png" alt="DeBrowser" width="84" height="84" />
   <h3>DeBrowser</h3>
-  <p>Windows 11 便携式多开浏览器管理终端</p>
+  <p>便携式多开浏览器管理终端</p>
 </div>
 
 <br />
