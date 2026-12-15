@@ -1,10 +1,10 @@
-<p align="center">
+<div align="center">
   <img src="./build/appicon.png" alt="DeBrowser" width="84" height="84" />
-</p>
+  <h3>DeBrowser</h3>
+  <p>Windows 11 便携式多开浏览器管理终端</p>
+</div>
 
-<h1 align="center">DeBrowser</h1>
-
-<p align="center">Windows 11 便携式多开浏览器管理终端</p>
+<br />
 
 ## 界面功能
 
@@ -19,6 +19,8 @@
 - **系统设置**：浅色/暖色/深色三套 CSS 变量主题切换。
 
 明确不提供：浏览器指纹隔离、独立 Chromium 下载/安装、代理规则系统/规则组/运行模式、程序内更新、完整备份/恢复、遥测或诊断包。
+
+<br />
 
 ## 核心机制
 
@@ -35,6 +37,8 @@
 
 - **身份核验与删除保护**：仅对同时满足 PID、进程创建时间、可执行路径与精确 `--user-data-dir` 四项核验的进程投递 `WM_CLOSE`，永不按进程名全局强杀。
 - **并发与锁序**：实例文件操作、大小写不敏感重名校验与运行时状态严格遵守 `fileLock → nameMu → rtMu` 锁序，活动 `lockfile` 持有期间禁止换绑与重命名。
+
+<br />
 
 ## 技术架构
 
@@ -57,6 +61,8 @@ DeBrowser/
 ```
 
 `debrowser.db` 包含 8 张业务表：`browser_instances`、`external_browsers`、`bookmark_nodes`、`instance_runtime`、`profile_counter`、`proxy_sources`、`proxy_nodes`、`instance_proxy_bindings`。
+
+<br />
 
 ## 快速开始
 
@@ -83,6 +89,8 @@ wails3 build
 ```
 
 推送 `main` / `dev` / `test` 或发起 Pull Request 后，`.github/workflows/ci.yml` 自动在 `windows-latest` 执行全量检查、bindings 零漂移校验与 Windows x64 构建产物上传。
+
+<br />
 
 ## 文档索引
 
