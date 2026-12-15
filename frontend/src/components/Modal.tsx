@@ -201,6 +201,7 @@ export function ConfirmDialog({
   cancelLabel = "取消",
   danger = true,
   busy = false,
+  zIndex,
   onConfirm,
   onCancel,
 }: {
@@ -215,6 +216,7 @@ export function ConfirmDialog({
   cancelLabel?: string;
   danger?: boolean;
   busy?: boolean;
+  zIndex?: number;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -222,6 +224,7 @@ export function ConfirmDialog({
     <Modal
       open={open}
       title={title}
+      zIndex={zIndex}
       onClose={busy ? () => undefined : onCancel}
       footer={
         <ModalFooter

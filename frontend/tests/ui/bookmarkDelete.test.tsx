@@ -1,8 +1,7 @@
-// Tests for the bookmark delete bar extracted in phase 5 step 5
-// (src/components/bookmarks/BookmarkDeleteBar.tsx): the two-stage
-// confirm (删除所选 -> 确定删除 / 取消), the folder impact copy,
-// and the counts behind it — selectionScope counts a folder's whole
-// subtree once, even when a folder and its child are both selected.
+// Tests for the bookmark delete bar (src/components/bookmarks/BookmarkDeleteBar.tsx):
+// the two-stage confirm (删除所选 -> ConfirmDialog 确定删除 / 取消), the folder impact
+// copy, and the counts behind it — selectionScope counts a folder's whole subtree
+// once, even when a folder and its child are both selected.
 // Run with: npm test (node --test + tsx, JSDOM via ./setup.ts).
 /** @jsxRuntime automatic */
 import "./setup.js";
@@ -90,6 +89,23 @@ test("one selected bookmark enables 删除所选 and arms without the folder war
     assert.ok(!text.includes("所选包含文件夹，其内容将一并删除"), "no folder warning for plain bookmarks");
     assert.ok(text.includes("确定删除"), "confirm shown once armed");
     assert.ok(text.includes("取消"), "cancel shown once armed");
+  } finally {
+    cleanup(root, container);
+  }
+});
+
+test("armed state opens a role=dialog modal while keeping the toolbar trigger button in place", () => {
+  const { container, root } = renderBar({
+    selected: new Set(["b3"]),
+    armed: true,
+  });
+  try {
+    const dialog = container.querySelector('[role="dialog"]');
+    assert.ok(dialog, "expected ConfirmDialog with role=dialog when armed");
+    const trigger = buttonByText(container, "删除所选");
+    assert.ok(!dialog.contains(trigger), "toolbar trigger button should remain outside the dialog");
+    const confirmBtn = buttonByText(dialog as HTMLDivElement, "确定删除");
+    assert.ok(dialog.contains(confirmBtn), "confirm button should render inside role=dialog");
   } finally {
     cleanup(root, container);
   }

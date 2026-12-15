@@ -1,5 +1,7 @@
 /** @jsxRuntime automatic */
 import { Trash2 } from "lucide-react";
+import { ConfirmDialog } from "../Modal";
+import { Button } from "../ui";
 
 export interface BookmarkDeleteBarProps {
   selectedCount: number;
@@ -11,8 +13,6 @@ export interface BookmarkDeleteBarProps {
   onCancel: () => void;
 }
 
-const BTN = "flex items-center gap-1 rounded-md px-3 py-1.5 text-sm disabled:opacity-50 ";
-
 export default function BookmarkDeleteBar({
   selectedCount,
   folderCount,
@@ -22,18 +22,34 @@ export default function BookmarkDeleteBar({
   onConfirm,
   onCancel,
 }: BookmarkDeleteBarProps) {
-  if (!armed) {
-    return (
-      <button type="button" className={`${BTN}bg-(--hover-bg) text-(--text-main)`} disabled={busy || selectedCount === 0} onClick={onArm}>
-        <Trash2 size={15} /> 删除所选
-      </button>
-    );
-  }
   return (
     <>
-      {folderCount > 0 && <span className="text-xs text-(--danger)">所选包含文件夹，其内容将一并删除</span>}
-      <button type="button" className={`${BTN}bg-(--danger) text-(--danger-contrast)`} disabled={busy} onClick={onConfirm}>确定删除</button>
-      <button type="button" className={`${BTN}bg-(--hover-bg) text-(--text-main)`} disabled={busy} onClick={onCancel}>取消</button>
+      <Button
+        variant="soft-danger"
+        size="md"
+        disabled={busy || selectedCount === 0}
+        onClick={onArm}
+      >
+        <Trash2 size={14} /> 删除所选
+      </Button>
+      <ConfirmDialog
+        open={armed}
+        title="删除所选书签"
+        impact={
+          folderCount > 0
+            ? "所选包含文件夹，其内容将一并删除。"
+            : "将从书签资源库中删除所选项目，此操作不可撤销。"
+        }
+        count={selectedCount}
+        countLabel="项"
+        note="资源库删除不会自动修改浏览器实例中已有的书签。"
+        confirmLabel="确定删除"
+        cancelLabel="取消"
+        danger
+        busy={busy}
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />
     </>
   );
 }

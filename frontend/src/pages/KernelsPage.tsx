@@ -1,21 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppWindow, FolderOpen, Loader2, Plus, Trash2 } from "lucide-react";
+import { AppWindow, FolderOpen, Plus, Trash2 } from "lucide-react";
 import { BrowserService, type BrowserView } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { notifyError, notifyWarning } from "../stores/useNotificationStore";
 import { runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
 import { PICKER_CANCELLED } from "../lib/constants";
-import { btnDanger, btnPrimary, btnSecondary } from "../lib/uiStyles";
 import { usePageRefresh } from "../hooks/usePageRefresh";
-import { EmptyState, ErrorState, LoadingState, PageShell, SurfaceCard } from "../components/ui";
+import { ConfirmDialog } from "../components/Modal";
+import { Button, EmptyState, ErrorState, LoadingState, PageShell, SurfaceCard } from "../components/ui";
 
 // 浏览器内核：纯路径登记，不做探测/验证/下载。
 export default function KernelsPage() {
   const [browsers, setBrowsers] = useState<BrowserView[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
-  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const [pendingRemove, setPendingRemove] = useState<BrowserView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const loadedRef = useRef(false);
@@ -64,18 +64,29 @@ export default function KernelsPage() {
       fn,
     );
 
+  const confirmRemoveRegistration = () => {
+    const target = pendingRemove;
+    if (!target) return;
+    void run(`remove-${target.id}`, "browser.remove_registration", async (opId) => {
+      await BrowserService.RemoveBrowserRegistration(opId, target.id);
+      setPendingRemove(null);
+      return `已移除登记：${target.name}（浏览器本身未被删除或修改）`;
+    });
+  };
+
   return (
     <PageShell variant="standard" scrollable>
       <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => void run("add-manual", "browser.add_manual", async (opId) => `已添加浏览器：${(await BrowserService.AddBrowserManually(opId)).name}`)}
+        <Button
+          variant="primary"
+          size="md"
+          loading={busy === "add-manual"}
           disabled={busy != null}
-          className={`${btnPrimary} shrink-0`}
+          onClick={() => void run("add-manual", "browser.add_manual", async (opId) => `已添加浏览器：${(await BrowserService.AddBrowserManually(opId)).name}`)}
         >
-          {busy === "add-manual" ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
+          {busy !== "add-manual" && <Plus size={14} />}
           添加内核
-        </button>
+        </Button>
       </div>
 
       {refreshError && browsers.length > 0 && (
@@ -103,46 +114,44 @@ export default function KernelsPage() {
                 <span className="text-sm font-medium">{b.name}</span>
                 <span className="break-all font-mono text-xs text-(--text-faint)" title={b.executablePath}>{b.executablePath}</span>
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void run(`reselect-${b.id}`, "browser.update_path", async (opId) => `已更新路径：${(await BrowserService.UpdateBrowserPath(opId, b.id)).name}`)}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={busy === `reselect-${b.id}`}
                     disabled={busy != null}
-                    className={btnSecondary}
+                    onClick={() => void run(`reselect-${b.id}`, "browser.update_path", async (opId) => `已更新路径：${(await BrowserService.UpdateBrowserPath(opId, b.id)).name}`)}
                   >
-                    {busy === `reselect-${b.id}` ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <FolderOpen className="h-4 w-4" aria-hidden />}
+                    {busy !== `reselect-${b.id}` && <FolderOpen size={13} aria-hidden="true" />}
                     重新选择路径
-                  </button>
-                  {confirmRemove === b.id ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void run(`remove-${b.id}`, "browser.remove_registration", async (opId) => {
-                            await BrowserService.RemoveBrowserRegistration(opId, b.id);
-                            setConfirmRemove(null);
-                            return `已移除登记：${b.name}（浏览器本身未被删除或修改）`;
-                          })
-                        }
-                        disabled={busy != null}
-                        className={btnDanger}
-                      >
-                        {busy === `remove-${b.id}` ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Trash2 className="h-4 w-4" aria-hidden />}
-                        确认移除登记
-                      </button>
-                      <button type="button" onClick={() => setConfirmRemove(null)} className={btnSecondary}>取消</button>
-                      <span className="self-center text-xs text-(--text-faint)">只删除 DeBrowser 中的登记记录，不会删除或修改浏览器本身。</span>
-                    </>
-                  ) : (
-                    <button type="button" onClick={() => setConfirmRemove(b.id)} disabled={busy != null} className={btnSecondary}>
-                      <Trash2 className="h-4 w-4" aria-hidden /> 移除登记
-                    </button>
-                  )}
+                  </Button>
+                  <Button
+                    variant="soft-danger"
+                    size="sm"
+                    disabled={busy != null}
+                    onClick={() => setPendingRemove(b)}
+                  >
+                    <Trash2 size={13} aria-hidden="true" /> 移除登记
+                  </Button>
                 </div>
               </li>
             ))}
           </ul>
         )}
       </SurfaceCard>
+
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        title={pendingRemove ? `移除内核登记「${pendingRemove.name}」` : "移除内核登记"}
+        impact="将从 DeBrowser 中移除该浏览器内核的登记记录。"
+        note="只删除 DeBrowser 中的登记记录，不会删除或修改浏览器本身。"
+        confirmLabel="确认移除登记"
+        danger
+        busy={pendingRemove !== null && busy === `remove-${pendingRemove.id}`}
+        onCancel={() => {
+          if (busy == null) setPendingRemove(null);
+        }}
+        onConfirm={confirmRemoveRegistration}
+      />
     </PageShell>
   );
 }

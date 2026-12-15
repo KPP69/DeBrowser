@@ -10,8 +10,9 @@ import type { BookmarkNode, Instance } from "../../bindings/github.com/KPP69/DeB
 import { newOperationId, runOperation, type OperationOutcome } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard, toggleSet } from "../lib/seqGuard";
-import { btnModalDanger, btnModalPrimary, inputCls, segTabCls } from "../lib/uiStyles";
-import { DialogLayer } from "../components/Modal";
+import { btnModalPrimary, inputCls, segTabCls } from "../lib/uiStyles";
+import { ConfirmDialog, DialogLayer } from "../components/Modal";
+import { Button } from "../components/ui";
 import SyncGateDialog from "../components/bookmarks/SyncGateDialog";
 import { notify, notifyError, notifyWarning } from "../stores/useNotificationStore";
 import { classifyApplyResult, classifySyncResult } from "../lib/operationResult";
@@ -454,34 +455,32 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
       )}
       {search && picked.size > 0 && mode === "delete" && (
         <div className="flex items-center gap-2">
-          {!armDelete ? (
-            <button type="button" className={btnModalDanger} disabled={busy} onClick={() => setArmDelete(true)}>
-              删除所选
-            </button>
-          ) : (
-            <>
-              <span className="text-sm text-(--danger)">
-                将从最多 {impactedInstances} 个实例中删除所选{kind === "bookmark" ? "书签" : "文件夹及其全部内容"}，资源库不受影响。
-              </span>
-              <button
-                type="button"
-                className={btnModalDanger}
-                disabled={busy}
-                onClick={() =>
-                  void run("同步删除", (opId) =>
-                    applyAndRefresh(opId, () => BookmarkService.ApplySearchDelete(opId, search.token, [...picked])),
-                  )
-                }
-              >
-                确认删除
-              </button>
-              <button type="button" className="rounded-md bg-(--hover-bg) px-3 py-1.5 text-sm" onClick={() => setArmDelete(false)}>
-                取消
-              </button>
-            </>
-          )}
+          <Button variant="soft-danger" size="md" disabled={busy} onClick={() => setArmDelete(true)}>
+            删除所选
+          </Button>
         </div>
       )}
+      <ConfirmDialog
+        open={armDelete && Boolean(search) && picked.size > 0}
+        zIndex={20}
+        title="确认同步删除"
+        impact={`将从最多 ${impactedInstances} 个实例中删除所选${kind === "bookmark" ? "书签" : "文件夹及其全部内容"}。`}
+        count={picked.size}
+        countLabel="项"
+        note="资源库中的书签不受影响。"
+        confirmLabel="确认删除"
+        danger
+        busy={busy}
+        onCancel={() => {
+          if (!busy) setArmDelete(false);
+        }}
+        onConfirm={() => {
+          if (!search) return;
+          void run("同步删除", (opId) =>
+            applyAndRefresh(opId, () => BookmarkService.ApplySearchDelete(opId, search.token, [...picked])),
+          ).finally(() => setArmDelete(false));
+        }}
+      />
     </div>
   );
 }
