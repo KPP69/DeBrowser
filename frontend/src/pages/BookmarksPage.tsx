@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Search } from "lucide-react";
+import { Search } from "lucide-react";
 import { BookmarkService } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { BookmarkNode } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import { runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard, toggleSet } from "../lib/seqGuard";
-import { btnRetry } from "../lib/uiStyles";
 import { notifyError, notifyWarning } from "../stores/useNotificationStore";
 import { buildTree, descendantIds, folderOptions, searchVisibleIds, selectionScope, siblingIds, visibleRows } from "./bookmarksLogic";
 import SyncDialog from "./BookmarksPageSync";
@@ -13,6 +12,7 @@ import BookmarkTree from "../components/bookmarks/BookmarkTree";
 import { CreateBookmarkDialog, EditBookmarkDialog } from "../components/bookmarks/BookmarkDialogs";
 import BookmarksToolbar from "../components/bookmarks/BookmarksToolbar";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { ErrorState, LoadingState, PageShell, SurfaceCard } from "../components/ui";
 
 // 书签管理：独立维护资源库，通过同步弹窗向目标实例分发/搜索编辑删除。
 export default function BookmarksPage() {
@@ -109,7 +109,7 @@ export default function BookmarksPage() {
     });
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-4">
+    <PageShell variant="workspace">
       <BookmarksToolbar
         editMode={editMode}
         busy={busy !== null}
@@ -125,7 +125,7 @@ export default function BookmarksPage() {
       />
 
       <div className="flex min-h-0 flex-1">
-        <section className="flex min-w-0 flex-1 flex-col rounded-lg border border-(--border) bg-(--panel-bg)">
+        <SurfaceCard padding="none" className="flex min-w-0 flex-1 flex-col">
           <header className="flex items-center gap-2 border-b border-(--border) px-3 py-2">
             <h3 className="text-sm font-semibold">书签列表</h3>
             <label className="ml-auto flex items-center gap-1 rounded-md bg-(--hover-bg) px-2 py-1">
@@ -135,12 +135,12 @@ export default function BookmarksPage() {
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto p-1">
             {loading ? (
-              <p className="flex items-center gap-2 px-3 py-4 text-sm text-(--text-faint)"><Loader2 size={14} className="animate-spin" /> 正在加载…</p>
+              <LoadingState label="正在加载…" />
             ) : loadError && nodes.length === 0 ? (
-              <div className="px-3 py-4">
-                <p className="text-sm text-(--danger)">书签加载失败：{loadError}</p>
-                <button type="button" className={btnRetry} onClick={() => void reload((msg) => notifyError("加载书签失败：" + msg))}>重新加载</button>
-              </div>
+              <ErrorState
+                message={`书签加载失败：${loadError}`}
+                onRetry={() => void reload((msg) => notifyError("加载书签失败：" + msg))}
+              />
             ) : rows.length === 0 ? (
               <p className="px-3 py-4 text-sm text-(--text-faint)">
                 {nodes.length === 0 ? "资源库为空，点击「新建」添加书签或文件夹。" : "没有匹配的书签。"}
@@ -160,7 +160,7 @@ export default function BookmarksPage() {
               />
             )}
           </div>
-        </section>
+        </SurfaceCard>
       </div>
 
       {createOpen && (
@@ -199,6 +199,6 @@ export default function BookmarksPage() {
       {syncOpen && (
         <SyncDialog nodes={nodes} onClose={() => { setSyncOpen(false); void reload(); }} />
       )}
-    </div>
+    </PageShell>
   );
 }

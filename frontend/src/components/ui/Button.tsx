@@ -22,14 +22,14 @@ const BASE_CLS =
   "inline-flex shrink-0 items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed";
 
 const VARIANT_CLS: Record<Exclude<ButtonVariant, "ghost-icon">, string> = {
-  primary: "bg-(--accent) font-medium text-(--accent-contrast) hover:opacity-90",
+  primary: "bg-(--accent) font-medium text-(--accent-contrast) enabled:hover:opacity-90",
   secondary:
-    "border border-(--border-strong) bg-(--input-bg) text-(--text-main) hover:bg-(--hover-bg)",
+    "border border-(--border-strong) bg-(--input-bg) text-(--text-main) enabled:hover:bg-(--hover-bg)",
   "soft-accent":
-    "border border-[color-mix(in_srgb,var(--accent)_28%,transparent)] bg-(--accent-soft) font-medium text-(--accent) hover:bg-[color-mix(in_srgb,var(--accent)_18%,var(--panel-bg))]",
+    "border border-[color-mix(in_srgb,var(--accent)_28%,transparent)] bg-(--accent-soft) font-medium text-(--accent) enabled:hover:bg-[color-mix(in_srgb,var(--accent)_18%,var(--panel-bg))]",
   "soft-danger":
-    "border border-(--danger-border) bg-(--danger-bg) font-medium text-(--danger) hover:bg-[color-mix(in_srgb,var(--danger)_18%,var(--panel-bg))]",
-  danger: "bg-(--danger) font-medium text-(--danger-contrast) hover:opacity-90",
+    "border border-(--danger-border) bg-(--danger-bg) font-medium text-(--danger) enabled:hover:bg-[color-mix(in_srgb,var(--danger)_18%,var(--panel-bg))]",
+  danger: "bg-(--danger) font-medium text-(--danger-contrast) enabled:hover:opacity-90",
 };
 
 const SIZE_CLS: Record<ButtonSize, string> = {
@@ -47,8 +47,8 @@ export function buttonClass({
   const variantCls =
     variant === "ghost-icon"
       ? dangerHover
-        ? "text-(--text-dim) hover:bg-(--danger-bg) hover:text-(--danger)"
-        : "text-(--text-dim) hover:bg-(--hover-bg) hover:text-(--text-main)"
+        ? "text-(--text-dim) enabled:hover:bg-(--danger-bg) enabled:hover:text-(--danger)"
+        : "text-(--text-dim) enabled:hover:bg-(--hover-bg) enabled:hover:text-(--text-main)"
       : VARIANT_CLS[variant];
 
   return className

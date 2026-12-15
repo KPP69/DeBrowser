@@ -10,6 +10,7 @@ import { useAppStore } from "../stores/useAppStore";
 import { AppEvents, subscribeEvent } from "../lib/events";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { canRunSyncAction, canStart, isSyncStopDisabled, phaseControls, refreshSelection, type SyncSelection } from "./syncLogic";
+import { ErrorState, LoadingState, PageShell, SurfaceCard } from "../components/ui";
 
 // 多开同步：主控/跟随实例选择、窗口排列/恢复与同步会话控制。
 export default function SyncPage() {
@@ -145,7 +146,7 @@ export default function SyncPage() {
   const arrangeIds = [...(selection.masterId ? [selection.masterId] : []), ...selection.followerIds];
 
   return (
-    <div className="mx-auto flex h-full w-full max-w-5xl flex-col px-6 py-5">
+    <PageShell variant="standard">
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex shrink-0 flex-nowrap items-center gap-2">
           <button
@@ -198,16 +199,15 @@ export default function SyncPage() {
         </div>
       </div>
 
-      <div className="mt-5 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
         {state === null && statusError && (
-          <div className="flex items-center gap-2 rounded-xl border border-(--border) bg-(--panel-bg) px-4 py-3">
-            <p className="flex-1 text-sm text-(--danger)">同步状态读取失败：{statusError}</p>
-            <button type="button" onClick={() => void refresh()} className={`${btnSecondary} shrink-0`}>重新加载</button>
-          </div>
+          <SurfaceCard>
+            <ErrorState message={`同步状态读取失败：${statusError}`} onRetry={() => void refresh()} />
+          </SurfaceCard>
         )}
-        {state === null && !statusError && <p className="text-sm text-(--text-faint)">正在加载同步状态…</p>}
+        {state === null && !statusError && <LoadingState label="正在加载同步状态…" />}
 
-        <section className="rounded-xl border border-(--border) bg-(--panel-bg) p-4">
+        <SurfaceCard>
           <h2 className="mb-3 text-sm font-medium text-(--text-main)">同步控制</h2>
           <table className="w-full text-sm">
             <thead>
@@ -258,17 +258,17 @@ export default function SyncPage() {
               )}
             </tbody>
           </table>
-        </section>
+        </SurfaceCard>
 
-        <section className="rounded-xl border border-(--border) bg-(--panel-bg) p-4 text-sm leading-relaxed text-(--text-dim)">
+        <SurfaceCard className="text-sm leading-relaxed text-(--text-dim)">
           <h2 className="mb-2 text-sm font-medium text-(--text-main)">使用说明</h2>
           <ul className="list-disc space-y-1 pl-5">
             <li>选一个主控，勾选跟随实例</li>
             <li>先点「排列窗口」，后点「开始同步」</li>
             <li>同步期间窗口重叠，同步暂停，再点「排列窗口」即可恢复</li>
           </ul>
-        </section>
+        </SurfaceCard>
       </div>
-    </div>
+    </PageShell>
   );
 }

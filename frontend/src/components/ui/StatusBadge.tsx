@@ -31,6 +31,7 @@ export interface StatusBadgeProps {
   tone?: StatusTone;
   label: string;
   showDot?: boolean;
+  live?: boolean;
   title?: string;
   className?: string;
 }
@@ -39,12 +40,17 @@ export function StatusBadge({
   tone = "neutral",
   label,
   showDot = true,
+  live = false,
   title,
   className,
 }: StatusBadgeProps) {
   const baseCls = `inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium ${BADGE_CLS[tone]}`;
   return (
-    <span role="status" title={title} className={className ? `${baseCls} ${className}` : baseCls}>
+    <span
+      role={live ? "status" : undefined}
+      title={title}
+      className={className ? `${baseCls} ${className}` : baseCls}
+    >
       {showDot && <StatusDot tone={tone} />}
       {label}
     </span>

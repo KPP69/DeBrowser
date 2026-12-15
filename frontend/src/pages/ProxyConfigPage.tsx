@@ -24,6 +24,7 @@ import { PICKER_CANCELLED } from "../lib/constants";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
 import { coreToggleMeta, describeCoreStatus, isCoreStarting, isCoreToggleDisabled } from "./proxyLogic";
+import { ErrorState, LoadingState, PageShell } from "../components/ui";
 
 // 代理配置：核心启停、代理源管理、节点测速与实例绑定（与实例页共用 ProxyService 绑定关系）。
 export default function ProxyConfigPage() {
@@ -220,7 +221,7 @@ export default function ProxyConfigPage() {
   const statusDisplay = describeCoreStatus(status, coreStarting);
 
   return (
-    <div className="flex h-full flex-col gap-4 p-5">
+    <PageShell variant="workspace">
       <div className="flex shrink-0 flex-wrap items-center gap-2">
         <button type="button" className={coreMeta.isStop ? btnSecondary : btnPrimary} disabled={coreToggleDisabled} onClick={toggleCore}>
           {busy === "core" && (!startingNow || coreStopping) ? <Loader2 size={15} className="animate-spin" /> : coreMeta.isStop ? <Square size={15} /> : <Play size={15} />}
@@ -234,14 +235,14 @@ export default function ProxyConfigPage() {
       </div>
 
       {loading && !loadedRef.current ? (
-        <div className="flex flex-1 items-center justify-center text-sm text-(--text-dim)">
-          <Loader2 size={16} className="mr-2 animate-spin" /> 正在加载…
-        </div>
+        <LoadingState label="正在加载…" className="flex-1" />
       ) : loadError ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
-          <p className="text-sm text-(--danger)">加载代理配置失败：{loadError}</p>
-          <button type="button" className={btnSecondary} onClick={reloadWithNotify}>重试</button>
-        </div>
+        <ErrorState
+          message={`加载代理配置失败：${loadError}`}
+          onRetry={reloadWithNotify}
+          retryLabel="重试"
+          className="flex-1 px-8"
+        />
       ) : (
         <>
           <SourceCard sources={sources} disabled={busy !== null} onRefresh={updateSource} onRequestDelete={setConfirmDeleteSource} />
@@ -277,6 +278,6 @@ export default function ProxyConfigPage() {
           );
         }}
       />
-    </div>
+    </PageShell>
   );
 }

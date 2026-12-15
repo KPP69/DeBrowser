@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 import { AppWindow, Pencil, Play, Square, Trash2 } from "lucide-react";
 import { ACTIVE_STATUSES, STATUS_LABEL } from "../../pages/instancesLogic";
-import { btnRetry } from "../../lib/uiStyles";
+import { EmptyState, ErrorState, LoadingState, SurfaceCard } from "../ui";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import type { BindingView } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 
@@ -57,22 +57,17 @@ export default function InstanceTable({
 }: InstanceTableProps) {
   const bindingMap = new Map(proxyBindings.map((b) => [b.instanceId, b]));
   return (
-    <div className="mt-5 min-h-0 flex-1 overflow-auto rounded-lg border border-(--border) bg-(--panel-bg)">
+    <SurfaceCard padding="none" className="min-h-0 flex-1 overflow-auto">
       {loading ? (
-        <p className="px-4 py-10 text-center text-sm text-(--text-faint)">加载中…</p>
+        <LoadingState label="加载中…" />
       ) : instancesError && instances.length === 0 ? (
-        <div className="flex flex-col items-center px-4 py-12 text-center">
-          <p className="text-sm text-(--danger)">实例列表加载失败：{instancesError}</p>
-          <button type="button" onClick={onRetryLoad} className={btnRetry}>重新加载</button>
-        </div>
+        <ErrorState message={`实例列表加载失败：${instancesError}`} onRetry={onRetryLoad} />
       ) : instances.length === 0 ? (
-        <div className="flex flex-col items-center px-4 py-12 text-center">
-          <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-(--hover-bg) text-(--text-faint)">
-            <AppWindow size={22} />
-          </span>
-          <p className="mt-3 text-sm text-(--text-dim)">暂无浏览器实例</p>
-          <p className="mt-1 text-xs text-(--text-faint)">点击上方「新建实例」创建第一个实例。</p>
-        </div>
+        <EmptyState
+          icon={<AppWindow size={20} />}
+          title="暂无浏览器实例"
+          description="点击上方「新建实例」创建第一个实例。"
+        />
       ) : (
         <table className="w-full text-sm">
           <thead>
@@ -174,6 +169,6 @@ export default function InstanceTable({
           </tbody>
         </table>
       )}
-    </div>
+    </SurfaceCard>
   );
 }

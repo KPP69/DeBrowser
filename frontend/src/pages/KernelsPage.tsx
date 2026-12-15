@@ -6,8 +6,9 @@ import { runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
 import { PICKER_CANCELLED } from "../lib/constants";
-import { btnDanger, btnPrimary, btnRetry, btnSecondary } from "../lib/uiStyles";
+import { btnDanger, btnPrimary, btnSecondary } from "../lib/uiStyles";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { EmptyState, ErrorState, LoadingState, PageShell, SurfaceCard } from "../components/ui";
 
 // 浏览器内核：纯路径登记，不做探测/验证/下载。
 export default function KernelsPage() {
@@ -64,7 +65,7 @@ export default function KernelsPage() {
     );
 
   return (
-    <div className="mx-auto max-w-5xl px-6 py-6">
+    <PageShell variant="standard" scrollable>
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -78,28 +79,23 @@ export default function KernelsPage() {
       </div>
 
       {refreshError && browsers.length > 0 && (
-        <div className="mt-4 flex items-center gap-2 rounded-lg border border-(--border) bg-(--panel-bg) px-3 py-2 text-sm text-(--text-dim)">
+        <div className="flex items-center gap-2 rounded-lg border border-(--border) bg-(--panel-bg) px-3 py-2 text-sm text-(--text-dim)">
           <span className="flex-1">列表刷新失败：{refreshError}</span>
           <button type="button" onClick={retryLoad} className="shrink-0 font-medium text-(--accent) underline underline-offset-2">重新加载</button>
         </div>
       )}
 
-      <div className="mt-5 overflow-hidden rounded-lg border border-(--border) bg-(--panel-bg)">
+      <SurfaceCard padding="none" className="overflow-hidden">
         {loading ? (
-          <p className="px-4 py-10 text-center text-sm text-(--text-faint)">加载中…</p>
+          <LoadingState label="加载中…" />
         ) : loadError && browsers.length === 0 ? (
-          <div className="flex flex-col items-center px-4 py-12 text-center">
-            <p className="text-sm text-(--danger)">内核列表加载失败：{loadError}</p>
-            <button type="button" onClick={retryLoad} className={btnRetry}>重新加载</button>
-          </div>
+          <ErrorState message={`内核列表加载失败：${loadError}`} onRetry={retryLoad} />
         ) : browsers.length === 0 ? (
-          <div className="flex flex-col items-center px-4 py-12 text-center">
-            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-(--hover-bg) text-(--text-faint)">
-              <AppWindow size={22} />
-            </span>
-            <p className="mt-3 text-sm text-(--text-dim)">尚未登记浏览器内核</p>
-            <p className="mt-1 text-xs text-(--text-faint)">点击左上角「添加内核」，手动选择电脑中的浏览器程序。</p>
-          </div>
+          <EmptyState
+            icon={<AppWindow size={20} />}
+            title="尚未登记浏览器内核"
+            description="点击左上角「添加内核」，手动选择电脑中的浏览器程序。"
+          />
         ) : (
           <ul className="divide-y divide-(--border)">
             {browsers.map((b) => (
@@ -146,7 +142,7 @@ export default function KernelsPage() {
             ))}
           </ul>
         )}
-      </div>
-    </div>
+      </SurfaceCard>
+    </PageShell>
   );
 }

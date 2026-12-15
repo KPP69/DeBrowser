@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Trash2, X } from "lucide-react";
 import { formatNotificationTime, type AppNotification } from "../../lib/notifications";
 import { useNotificationStore } from "../../stores/useNotificationStore";
 import { useTopLayer } from "../Modal";
+import { Button } from "../ui";
 import { NotificationKindIcon } from "./NotificationToasts";
 
 const ITEM_STATUS: Record<string, { label: string; cls: string }> = {
@@ -84,12 +85,22 @@ export default function NotificationCenter() {
         <div className="flex shrink-0 items-center gap-2 border-b border-(--border) px-4 py-3">
           <h2 className="text-[15px] font-semibold">通知台</h2>
           <div className="ml-auto flex items-center gap-1">
-            <button type="button" disabled={notifications.length === 0} onClick={clearAll} className="flex items-center gap-1 rounded-md px-2 py-1.5 text-xs text-(--text-dim) hover:bg-(--hover-bg) disabled:opacity-40">
+            <Button
+              variant="ghost-icon"
+              size="sm"
+              disabled={notifications.length === 0}
+              onClick={clearAll}
+            >
               <Trash2 size={13} /> 清空
-            </button>
-            <button type="button" aria-label="关闭通知台" onClick={() => setCenterOpen(false)} className="rounded-md p-1.5 text-(--text-dim) hover:bg-(--hover-bg)">
+            </Button>
+            <Button
+              variant="ghost-icon"
+              size="icon"
+              aria-label="关闭通知台"
+              onClick={() => setCenterOpen(false)}
+            >
               <X size={16} />
-            </button>
+            </Button>
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">

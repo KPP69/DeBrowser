@@ -5,7 +5,6 @@ import { AppStatus } from "../bindings/events";
 import Sidebar from "./components/layout/Sidebar";
 import TopBar from "./components/layout/TopBar";
 import NotificationCenter from "./components/notifications/NotificationCenter";
-import NotificationToasts from "./components/notifications/NotificationToasts";
 import DataManagementPage from "./pages/DataManagementPage";
 import InstancesPage from "./pages/InstancesPage";
 import KernelsPage from "./pages/KernelsPage";
@@ -120,7 +119,6 @@ export default function App() {
             ))}
         </main>
       </div>
-      <NotificationToasts />
       <NotificationCenter />
     </div>
   );

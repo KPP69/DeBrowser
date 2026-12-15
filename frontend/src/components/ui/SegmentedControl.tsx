@@ -43,7 +43,7 @@ export function SegmentedControl<T extends string>({
             className={`h-8 px-3.5 text-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
               selected
                 ? "bg-(--accent) font-medium text-(--accent-contrast)"
-                : "text-(--text-dim) hover:bg-(--hover-bg) hover:text-(--text-main)"
+                : "text-(--text-dim) enabled:hover:bg-(--hover-bg) enabled:hover:text-(--text-main)"
             }`}
           >
             {option.label}

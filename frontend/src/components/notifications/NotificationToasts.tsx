@@ -24,70 +24,79 @@ function countsLine(record: AppNotification): string | null {
   return parts.join(" · ");
 }
 
+const TOAST_TONE_CLS: Record<NotificationKind, string> = {
+  error: "border-(--danger-border) bg-(--danger-bg)",
+  warning: "border-[color-mix(in_srgb,var(--warn)_35%,transparent)] bg-(--warn-bg)",
+  success: "border-[color-mix(in_srgb,var(--ok)_35%,transparent)] bg-(--panel-bg)",
+  info: "border-(--border-strong) bg-(--panel-bg)",
+};
+
 /**
- * 单条浮窗：组件实际挂载显示时启动自己的一次性 3000ms
- * 定时器，时间到后按通知 ID 关闭自己；手动关闭也只移除
- * 自己；卸载时清理定时器。每条浮窗独立计时，互不影响，
- * 不存在全局时间状态或全局到期计算。关闭浮窗只移除浮窗
- * 展示，通知台中的通知不受影响。
+ * 为队列中的每条活跃提示维持独立的 3000ms 自动关闭定时器，
+ * 即使当前只渲染最新一条，后台排队项也会按原有 FIFO 语义按时过期。
  */
-function ToastItem({ record }: { record: AppNotification }) {
+function ToastTimer({ id }: { id: number }) {
   const dismissToast = useNotificationStore((s) => s.dismissToast);
-  const setCenterOpen = useNotificationStore((s) => s.setCenterOpen);
-
   useEffect(() => {
-    const t = setTimeout(() => dismissToast(record.id), TOAST_DURATION_MS);
+    const t = setTimeout(() => dismissToast(id), TOAST_DURATION_MS);
     return () => clearTimeout(t);
-  }, [record.id, dismissToast]);
-
-  const counts = countsLine(record);
-  return (
-    <div
-      className="notification-toast pointer-events-auto flex cursor-pointer items-start gap-2 rounded-lg border border-(--border) bg-(--panel-bg) px-3 py-2.5 shadow-lg"
-      onClick={() => setCenterOpen(true)}
-      title="点击查看通知台"
-    >
-      <span className="mt-0.5">
-        <NotificationKindIcon kind={record.kind} />
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="text-sm leading-snug text-(--text-main)">{record.summary}</p>
-        {counts && <p className="mt-0.5 text-xs text-(--text-dim)">{counts}</p>}
-        {record.detail && (
-          <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-(--text-dim)">
-            {record.detail}
-          </p>
-        )}
-      </div>
-      <button
-        type="button"
-        aria-label="关闭通知"
-        className="shrink-0 rounded p-0.5 text-(--text-faint) hover:bg-(--hover-bg)"
-        onClick={(e) => {
-          e.stopPropagation();
-          dismissToast(record.id);
-        }}
-      >
-        <X size={14} />
-      </button>
-    </div>
-  );
+  }, [id, dismissToast]);
+  return null;
 }
 
 /**
- * 全局浮窗层：固定在窗口右上角，只展示重点通知，最多
- * 同时 3 条（最新在上）。数据来自通知 store 的浮窗展示
- * 列表，与通知台共用同一套通知实体。
+ * 顶栏内联反馈槽：嵌在 TopBar 中间空闲区域，彻底消除对业务区右上角控件的遮挡。
+ * 无活跃提示时不渲染；有活跃提示时只展示最新一条（单行截断，队列多于 1 条显示 +N），
+ * 点击可打开通知台查看完整历史。
  */
 export default function NotificationToasts() {
   const toasts = useNotificationStore((s) => s.toasts);
+  const dismissToast = useNotificationStore((s) => s.dismissToast);
+  const setCenterOpen = useNotificationStore((s) => s.setCenterOpen);
+
   if (toasts.length === 0) return null;
 
+  const latest = toasts[toasts.length - 1];
+  const counts = countsLine(latest);
+  const tooltipParts = [latest.summary];
+  if (counts) tooltipParts.push(counts);
+  if (latest.detail) tooltipParts.push(latest.detail);
+  const fullTitle = tooltipParts.join("\n");
+
   return (
-    <div className="pointer-events-none fixed right-4 top-16 z-50 flex w-[360px] max-w-[calc(100vw-2rem)] flex-col gap-2">
-      {[...toasts].reverse().map((record) => (
-        <ToastItem key={record.id} record={record} />
+    <>
+      {toasts.map((record) => (
+        <ToastTimer key={record.id} id={record.id} />
       ))}
-    </div>
+      <div
+        key={latest.id}
+        role="status"
+        className={`notification-toast inline-flex h-9 max-w-[520px] min-w-0 cursor-pointer items-center gap-2 rounded-md border px-2.5 text-sm transition-colors ${TOAST_TONE_CLS[latest.kind]}`}
+        onClick={() => setCenterOpen(true)}
+        title={fullTitle}
+      >
+        <NotificationKindIcon kind={latest.kind} size={15} />
+        <span className="min-w-0 flex-1 truncate text-(--text-main)">
+          {latest.summary}
+          {counts && <span className="text-xs text-(--text-dim)"> · {counts}</span>}
+        </span>
+        {toasts.length > 1 && (
+          <span className="shrink-0 rounded-full bg-(--badge-bg) px-1.5 py-0.5 text-[11px] font-medium leading-none text-(--text-dim)">
+            +{toasts.length - 1}
+          </span>
+        )}
+        <button
+          type="button"
+          aria-label="关闭通知"
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-(--text-faint) transition-colors hover:bg-(--hover-bg) hover:text-(--text-main)"
+          onClick={(e) => {
+            e.stopPropagation();
+            dismissToast(latest.id);
+          }}
+        >
+          <X size={13} />
+        </button>
+      </div>
+    </>
   );
 }
