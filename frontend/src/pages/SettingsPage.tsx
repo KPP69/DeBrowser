@@ -2,6 +2,7 @@ import { useState } from "react";
 import { AppService } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { useAppStore, type Theme } from "../stores/useAppStore";
 import { runOperation } from "../lib/operations";
+import { PageShell, SegmentedControl, SurfaceCard } from "../components/ui";
 
 const THEME_OPTIONS: { value: Theme; label: string }[] = [
   { value: "light", label: "浅色" },
@@ -54,8 +55,8 @@ export default function SettingsPage() {
   };
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6 p-8">
-      <div className="rounded-lg border border-(--border) bg-(--panel-bg) p-5">
+    <PageShell variant="standard" scrollable>
+      <SurfaceCard>
         <h3 className="text-[15px] font-semibold">外观与语言</h3>
         <div className="mt-4 space-y-4">
           <label className="flex items-center gap-4">
@@ -72,34 +73,19 @@ export default function SettingsPage() {
 
           <div className="flex items-center gap-4">
             <span className="w-36 shrink-0 text-xs text-(--text-faint)">外观主题</span>
-            <div
-              className="inline-flex overflow-hidden rounded-md border border-(--border-strong)"
-              role="group"
-              aria-label="外观主题"
-            >
-              {THEME_OPTIONS.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void changeTheme(option.value)}
-                  aria-pressed={theme === option.value}
-                  className={`h-9 px-4 text-sm transition-colors disabled:opacity-60 ${
-                    theme === option.value
-                      ? "bg-(--accent) font-medium text-(--accent-contrast)"
-                      : "bg-(--input-bg) text-(--text-dim) hover:bg-(--hover-bg)"
-                  }`}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              options={THEME_OPTIONS}
+              value={theme}
+              onChange={(next) => void changeTheme(next)}
+              disabled={saving}
+              ariaLabel="外观主题"
+            />
             <span className="text-xs text-(--text-faint)">切换后即时生效并自动保存，重启后保持</span>
           </div>
         </div>
-      </div>
+      </SurfaceCard>
 
-      <div className="rounded-lg border border-(--border) bg-(--panel-bg) p-5">
+      <SurfaceCard>
         <h3 className="text-[15px] font-semibold">目录（便携模式）</h3>
         <p className="mt-1 text-xs leading-relaxed text-(--text-faint)">
           全部数据都位于可执行文件所在目录下，移动整个应用文件夹即可完成迁移。当前版本不支持自定义数据路径。
@@ -116,8 +102,7 @@ export default function SettingsPage() {
           <PathRow label="日志文件" value={status?.logFile} />
           <PathRow label="设置文件" value={status?.settingsFile} />
         </div>
-      </div>
-    </div>
+      </SurfaceCard>
+    </PageShell>
   );
 }
-

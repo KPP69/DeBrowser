@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Modal, ModalFooter } from "../components/Modal";
+import { Button, ErrorState, PageShell, SurfaceCard } from "../components/ui";
 import { Activity, Database, Timer } from "lucide-react";
 import { DataService, type DataView, type ExportResult, type LogExportInfo } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { useAppStore } from "../stores/useAppStore";
@@ -8,7 +9,7 @@ import { notifyError } from "../stores/useNotificationStore";
 import { runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
-import { btnRetry, inputCls, labelCls } from "../lib/uiStyles";
+import { inputCls, labelCls } from "../lib/uiStyles";
 
 type RecordCategory = "all" | "operation" | "error" | "runtime";
 
@@ -28,7 +29,6 @@ const CAPACITY_PRESETS = [
   { label: "500 MB", bytes: 500 * MB },
   { label: "1 GB", bytes: GB },
 ];
-const ROW_BTN = "shrink-0 rounded-md border border-(--border) bg-(--panel-bg) px-3 py-1.5 text-[13px] text-(--text-dim) transition-colors hover:text-(--text-main) disabled:opacity-50";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -186,12 +186,11 @@ export default function DataManagementPage() {
 
   if (view === null && loadError) {
     return (
-      <div className="mx-auto max-w-4xl p-8">
-        <div className="rounded-lg border border-(--border) bg-(--panel-bg) p-6 text-center">
-          <p className="text-sm text-(--danger)">无法读取数据管理信息：{loadError}</p>
-          <button type="button" onClick={refresh} className={btnRetry}>重新加载</button>
-        </div>
-      </div>
+      <PageShell variant="standard" scrollable>
+        <SurfaceCard>
+          <ErrorState message={`无法读取数据管理信息：${loadError}`} onRetry={refresh} />
+        </SurfaceCard>
+      </PageShell>
     );
   }
 
@@ -199,8 +198,8 @@ export default function DataManagementPage() {
   const usedPct = view && view.logCapacityLimitBytes > 0 ? Math.min(100, Math.round((view.logUsedBytes / view.logCapacityLimitBytes) * 100)) : 0;
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6 p-8">
-      <section className="rounded-lg border border-(--border) bg-(--panel-bg) p-4">
+    <PageShell variant="standard" scrollable>
+      <SurfaceCard>
         <h3 className="text-[15px] font-semibold">数据概览</h3>
         <div className="mt-3 grid grid-cols-2 gap-4">
           <div>
@@ -225,9 +224,9 @@ export default function DataManagementPage() {
           <div className="truncate" title={view?.dataDir ?? status?.dataDir}>数据目录：{view ? view.dataDir : (status?.dataDir ?? "正在解析…")}</div>
           <div className="truncate" title={view?.logDir}>日志目录：{view ? view.logDir : "正在解析…"}（共 {totalLogFiles} 个文件，占用 {formatBytes(totalLogBytes)}）</div>
         </div>
-      </section>
+      </SurfaceCard>
 
-      <section className="rounded-lg border border-(--border) bg-(--panel-bg) p-4">
+      <SurfaceCard>
         <h3 className="text-[15px] font-semibold">日志</h3>
         <p className="mt-1 text-xs leading-relaxed text-(--text-faint)">包含操作、错误与运行三类记录，超出容量时自动清理最早记录。</p>
         <div className="mt-2 divide-y divide-(--border) text-sm">
@@ -240,7 +239,7 @@ export default function DataManagementPage() {
                   {view ? fileNamesSummary(row.key) : "加载中…"}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-(--text-faint)" title={view?.logDir}>{view ? view.logDir : "加载中…"}</span>
-                <button onClick={() => openExportDialog(row.key)} disabled={!view || exporting} className={ROW_BTN}>导出</button>
+                <Button variant="secondary" size="sm" onClick={() => openExportDialog(row.key)} disabled={!view || exporting}>导出</Button>
               </div>
             );
           })}
@@ -249,7 +248,7 @@ export default function DataManagementPage() {
             <span className="min-w-0 flex-1">
               {view ? `上限 ${formatCapacity(view.logCapacityLimitBytes)} · 已用 ${formatBytes(view.logUsedBytes)}` : "加载中…"}
             </span>
-            <button onClick={openCapacityDialog} disabled={!view} className={ROW_BTN}>修改</button>
+            <Button variant="secondary" size="sm" onClick={openCapacityDialog} disabled={!view}>修改</Button>
           </div>
         </div>
         {view && view.logWriteErrors > 0 && (
@@ -258,7 +257,7 @@ export default function DataManagementPage() {
         {cats.some((c) => c.cleanupErrors > 0) && (
           <div className="mt-2 text-xs text-(--danger)">部分日志清理曾失败，详情见运行日志。</div>
         )}
-      </section>
+      </SurfaceCard>
 
       {exportDialog && (
         <Modal
@@ -347,6 +346,6 @@ export default function DataManagementPage() {
           {capError && <div className="mt-3 text-sm text-(--danger)">{capError}</div>}
         </Modal>
       )}
-    </div>
+    </PageShell>
   );
 }
