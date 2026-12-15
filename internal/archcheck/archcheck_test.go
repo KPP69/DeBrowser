@@ -819,25 +819,27 @@ func TestVersionConsistency(t *testing.T) {
 	})
 }
 
-// TestMarkdownLinksResolve verifies every relative markdown link across
-// project docs points to an existing file in the repository.
-func TestMarkdownLinksResolve(t *testing.T) {
-	root := repoRoot(t)
+func checkMarkdownLinksResolve(root string) []string {
 	docFiles := []string{
 		"README.md",
 		"AGENTS.md",
 		"CHANGELOG.md",
-		"docs/ARCHITECTURE.md",
-		"docs/DATABASE.md",
-		"docs/DEVELOPMENT.md",
+	}
+	if entries, err := os.ReadDir(filepath.Join(root, "docs")); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".md") {
+				docFiles = append(docFiles, "docs/"+e.Name())
+			}
+		}
 	}
 	linkRe := regexp.MustCompile(`\[[^\]]+\]\(([^)]+)\)`)
 
+	var errs []string
 	for _, relDoc := range docFiles {
 		absDoc := filepath.Join(root, filepath.FromSlash(relDoc))
 		data, err := os.ReadFile(absDoc)
 		if err != nil {
-			t.Errorf("read %s: %v", relDoc, err)
+			errs = append(errs, "read "+relDoc+": "+err.Error())
 			continue
 		}
 		docDir := filepath.Dir(absDoc)
@@ -852,10 +854,96 @@ func TestMarkdownLinksResolve(t *testing.T) {
 			}
 			resolved := filepath.Join(docDir, filepath.FromSlash(clean))
 			if _, err := os.Stat(resolved); err != nil {
-				t.Errorf("%s: broken relative link %q (resolved %s)", relDoc, target, resolved)
+				errs = append(errs, relDoc+": broken relative link "+strconv.Quote(target)+" (resolved "+resolved+")")
 			}
 		}
 	}
+	return errs
+}
+
+// TestMarkdownLinksResolve verifies every relative markdown link across
+// root docs and all docs/*.md files points to an existing file in the repo.
+func TestMarkdownLinksResolve(t *testing.T) {
+	root := repoRoot(t)
+	for _, e := range checkMarkdownLinksResolve(root) {
+		t.Error(e)
+	}
+
+	t.Run("negative_broken_markdown_link", func(t *testing.T) {
+		tmp := t.TempDir()
+		write := func(rel, body string) {
+			full := filepath.Join(tmp, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+		}
+		write("README.md", "# Readme\n")
+		write("AGENTS.md", "# Agents\n")
+		write("CHANGELOG.md", "# Changelog\n")
+		write("docs/sample.md", "See [missing](DOES_NOT_EXIST.md)\n")
+
+		got := checkMarkdownLinksResolve(tmp)
+		if len(got) == 0 {
+			t.Fatal("expected broken relative link violation in docs/sample.md, got none")
+		}
+	})
+}
+
+func checkDatabaseDocListsMigrations(root string) []string {
+	var errs []string
+	dbDoc, err := os.ReadFile(filepath.Join(root, "docs", "DATABASE.md"))
+	if err != nil {
+		return []string{"read docs/DATABASE.md: " + err.Error()}
+	}
+	docText := string(dbDoc)
+
+	entries, err := os.ReadDir(filepath.Join(root, "internal", "database", "migrations"))
+	if err != nil {
+		return []string{"read internal/database/migrations: " + err.Error()}
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
+			continue
+		}
+		if !strings.Contains(docText, e.Name()) {
+			errs = append(errs, "docs/DATABASE.md does not mention migration "+e.Name())
+		}
+	}
+	return errs
+}
+
+// TestDatabaseDocListsMigrations verifies every SQL migration file under
+// internal/database/migrations/ is documented in docs/DATABASE.md so schema
+// docs never silently drift behind append-only migrations.
+func TestDatabaseDocListsMigrations(t *testing.T) {
+	root := repoRoot(t)
+	for _, e := range checkDatabaseDocListsMigrations(root) {
+		t.Error(e)
+	}
+
+	t.Run("negative_missing_migration_doc", func(t *testing.T) {
+		tmp := t.TempDir()
+		write := func(rel, body string) {
+			full := filepath.Join(tmp, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+		}
+		write("docs/DATABASE.md", "# DB\n- 0001_baseline.sql\n")
+		write("internal/database/migrations/0001_baseline.sql", "SELECT 1;")
+		write("internal/database/migrations/0002_instance_notes.sql", "ALTER TABLE browser_instances ADD COLUMN notes TEXT NOT NULL DEFAULT '';")
+
+		got := checkDatabaseDocListsMigrations(tmp)
+		if len(got) == 0 {
+			t.Fatal("expected missing migration doc violation for 0002_instance_notes.sql, got none")
+		}
+	})
 }
 
 // TestCIWorkflowMatchesAgentsDoc verifies .github/workflows/ci.yml stays
@@ -869,7 +957,7 @@ func TestCIWorkflowMatchesAgentsDoc(t *testing.T) {
 	ci := string(ciBytes)
 
 	if m := regexp.MustCompile(`AGENTS\.md section \d+`).FindString(ci); m != "" {
-		t.Errorf(".github/workflows/ci.yml cites stale %q (AGENTS.md has 4 sections; pre-commit checks are in section 3)", m)
+		t.Errorf(".github/workflows/ci.yml cites stale %q (AGENTS.md has 3 sections; pre-commit commands live in docs/DEVELOPMENT.md)", m)
 	}
 	if regexp.MustCompile(`branches:\s*\[[^\]]*\bdevelop\b[^\]]*\]`).MatchString(ci) {
 		t.Errorf(".github/workflows/ci.yml references stale 'develop' branch instead of [main, dev, test]")
