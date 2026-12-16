@@ -56,7 +56,7 @@ func SafeGo(log *slog.Logger, name string, fn func()) {
 // it (see WaitForever).
 func RunTicker(ctx context.Context, interval time.Duration, fn func()) <-chan struct{} {
 	done := make(chan struct{})
-	go func() {
+	SafeGo(nil, "lifecycle.RunTicker", func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -80,7 +80,7 @@ func RunTicker(ctx context.Context, interval time.Duration, fn func()) <-chan st
 				fn()
 			}
 		}
-	}()
+	})
 	return done
 }
 

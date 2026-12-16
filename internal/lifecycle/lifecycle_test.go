@@ -264,3 +264,36 @@ func TestSafeGoNilLoggerFallsBackToDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestRunTickerRecoversPanicAndClosesDone(t *testing.T) {
+	buf := newSyncLogBuf()
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := RunTicker(ctx, 5*time.Millisecond, func() {
+		panic("ticker callback boom")
+	})
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunTicker did not close done after callback panic")
+	}
+
+	select {
+	case <-buf.written:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunTicker did not log recovered panic within 2s")
+	}
+
+	got := buf.String()
+	for _, want := range []string{"background goroutine panicked", "lifecycle.RunTicker", "ticker callback boom", "goroutine "} {
+		if !strings.Contains(got, want) {
+			t.Errorf("log output missing %q; got:\n%s", want, got)
+		}
+	}
+}

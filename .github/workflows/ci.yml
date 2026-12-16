@@ -20,7 +20,6 @@ permissions:
 
 jobs:
   build-windows:
-    name: Windows x64 checks and build
     runs-on: windows-latest
 
     steps:
