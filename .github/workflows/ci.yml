@@ -100,7 +100,7 @@ jobs:
           )
           foreach ($t in $targets) {
             Write-Host "Fuzzing $($t.Fn) in $($t.Pkg)..."
-            go test -run=^$ -fuzz="^$($t.Fn)$" -fuzztime=5s $t.Pkg
+            go test -run=^$ -fuzz="^$($t.Fn)$" -fuzztime=3000x -parallel=1 $t.Pkg
             if ($LASTEXITCODE -ne 0) {
               exit $LASTEXITCODE
             }
