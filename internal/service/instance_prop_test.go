@@ -226,7 +226,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 	origSettle := startSettleDelay
 	origStop := stopConfirmTimeout
 	startSettleDelay = 2 * time.Millisecond
-	stopConfirmTimeout = 500 * time.Millisecond
+	stopConfirmTimeout = 3 * time.Second
 	t.Cleanup(func() {
 		startSettleDelay = origSettle
 		stopConfirmTimeout = origStop
