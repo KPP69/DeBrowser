@@ -2,6 +2,8 @@ package winmgr
 
 import "testing"
 
+const testShowMaximized = 3 // Win32 SW_SHOWMAXIMIZED
+
 func TestArrangeRectsTiles(t *testing.T) {
 	work := Rect{X: 0, Y: 0, Width: 1920, Height: 1040}
 	one := ArrangeRects(work, 1)
@@ -37,7 +39,7 @@ func TestPlanWindowMirrorKeepsCoordinateSystemsApart(t *testing.T) {
 	}
 
 	// State difference → full placement path, payload untouched.
-	master.ShowCmd = ShowMaximized
+	master.ShowCmd = testShowMaximized
 	scr, pl = PlanWindowMirror(master, screen, follower)
 	if scr != nil || pl == nil || *pl != master {
 		t.Fatalf("maximized should use placement path verbatim: scr=%v pl=%v", scr, pl)
@@ -53,7 +55,7 @@ func TestPlanWindowMirrorKeepsCoordinateSystemsApart(t *testing.T) {
 
 func TestPlanArrangeRestoresWithOwnPlacement(t *testing.T) {
 	target := Rect{X: 960, Y: 0, Width: 960, Height: 1040}
-	maximized := Placement{ShowCmd: ShowMaximized, NormalRect: Rect{X: 100, Y: 100, Width: 800, Height: 500}}
+	maximized := Placement{ShowCmd: testShowMaximized, NormalRect: Rect{X: 100, Y: 100, Width: 800, Height: 500}}
 	restore, scr := PlanArrange(maximized, Rect{}, target)
 	if restore == nil || scr == nil {
 		t.Fatalf("maximized arrange needs restore+geometry: %v %v", restore, scr)
@@ -77,7 +79,7 @@ func TestPlanArrangeRestoresWithOwnPlacement(t *testing.T) {
 }
 
 func TestPlacementCarriesFullWindowState(t *testing.T) {
-	a := Placement{NormalRect: Rect{1, 2, 3, 4}, MinPosition: Point{-1, -1}, MaxPosition: Point{5, 6}, ShowCmd: ShowMaximized, Flags: 2}
+	a := Placement{NormalRect: Rect{1, 2, 3, 4}, MinPosition: Point{-1, -1}, MaxPosition: Point{5, 6}, ShowCmd: testShowMaximized, Flags: 2}
 	b := a
 	if !PlacementsEqual(a, b) {
 		t.Fatal("identical placements must compare equal")

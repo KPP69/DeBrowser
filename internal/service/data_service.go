@@ -35,40 +35,19 @@ func NewDataService(db *database.DB, logs *logging.System, app *AppService) *Dat
 	}
 }
 
-// CategoryView is the live on-disk view of one log category.
-type CategoryView struct {
-	Category      string   `json:"category"`
-	Files         int      `json:"files"`
-	FileNames     []string `json:"fileNames"`
-	Bytes         int64    `json:"bytes"`
-	RetentionDays int      `json:"retentionDays"`
-	CleanupErrors int      `json:"cleanupErrors"`
-}
-
 // DataView is the storage and logging snapshot shown on the settings page.
 type DataView struct {
-	AppName               string         `json:"appName"`
-	AppVersion            string         `json:"appVersion"`
-	SchemaVersion         int            `json:"schemaVersion"`
-	DatabaseStatus        string         `json:"databaseStatus"`
-	UptimeSeconds         int64          `json:"uptimeSeconds"`
-	DataDir               string         `json:"dataDir"`
-	DatabaseBytes         int64          `json:"databaseBytes"`
-	ProfilesBytes         int64          `json:"profilesBytes"`
-	InstanceCount         int            `json:"instanceCount"`
-	LogDir                string         `json:"logDir"`
-	Categories            []CategoryView `json:"categories"`
-	LogCapacityLimitBytes int64          `json:"logCapacityLimitBytes"`
-	LogUsedBytes          int64          `json:"logUsedBytes"`
-	LogRemainingBytes     int64          `json:"logRemainingBytes"`
-	LogWriteErrors        int64          `json:"logWriteErrors"`
-}
-
-// LogCapacityView is the capacity state shown by the UI.
-type LogCapacityView struct {
-	LimitBytes     int64 `json:"limitBytes"`
-	UsedBytes      int64 `json:"usedBytes"`
-	RemainingBytes int64 `json:"remainingBytes"`
+	AppName               string `json:"appName"`
+	AppVersion            string `json:"appVersion"`
+	DatabaseStatus        string `json:"databaseStatus"`
+	DatabaseBytes         int64  `json:"databaseBytes"`
+	ProfilesBytes         int64  `json:"profilesBytes"`
+	InstanceCount         int    `json:"instanceCount"`
+	LogCapacityLimitBytes int64  `json:"logCapacityLimitBytes"`
+	LogUsedBytes          int64  `json:"logUsedBytes"`
+	LogRemainingBytes     int64  `json:"logRemainingBytes"`
+	LogWriteErrors        int64  `json:"logWriteErrors"`
+	LogHasCleanupErrors   bool   `json:"logHasCleanupErrors"`
 }
 
 // ClientEventInput is one client-side record sent by the frontend.
@@ -86,25 +65,16 @@ type ClientEventInput struct {
 }
 
 // GetDataView returns the current storage and logging snapshot: database status
-// and size, profile storage size, instance count, per-category log stats, and
-// capacity usage.
+// and size, profile storage size, instance count, and log capacity usage.
 func (s *DataService) GetDataView() (DataView, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	schema, err := s.db.AppliedVersion(ctx)
-	if err != nil {
-		return DataView{}, fmt.Errorf("读取数据库结构版本失败：%w", err)
-	}
 	status := s.app.GetStatus()
 	view := DataView{
 		AppName:        version.Name,
 		AppVersion:     version.Version,
-		SchemaVersion:  schema,
 		DatabaseStatus: status.Database,
-		UptimeSeconds:  status.UptimeSeconds,
-		DataDir:        s.app.cfg.Layout.Data,
 		ProfilesBytes:  dirRegularFileBytes(s.app.cfg.Layout.Profiles),
-		LogDir:         s.logs.Dir(),
 	}
 	for _, suffix := range []string{"", "-wal"} {
 		if fi, err := os.Stat(s.app.cfg.Layout.DatabaseFile + suffix); err == nil {
@@ -117,14 +87,9 @@ func (s *DataService) GetDataView() (DataView, error) {
 	var usedBytes int64
 	for _, st := range s.logs.Stats() {
 		usedBytes += st.Bytes
-		view.Categories = append(view.Categories, CategoryView{
-			Category:      string(st.Category),
-			Files:         st.Files,
-			FileNames:     st.FileNames,
-			Bytes:         st.Bytes,
-			RetentionDays: st.Policy.RetentionDays,
-			CleanupErrors: st.CleanupErrors,
-		})
+		if st.CleanupErrors > 0 {
+			view.LogHasCleanupErrors = true
+		}
 	}
 	limit := s.logs.CapacityLimit()
 	view.LogCapacityLimitBytes = limit
@@ -134,39 +99,29 @@ func (s *DataService) GetDataView() (DataView, error) {
 	return view, nil
 }
 
-func (s *DataService) capacityView() LogCapacityView {
-	limit := s.logs.CapacityLimit()
-	used := s.logs.TotalBytes()
-	return LogCapacityView{
-		LimitBytes:     limit,
-		UsedBytes:      used,
-		RemainingBytes: max(limit-used, 0),
-	}
-}
-
 // SetLogCapacity persists a new total log capacity (so it survives restarts)
 // and enforces it immediately, removing the oldest records if current usage
 // exceeds the new limit and surfacing any cleanup failure.
-func (s *DataService) SetLogCapacity(operationID string, bytes int64) (LogCapacityView, error) {
+func (s *DataService) SetLogCapacity(operationID string, bytes int64) error {
 	op := beginOp(s.logs, operationID, "系统设置", "logs.set_capacity", "settings", "")
 	if bytes < logging.MinCapacityBytes || bytes > logging.MaxCapacityBytes {
 		err := fmt.Errorf("日志容量必须在 %d MB 到 %d GB 之间", logging.MinCapacityBytes>>20, logging.MaxCapacityBytes>>30)
 		finishOp(op, err)
-		return LogCapacityView{}, err
+		return err
 	}
 	if err := s.app.saveLogCapacity(bytes); err != nil {
 		finishOp(op, err)
-		return LogCapacityView{}, err
+		return err
 	}
 	op.Step("保存容量设置", logging.StatusSuccess, nil)
 	if _, err := s.logs.SetCapacityLimit(bytes); err != nil {
 		op.Step("执行容量清理", logging.StatusFailed, nil)
 		finishOp(op, err)
-		return LogCapacityView{}, err
+		return err
 	}
 	op.Step("执行容量清理", logging.StatusSuccess, nil)
 	finishOp(op, nil)
-	return s.capacityView(), nil
+	return nil
 }
 
 // RecordClientEvent records one frontend-originated event. Only an unknown

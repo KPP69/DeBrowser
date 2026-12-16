@@ -212,7 +212,7 @@ func TestSync_TargetInfoChanged_RespectsPauseAndDestroy(t *testing.T) {
 	for sess.targetURL("M_TRACKED") == "" && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if ev, ok := w.queue.pop(50 * time.Millisecond); ok {
+	if ev, ok := popQueueForTest(w.queue, 50*time.Millisecond); ok {
 		t.Fatalf("unexpected enqueued event while paused: %+v", ev)
 	}
 
@@ -225,7 +225,7 @@ func TestSync_TargetInfoChanged_RespectsPauseAndDestroy(t *testing.T) {
 			"targetInfo": map[string]any{"targetId": "M_DESTROYED", "type": "page", "url": "https://zombie.example"},
 		},
 	}
-	if ev, ok := w.queue.pop(150 * time.Millisecond); ok {
+	if ev, ok := popQueueForTest(w.queue, 150*time.Millisecond); ok {
 		t.Fatalf("unexpected enqueued event for destroyed target: %+v", ev)
 	}
 	if sess.hasTargetURL("M_DESTROYED") {

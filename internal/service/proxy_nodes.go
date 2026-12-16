@@ -154,7 +154,7 @@ func (s *ProxyService) ListNodes() ([]NodeView, error) {
 		}
 		_ = json.Unmarshal([]byte(n.ConfigJSON), &cfg)
 		out = append(out, NodeView{
-			ID: n.ID, SourceID: n.SourceID, SourceName: names[n.SourceID],
+			ID: n.ID, SourceName: names[n.SourceID],
 			Name: n.Name, Type: cfg.Type,
 		})
 	}

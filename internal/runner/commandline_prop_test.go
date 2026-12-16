@@ -128,3 +128,74 @@ func TestProp_UserDataDirArg_ExactMatchAndAntiInjection(t *testing.T) {
 		}
 	}
 }
+
+// TestProp_RemoteDebuggingPortArg_FailClosed generates 10 seeds × 30 randomized
+// command lines (300 samples) across Windows and NUL-argv shapes and verifies:
+//  1. A single valid port in [1..65535] (both =port and space forms) is extracted.
+//  2. Duplicate --remote-debugging-port flags (same value or different value,
+//     equals/space/mixed forms) always fail closed (return 0).
+//  3. Decoy arguments embedding "--remote-debugging-port=..." never match.
+func TestProp_RemoteDebuggingPortArg_FailClosed(t *testing.T) {
+	formatPortArg := func(rng *rand.Rand, port int) []string {
+		if rng.IntN(2) == 0 {
+			return []string{fmt.Sprintf("--remote-debugging-port=%d", port)}
+		}
+		return []string{"--remote-debugging-port", fmt.Sprintf("%d", port)}
+	}
+	joinWin := func(args []string) string {
+		parts := make([]string, len(args))
+		for i, a := range args {
+			parts[i] = quoteWindowsArg(a)
+		}
+		return strings.Join(parts, " ")
+	}
+
+	for seed := uint64(1); seed <= 10; seed++ {
+		rng := rand.New(rand.NewPCG(seed, seed*7919+17))
+		for sample := range 30 {
+			p1 := 1 + rng.IntN(65535)
+			p2 := 1 + rng.IntN(65535)
+			if p2 == p1 {
+				p2 = (p1 % 65535) + 1
+			}
+
+			base := []string{
+				`C:\Program Files\Chrome\chrome.exe`,
+				fmt.Sprintf("--homepage=https://example.com/?--remote-debugging-port=%d", p2),
+				"--no-first-run",
+			}
+
+			// 1. Single valid port (equals or space form)
+			single := append(append([]string(nil), base...), formatPortArg(rng, p1)...)
+			if got := RemoteDebuggingPortArg(joinWin(single)); got != p1 {
+				t.Fatalf("seed=%d sample=%d single Windows got %d, want %d", seed, sample, got, p1)
+			}
+			if got := RemoteDebuggingPortArg(strings.Join(single, "\x00")); got != p1 {
+				t.Fatalf("seed=%d sample=%d single argv got %d, want %d", seed, sample, got, p1)
+			}
+
+			// 2. Duplicate with same value (equals/space/mixed) -> fail closed (0)
+			dupSame := append(append([]string(nil), single...), formatPortArg(rng, p1)...)
+			if got := RemoteDebuggingPortArg(joinWin(dupSame)); got != 0 {
+				t.Fatalf("seed=%d sample=%d duplicate same value Windows got %d, want 0", seed, sample, got)
+			}
+			if got := RemoteDebuggingPortArg(strings.Join(dupSame, "\x00")); got != 0 {
+				t.Fatalf("seed=%d sample=%d duplicate same value argv got %d, want 0", seed, sample, got)
+			}
+
+			// 3. Duplicate with different values (equals/space/mixed) -> fail closed (0)
+			dupDiff := append(append([]string(nil), single...), formatPortArg(rng, p2)...)
+			if got := RemoteDebuggingPortArg(joinWin(dupDiff)); got != 0 {
+				t.Fatalf("seed=%d sample=%d duplicate diff value Windows got %d, want 0", seed, sample, got)
+			}
+			if got := RemoteDebuggingPortArg(strings.Join(dupDiff, "\x00")); got != 0 {
+				t.Fatalf("seed=%d sample=%d duplicate diff value argv got %d, want 0", seed, sample, got)
+			}
+
+			// 4. Decoy only -> 0
+			if got := RemoteDebuggingPortArg(joinWin(base)); got != 0 {
+				t.Fatalf("seed=%d sample=%d decoy-only got %d, want 0", seed, sample, got)
+			}
+		}
+	}
+}

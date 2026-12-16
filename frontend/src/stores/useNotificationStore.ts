@@ -87,7 +87,7 @@ interface NotifyOptions {
   detail?: string;
   items?: NotifyInput["items"];
   operationId?: string;
-  /** 重点通知须在调用点显式标记；缺省只进入通知台。 */
+  /** 重点通知触发顶栏反馈提示条；notifyError 默认 true，其余类型缺省 false（只进入通知台）。 */
   important?: boolean;
 }
 
@@ -111,6 +111,7 @@ export function notifyWarning(summary: string, opts?: NotifyOptions): void {
   notify("warning", summary, opts);
 }
 
+/** 错误通知默认作为重点提醒弹出顶栏提示条，除非显式传入 important: false。 */
 export function notifyError(summary: string, opts?: NotifyOptions): void {
-  notify("error", summary, opts);
+  notify("error", summary, { ...opts, important: opts?.important ?? true });
 }

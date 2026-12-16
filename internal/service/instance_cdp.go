@@ -25,7 +25,7 @@ func allocateCDPPort() int {
 }
 
 // SyncRuntimeInfo is the verified runtime identity of one
-// instance for the synchronization module (Stage 10). It is the
+// instance for the synchronization module. It is the
 // ONLY channel through which sync learns about processes: sync
 // never scans for processes or ports itself.
 type SyncRuntimeInfo struct {

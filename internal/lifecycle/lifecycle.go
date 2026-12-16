@@ -9,23 +9,41 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"sync/atomic"
 	"time"
+
+	"github.com/KPP69/DeBrowser/internal/logging"
 )
 
+var defaultLogger atomic.Pointer[slog.Logger]
+
+// SetDefaultLogger installs the fallback logger used by SafeGo and RunTicker
+// when a caller passes a nil *slog.Logger. Passing nil restores slog.Default().
+func SetDefaultLogger(log *slog.Logger) {
+	defaultLogger.Store(log)
+}
+
+func resolveLogger(log *slog.Logger) *slog.Logger {
+	if log != nil {
+		return log
+	}
+	if l := defaultLogger.Load(); l != nil {
+		return l
+	}
+	return slog.Default()
+}
+
 // SafeGo starts fn in a new goroutine with panic recovery so an unexpected
-// panic in background work is logged instead of crashing the process.
+// panic in background work is logged (with credentials scrubbed) instead of
+// crashing the process.
 func SafeGo(log *slog.Logger, name string, fn func()) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				l := log
-				if l == nil {
-					l = slog.Default()
-				}
-				l.Error("background goroutine panicked",
+				resolveLogger(log).Error("background goroutine panicked",
 					"goroutine", name,
-					"panic", fmt.Sprint(r),
-					"stack", string(debug.Stack()),
+					"panic", logging.ScrubErrorText(fmt.Sprint(r)),
+					"stack", logging.ScrubErrorText(string(debug.Stack())),
 				)
 			}
 		}()
@@ -38,6 +56,10 @@ func SafeGo(log *slog.Logger, name string, fn func()) {
 // when the goroutine has fully exited — after it closes, fn is
 // guaranteed never to run again, so callers can safely release the
 // resources fn used (database handles, files) once they observe it.
+//
+// If interval <= 0, RunTicker fails closed without spawning a
+// goroutine or panicking: it logs an error and returns an already
+// closed channel.
 //
 // fn runs on the loop goroutine; a slow fn simply delays later ticks
 // (time.Ticker semantics). Cancelling ctx while fn is in flight does
@@ -56,6 +78,11 @@ func SafeGo(log *slog.Logger, name string, fn func()) {
 // it (see WaitForever).
 func RunTicker(ctx context.Context, interval time.Duration, fn func()) <-chan struct{} {
 	done := make(chan struct{})
+	if interval <= 0 {
+		resolveLogger(nil).Error("lifecycle.RunTicker called with non-positive interval", "interval", interval)
+		close(done)
+		return done
+	}
 	SafeGo(nil, "lifecycle.RunTicker", func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)

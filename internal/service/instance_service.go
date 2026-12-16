@@ -55,6 +55,7 @@ type InstanceService struct {
 	shutdownCtx     context.Context
 	shutdownCancel  context.CancelFunc
 	watchWG         sync.WaitGroup
+	reconcileMu     sync.Mutex
 	reconcileEvents []reconcileEvent
 
 	// Auditor, when set, receives structured operation records for mutations.
@@ -163,16 +164,6 @@ func (s *InstanceService) ListInstances() ([]model.Instance, error) {
 	s.resolveKernelPaths(c, list)
 	s.applyEffectiveStatuses(list)
 	return list, nil
-}
-
-func (s *InstanceService) getInstance(id string) (model.Instance, error) {
-	c, cancel := ctx()
-	defer cancel()
-	in, err := s.loadInstance(c, id)
-	if err != nil {
-		return model.Instance{}, err
-	}
-	return s.hydrateInstance(c, in), nil
 }
 
 func (s *InstanceService) kernelAssociation(c context.Context, browserID string) (id, name string, err error) {

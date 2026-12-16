@@ -1,3 +1,9 @@
+// Package logging sets up DeBrowser's structured logging: three
+// categorized JSON Lines streams under data/logs/ — run, operation
+// and error — each with its own day retention and a shared total
+// capacity policy (see system.go and capacity.go); run records are
+// mirrored to stderr for development. Log files never contain
+// browser cookies, credentials or proxy subscription URLs.
 package logging
 
 import (
@@ -5,13 +11,27 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/config"
 )
+
+// ParseLevel converts a config log level string into a slog.Level.
+// Unknown values fall back to info level.
+func ParseLevel(value string) slog.Level {
+	switch value {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
 
 // Category identifies one of the three log streams.
 type Category string
@@ -56,7 +76,6 @@ type System struct {
 	enforceSem       sync.Mutex
 	capMu            sync.Mutex
 	lastEnforce      time.Time
-	lastCleanupErr   error
 	lastCleanupErrAt time.Time
 	errOut           io.Writer
 }
@@ -109,67 +128,31 @@ func NewSystem(cfg config.Config) (*System, error) {
 // using *slog.Logger unchanged.
 func (s *System) Logger() *slog.Logger { return s.logger }
 
-// Dir returns the logs directory (data/logs).
-func (s *System) Dir() string { return s.dir }
-
-// CategoryStats is a point-in-time view of one category for the
-// data page and log export.
+// CategoryStats is a point-in-time view of one category.
 type CategoryStats struct {
 	Category      Category
 	Files         int
-	FileNames     []string
 	Bytes         int64
-	OldestFile    string
-	NewestFile    string
 	Policy        Policy
 	CleanupErrors int
 }
 
-// Stats returns per-category file counts, names and sizes in a single pass.
+// Stats returns per-category file counts and sizes in a single pass.
 func (s *System) Stats() []CategoryStats {
 	out := make([]CategoryStats, 0, 3)
 	for _, cat := range []Category{CategoryRun, CategoryOperation, CategoryError} {
 		w := s.writers[cat]
-		files, _, errN := w.stats()
+		files, errN := w.stats()
 		st := CategoryStats{
 			Category:      cat,
 			Policy:        w.policy,
 			CleanupErrors: errN,
-			FileNames:     make([]string, 0, len(files)),
 		}
 		for _, f := range files {
 			st.Files++
 			st.Bytes += f.size
-			st.FileNames = append(st.FileNames, f.name)
-		}
-		if len(files) > 0 {
-			st.OldestFile = files[0].name
-			st.NewestFile = files[len(files)-1].name
 		}
 		out = append(out, st)
-	}
-	return out
-}
-
-// LogFile describes one log file for the log export.
-type LogFile struct {
-	Category Category
-	Name     string // base name
-	Path     string // absolute path (internal use only; never exported)
-	Size     int64
-}
-
-// Files lists the current log files of one category, oldest first.
-func (s *System) Files(cat Category) []LogFile {
-	files, _, _ := s.writers[cat].stats()
-	out := make([]LogFile, 0, len(files))
-	for _, f := range files {
-		out = append(out, LogFile{
-			Category: cat,
-			Name:     f.name,
-			Path:     filepath.Join(s.dir, f.name),
-			Size:     f.size,
-		})
 	}
 	return out
 }

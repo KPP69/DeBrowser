@@ -1,4 +1,12 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+} from "react";
 import { Events } from "@wailsio/runtime";
 import { AppService } from "../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { AppStatus } from "../bindings/events";
@@ -7,9 +15,10 @@ import TopBar from "./components/layout/TopBar";
 import NotificationCenter from "./components/notifications/NotificationCenter";
 import InstancesPage from "./pages/InstancesPage";
 import { LoadingState } from "./components/ui";
-import { useAppStore, type Theme } from "./stores/useAppStore";
+import { useAppStore, type PageKey } from "./stores/useAppStore";
 import { notifyError } from "./stores/useNotificationStore";
 import { recordPageNavigation } from "./lib/operations";
+import { isTheme } from "./lib/theme";
 
 const SyncPage = lazy(() => import("./pages/SyncPage"));
 const BookmarksPage = lazy(() => import("./pages/BookmarksPage"));
@@ -17,7 +26,16 @@ const ProxyConfigPage = lazy(() => import("./pages/ProxyConfigPage"));
 const KernelsPage = lazy(() => import("./pages/KernelsPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 
-const VALID_THEMES: ReadonlySet<string> = new Set<Theme>(["dark", "light", "warm"]);
+const PAGE_COMPONENTS: Record<PageKey, ComponentType> = {
+  instances: InstancesPage,
+  sync: SyncPage,
+  bookmarks: BookmarksPage,
+  proxyconfig: ProxyConfigPage,
+  kernels: KernelsPage,
+  settings: SettingsPage,
+};
+
+const PAGE_KEYS = Object.keys(PAGE_COMPONENTS) as PageKey[];
 
 export default function App() {
   const page = useAppStore((state) => state.page);
@@ -27,8 +45,8 @@ export default function App() {
   // 已访问页面保持挂载：切走再切回时筛选、勾选与内部滚动都还在。
   // 每个页面仍占满主区域，隐藏的页面用 display:none 保留状态。
   const mainRef = useRef<HTMLElement | null>(null);
-  const scrollPositions = useRef<Record<string, number>>({});
-  const [visited, setVisited] = useState<Set<string>>(() => new Set([page]));
+  const scrollPositions = useRef<Partial<Record<PageKey, number>>>({});
+  const [visited, setVisited] = useState<Set<PageKey>>(() => new Set([page]));
   useEffect(() => {
     setVisited((prev) => (prev.has(page) ? prev : new Set(prev).add(page)));
   }, [page]);
@@ -56,15 +74,22 @@ export default function App() {
   }, [setStatus]);
 
   useEffect(() => {
+    let cancelled = false;
     refreshStatus();
-    // 加载已保存的设置（主题），启动后立即应用。
+    // 加载已保存的设置（主题），启动后立即应用；若期间用户已手动切换主题则忽略迟到回写。
+    const initialThemeVersion = useAppStore.getState().themeVersion;
     AppService.GetSettings()
       .then((settings) => {
-        if (VALID_THEMES.has(settings.theme)) {
-          setTheme(settings.theme as Theme);
+        if (cancelled) return;
+        if (
+          useAppStore.getState().themeVersion === initialThemeVersion &&
+          isTheme(settings.theme)
+        ) {
+          setTheme(settings.theme);
         }
       })
       .catch((err: unknown) => {
+        if (cancelled) return;
         const message = err instanceof Error ? err.message : String(err);
         notifyError(`加载设置失败：${message}`);
       });
@@ -75,12 +100,13 @@ export default function App() {
       }
     });
     return () => {
+      cancelled = true;
       if (typeof cancel === "function") cancel();
     };
   }, [refreshStatus, setStatus, setTheme]);
 
   // 页面访问记录（统一记录系统）：打开/离开页面写入运行记录。
-  const prevPage = useRef<string | null>(null);
+  const prevPage = useRef<PageKey | null>(null);
   useEffect(() => {
     if (prevPage.current && prevPage.current !== page) {
       recordPageNavigation("离开页面", prevPage.current);
@@ -95,29 +121,20 @@ export default function App() {
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />
         <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto bg-(--app-bg)">
-          {(["instances", "sync", "bookmarks", "proxyconfig", "kernels", "settings"] as const)
-            .filter((p) => visited.has(p))
-            .map((p) => (
+          {PAGE_KEYS.filter((p) => visited.has(p)).map((p) => {
+            const PageComponent = PAGE_COMPONENTS[p];
+            return (
               <div key={p} className={p === page ? "h-full" : "hidden"}>
                 {p === "instances" ? (
-                  <InstancesPage />
+                  <PageComponent />
                 ) : (
                   <Suspense fallback={<LoadingState />}>
-                    {p === "sync" ? (
-                      <SyncPage />
-                    ) : p === "bookmarks" ? (
-                      <BookmarksPage />
-                    ) : p === "proxyconfig" ? (
-                      <ProxyConfigPage />
-                    ) : p === "kernels" ? (
-                      <KernelsPage />
-                    ) : (
-                      <SettingsPage />
-                    )}
+                    <PageComponent />
                   </Suspense>
                 )}
               </div>
-            ))}
+            );
+          })}
         </main>
       </div>
       <NotificationCenter />

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -158,18 +157,33 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 	return nil
 }
 
-// removeAllWritable retries removal after clearing read-only bits on Windows profile files.
+// removeAllWritable retries removal after clearing read-only bits on managed
+// profile directories and regular files without following symlinks.
 func removeAllWritable(root string) error {
 	if err := os.RemoveAll(root); err == nil {
 		return nil
 	}
-	_ = filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
-		if err == nil {
-			_ = os.Chmod(p, 0o600)
-		}
-		return nil
-	})
+	makeTreeWritable(root)
 	return os.RemoveAll(root)
+}
+
+func makeTreeWritable(p string) {
+	info, err := os.Lstat(p)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+	if !info.IsDir() {
+		_ = os.Chmod(p, 0o600)
+		return
+	}
+	_ = os.Chmod(p, 0o700)
+	entries, err := os.ReadDir(p)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		makeTreeWritable(filepath.Join(p, e.Name()))
+	}
 }
 
 // verifiedProfileTarget proves stored is strictly inside data/profiles, is not

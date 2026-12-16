@@ -33,7 +33,7 @@ func plantFile(t *testing.T, dir, name string, size int) {
 }
 
 func TestWriterDatedFileAndJSONLines(t *testing.T) {
-	w, dir := testWriter(t, Policy{RetentionDays: 30, CapBytes: 20 << 20})
+	w, dir := testWriter(t, Policy{RetentionDays: 30})
 	if _, err := w.Write([]byte("{\"a\":1}\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestWriterDatedFileAndJSONLines(t *testing.T) {
 }
 
 func TestWriterRollsAtFiveMB(t *testing.T) {
-	w, dir := testWriter(t, Policy{RetentionDays: 30, CapBytes: 100 << 20})
+	w, dir := testWriter(t, Policy{RetentionDays: 30})
 	chunk := strings.Repeat("y", 1<<20) // 1 MB per write
 	for i := 0; i < 6; i++ {
 		if _, err := w.Write([]byte(chunk)); err != nil {
@@ -85,7 +85,7 @@ func TestWriterRetentionDeletesOldFiles(t *testing.T) {
 	plantFile(t, dir, recent, 10)
 	// Another category's file must never be touched.
 	plantFile(t, dir, "operation-"+now.AddDate(0, 0, -45).Format("2006-01-02")+".log", 10)
-	w, err := newCategoryWriter(dir, "run", Policy{RetentionDays: 30, CapBytes: 20 << 20})
+	w, err := newCategoryWriter(dir, "run", Policy{RetentionDays: 30})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestWriterRetentionNinetyDays(t *testing.T) {
 	d45 := "error-" + now.AddDate(0, 0, -45).Format("2006-01-02") + ".log"
 	plantFile(t, dir, d100, 10)
 	plantFile(t, dir, d45, 10)
-	w, err := newCategoryWriter(dir, "error", Policy{RetentionDays: 90, CapBytes: 50 << 20})
+	w, err := newCategoryWriter(dir, "error", Policy{RetentionDays: 90})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,43 +121,8 @@ func TestWriterRetentionNinetyDays(t *testing.T) {
 	}
 }
 
-func TestWriterCapacityDeletesOldestButNeverCurrent(t *testing.T) {
-	dir := t.TempDir()
-	now := time.Now()
-	d1 := "run-" + now.AddDate(0, 0, -3).Format("2006-01-02") + ".log"
-	d2 := "run-" + now.AddDate(0, 0, -2).Format("2006-01-02") + ".log"
-	d3 := "run-" + now.AddDate(0, 0, -1).Format("2006-01-02") + ".log"
-	plantFile(t, dir, d1, 300)
-	plantFile(t, dir, d2, 300)
-	plantFile(t, dir, d3, 300)
-	// Cap 700: after open (current file created), oldest files go.
-	w, err := newCategoryWriter(dir, "run", Policy{RetentionDays: 90, CapBytes: 700})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Write([]byte("current\n")); err != nil {
-		t.Fatal(err)
-	}
-	files, _, _ := w.stats()
-	var total int64
-	for _, f := range files {
-		total += f.size
-	}
-	if total > 700 {
-		t.Fatalf("total = %d, exceeds cap 700 (files: %v)", total, files)
-	}
-	if _, err := os.Stat(filepath.Join(dir, d1)); !os.IsNotExist(err) {
-		t.Fatalf("oldest file not deleted first")
-	}
-	cur := w.curName
-	if _, err := os.Stat(filepath.Join(dir, cur)); err != nil {
-		t.Fatalf("current file was deleted: %v", err)
-	}
-	_ = w.Close()
-}
-
 func TestWriterConcurrentWrites(t *testing.T) {
-	w, dir := testWriter(t, Policy{RetentionDays: 30, CapBytes: 100 << 20})
+	w, dir := testWriter(t, Policy{RetentionDays: 30})
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
@@ -195,7 +160,7 @@ func TestWriterDateRollover(t *testing.T) {
 	day1 := time.Date(2026, 11, 12, 10, 0, 0, 0, time.Local)
 	day2 := day1.AddDate(0, 0, 1)
 	clock := day1
-	w2, err := newCategoryWriterAt(dir, "run", Policy{RetentionDays: 30, CapBytes: 20 << 20},
+	w2, err := newCategoryWriterAt(dir, "run", Policy{RetentionDays: 30},
 		func() time.Time { return clock })
 	if err != nil {
 		t.Fatal(err)

@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/lifecycle"
+	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
@@ -224,8 +225,8 @@ func (c *Client) readLoop() {
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Default().Warn("cdp readLoop panicked",
-				"panic", fmt.Sprint(r),
-				"stack", string(debug.Stack()),
+				"panic", logging.ScrubErrorText(fmt.Sprint(r)),
+				"stack", logging.ScrubErrorText(string(debug.Stack())),
 			)
 		}
 		close(c.readDone)
@@ -273,8 +274,8 @@ func (c *Client) dispatchLoop() {
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Default().Warn("cdp dispatchLoop handler panicked",
-				"panic", fmt.Sprint(r),
-				"stack", string(debug.Stack()),
+				"panic", logging.ScrubErrorText(fmt.Sprint(r)),
+				"stack", logging.ScrubErrorText(string(debug.Stack())),
 			)
 			c.shutdown()
 			<-c.readDone

@@ -22,11 +22,10 @@ type Point struct {
 	X, Y int32
 }
 
-// ShowCmd values mirror Win32 SW_SHOWNORMAL / SW_SHOWMINIMIZED / SW_SHOWMAXIMIZED.
+// ShowCmd values mirror Win32 SW_SHOWNORMAL / SW_SHOWMINIMIZED.
 const (
 	ShowNormal    = 1
 	ShowMinimized = 2
-	ShowMaximized = 3
 )
 
 // Placement mirrors Win32 WINDOWPLACEMENT. NormalRect is in workspace coordinates

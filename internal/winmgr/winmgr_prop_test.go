@@ -67,7 +67,7 @@ func TestProp_ArrangeRects_GridGeometryInvariants(t *testing.T) {
 			}
 
 			// Verify PlanArrange restores maximized/minimized windows before applying screen rect.
-			curMax := Placement{ShowCmd: ShowMaximized, NormalRect: work}
+			curMax := Placement{ShowCmd: testShowMaximized, NormalRect: work}
 			restore, scr := PlanArrange(curMax, work, target)
 			if restore == nil || restore.ShowCmd != ShowNormal || scr == nil || *scr != target {
 				t.Fatalf("seed=%d sample=%d PlanArrange(maximized) = (%+v, %+v), want restore(Normal)+target", seed, sample, restore, scr)

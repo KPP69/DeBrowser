@@ -1,10 +1,13 @@
 package paths
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"testing/quick"
 )
 
 func assertUnder(t *testing.T, root, p string) {
@@ -23,7 +26,7 @@ func TestResolveLayoutUnderRoot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Resolve(%s): %v", root, err)
 		}
-		for _, p := range []string{l.Data, l.DatabaseFile, l.Backups, l.Logs, l.LogFile, l.Profiles, l.WebView2, l.Config, l.SettingsFile} {
+		for _, p := range []string{l.Data, l.DatabaseFile, l.Backups, l.Logs, l.Profiles, l.Mihomo, l.WebView2, l.Config, l.SettingsFile, l.InstanceLock, l.ActivationFile} {
 			assertUnder(t, l.Root, p)
 		}
 		if filepath.Base(l.DatabaseFile) != "debrowser.db" {
@@ -34,6 +37,9 @@ func TestResolveLayoutUnderRoot(t *testing.T) {
 		}
 		if filepath.Base(l.SettingsFile) != "settings.json" {
 			t.Errorf("settings file = %s", l.SettingsFile)
+		}
+		if filepath.Base(l.Mihomo) != "mihomo" {
+			t.Errorf("mihomo dir = %s", l.Mihomo)
 		}
 	}
 }
@@ -69,7 +75,7 @@ func TestEnsureCreatesAndProbes(t *testing.T) {
 	if err := l.Ensure(); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	for _, dir := range []string{l.Data, l.Backups, l.Logs, l.Profiles, l.WebView2, l.Config} {
+	for _, dir := range []string{l.Root, l.Data, l.Backups, l.Logs, l.Profiles, l.Mihomo, l.WebView2, l.Config} {
 		info, err := os.Stat(dir)
 		if err != nil || !info.IsDir() {
 			t.Errorf("directory %s not created: %v", dir, err)
@@ -100,5 +106,50 @@ func TestEnsureReportsUnwritableRoot(t *testing.T) {
 	}
 	if err := l.Ensure(); err == nil {
 		t.Fatal("Ensure succeeded despite blocked data directory")
+	}
+}
+
+func TestEnsureCreatesMihomoDir(t *testing.T) {
+	l, err := Resolve(filepath.Join(t.TempDir(), "DeBrowser"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Ensure(); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	info, err := os.Stat(l.Mihomo)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("mihomo directory %s not created by Ensure(): %v", l.Mihomo, err)
+	}
+}
+
+func TestEnsureAllManagedDirsProp(t *testing.T) {
+	base := t.TempDir()
+	prop := func(raw uint16) bool {
+		root := filepath.Join(base, fmt.Sprintf("root-%05d", raw), "DeBrowser")
+		l, err := Resolve(root)
+		if err != nil {
+			return false
+		}
+		if err := l.Ensure(); err != nil {
+			return false
+		}
+		managed := []string{l.Root, l.Data, l.Backups, l.Logs, l.Profiles, l.Mihomo, l.WebView2, l.Config}
+		for _, dir := range managed {
+			info, err := os.Stat(dir)
+			if err != nil || !info.IsDir() {
+				return false
+			}
+			if runtime.GOOS != "windows" {
+				perm := info.Mode().Perm()
+				if perm&0o700 != 0o700 || perm&0o027 != 0 {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if err := quick.Check(prop, &quick.Config{MaxCount: 30}); err != nil {
+		t.Fatalf("managed directories property failed: %v", err)
 	}
 }

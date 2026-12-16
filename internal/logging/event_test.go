@@ -3,6 +3,7 @@ package logging
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -12,8 +13,9 @@ import (
 func readStreamLines(t *testing.T, sys *System, cat Category) []map[string]any {
 	t.Helper()
 	var out []map[string]any
-	for _, f := range sys.Files(cat) {
-		data, err := os.ReadFile(f.Path)
+	files, _ := sys.writers[cat].stats()
+	for _, f := range files {
+		data, err := os.ReadFile(filepath.Join(sys.dir, f.name))
 		if err != nil {
 			t.Fatal(err)
 		}

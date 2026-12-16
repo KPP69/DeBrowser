@@ -30,7 +30,7 @@ func TestCompositionTwinDedup(t *testing.T) {
 
 	got := []PageEvent{}
 	for i := 0; i < 2; i++ {
-		ev, ok := w.queue.pop(2 * time.Second)
+		ev, ok := popQueueForTest(w.queue, 2*time.Second)
 		if !ok {
 			t.Fatalf("expected queued event %d", i)
 		}
@@ -39,7 +39,7 @@ func TestCompositionTwinDedup(t *testing.T) {
 	if got[0].Kind != "compositionend" || got[1].Text != "!" {
 		t.Fatalf("queue = %+v, want compositionend + '!'", got)
 	}
-	if _, ok := w.queue.pop(50 * time.Millisecond); ok {
+	if _, ok := popQueueForTest(w.queue, 50*time.Millisecond); ok {
 		t.Fatal("unexpected third event in queue")
 	}
 }

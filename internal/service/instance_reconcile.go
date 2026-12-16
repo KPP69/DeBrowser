@@ -13,14 +13,24 @@ import (
 	"github.com/KPP69/DeBrowser/internal/store"
 )
 
+const maxReconcileEvents = 256
+
 type reconcileEvent struct {
 	instanceID, action, status, detail string
 }
 
 func (s *InstanceService) noteReconcile(instanceID, action, status, detail string) {
-	s.reconcileEvents = append(s.reconcileEvents, reconcileEvent{
+	ev := reconcileEvent{
 		instanceID: instanceID, action: action, status: status, detail: detail,
-	})
+	}
+	s.reconcileMu.Lock()
+	defer s.reconcileMu.Unlock()
+	if len(s.reconcileEvents) >= maxReconcileEvents {
+		copy(s.reconcileEvents, s.reconcileEvents[1:])
+		s.reconcileEvents[len(s.reconcileEvents)-1] = ev
+		return
+	}
+	s.reconcileEvents = append(s.reconcileEvents, ev)
 }
 
 // ReportReconciliation flushes startup reconciliation outcomes buffered during
@@ -29,14 +39,17 @@ func ReportReconciliation(s *InstanceService) {
 	if s.Auditor == nil {
 		return
 	}
-	for _, ev := range s.reconcileEvents {
+	s.reconcileMu.Lock()
+	events := s.reconcileEvents
+	s.reconcileEvents = nil
+	s.reconcileMu.Unlock()
+	for _, ev := range events {
 		meta := map[string]string{"instance_id": ev.instanceID}
 		if ev.detail != "" {
 			meta["detail"] = ev.detail
 		}
 		s.Auditor.RecordRuntime("浏览器实例", ev.action, ev.status, meta)
 	}
-	s.reconcileEvents = nil
 }
 
 // reconcileRuntimeAtStartup resets stale "running" rows that have no runtime

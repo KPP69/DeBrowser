@@ -4,13 +4,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
 // TestProp_UniqueNodeIDsEnforcedOnParseAndSave generates randomized multi-level
 // bookmark trees across 10 seeds (150+ randomized mutations) and verifies:
 //  1. EmptyFile/NewFolder/NewBookmark always yield globally unique IDs and
-//     round-trip cleanly through Save -> Load -> WalkBookmarks -> FindByID.
+//     round-trip cleanly through Save -> Load -> WalkBookmarks -> Locate.
 //  2. Injecting any duplicate ID (same-root or cross-root) into serialized JSON
 //     is always rejected by Parse.
 func TestProp_UniqueNodeIDsEnforcedOnParseAndSave(t *testing.T) {
@@ -65,8 +69,8 @@ func TestProp_UniqueNodeIDsEnforcedOnParseAndSave(t *testing.T) {
 			}
 			seen[b.NodeID] = true
 			allIDs = append(allIDs, b.NodeID)
-			if _, _, _, ok := loaded.FindByID(b.NodeID); !ok {
-				t.Fatalf("seed=%d FindByID(%q) returned false", seed, b.NodeID)
+			if _, _, _, _, ok := loaded.Locate(b.NodeID); !ok {
+				t.Fatalf("seed=%d Locate(%q) returned false", seed, b.NodeID)
 			}
 		})
 
@@ -98,5 +102,53 @@ func TestProp_UniqueNodeIDsEnforcedOnParseAndSave(t *testing.T) {
 				t.Fatalf("seed=%d Parse accepted duplicate node id %q", seed, dupID)
 			}
 		}
+	}
+}
+
+// TestProp_LockProfile_BoundedAndMutuallyExclusive hammers LockProfile across
+// multiple randomized keys and concurrent goroutines (including mixed-case
+// aliases for the same profile path) and verifies:
+//  1. Strict mutual exclusion per key (at most 1 holder in the critical section).
+//  2. No deadlock under high contention.
+//  3. Zero entries retained in profileLocks once all holders unlock.
+func TestProp_LockProfile_BoundedAndMutuallyExclusive(t *testing.T) {
+	base := t.TempDir()
+	const numKeys = 8
+	const workers = 32
+	const itersPerWorker = 60
+
+	active := make([]atomic.Int32, numKeys)
+	var overlapDetected atomic.Bool
+	var wg sync.WaitGroup
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+			rng := rand.New(rand.NewSource(int64(workerID+1) * 31337))
+			for i := 0; i < itersPerWorker; i++ {
+				keyIdx := rng.Intn(numKeys)
+				name := fmt.Sprintf("Profile-%d", keyIdx)
+				if rng.Intn(2) == 0 {
+					name = strings.ToLower(name)
+				} else {
+					name = strings.ToUpper(name)
+				}
+				unlock := LockProfile(filepath.Join(base, name))
+				if active[keyIdx].Add(1) > 1 {
+					overlapDetected.Store(true)
+				}
+				active[keyIdx].Add(-1)
+				unlock()
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	if overlapDetected.Load() {
+		t.Fatal("LockProfile allowed concurrent holders for the same profile key")
+	}
+	if got := profileLockCount(); got != 0 {
+		t.Fatalf("profileLocks retained %d entries after all goroutines unlocked; want 0", got)
 	}
 }

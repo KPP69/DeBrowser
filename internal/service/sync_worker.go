@@ -71,20 +71,6 @@ func (q *syncQueue) tryPop() (PageEvent, bool) {
 
 func (q *syncQueue) notifyCh() <-chan struct{} { return q.notify }
 
-func (q *syncQueue) pop(wait time.Duration) (PageEvent, bool) {
-	if ev, ok := q.tryPop(); ok {
-		return ev, true
-	}
-	if wait <= 0 {
-		return PageEvent{}, false
-	}
-	select {
-	case <-q.notify:
-	case <-time.After(wait):
-	}
-	return q.tryPop()
-}
-
 func (q *syncQueue) clear() {
 	q.mu.Lock()
 	clear(q.items)

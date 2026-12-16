@@ -28,6 +28,20 @@ func isSafeSecretToken(s string) bool {
 	return true
 }
 
+func isSafeLongToken(s string) bool {
+	if len(s) < 48 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // FuzzGuardScrub fuzzes guardHandler, scrubCredentials, ScrubErrorText, and
 // KindAny attribute sanitization against arbitrary URL credentials, Bearer
 // tokens, password/token key-value pairs, and control characters.
@@ -76,6 +90,46 @@ func FuzzGuardScrub(f *testing.F) {
 		}
 		if strings.Contains(out, bearer) {
 			t.Fatalf("guardHandler leaked bearer %q in output:\n%s", bearer, out)
+		}
+	})
+}
+
+// FuzzGuardQuotedSecretsAndLongTokens fuzzes quoted secrets containing spaces
+// (both single- and double-quoted) and 48+ char tokens in log messages and
+// ordinary string/KindAny attributes.
+func FuzzGuardQuotedSecretsAndLongTokens(f *testing.F) {
+	f.Add("FirstPart123", "SecondPart456", "LongToken_0123456789abcdefghijklmnopqrstuvwxyzABCDEF")
+	f.Add("AlphaSecret99", "BetaSecret88", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9_payload_signature_012345")
+
+	f.Fuzz(func(t *testing.T, partA, partB, rawLong string) {
+		_ = scrubCredentials(`password="` + partA + ` ` + partB + `" ` + rawLong)
+		_ = scrubCredentials(`token='` + partA + ` ` + partB + `' ` + rawLong)
+
+		if !isSafeSecretToken(partA) {
+			partA = "QuotedPartA1234"
+		}
+		if !isSafeSecretToken(partB) {
+			partB = "QuotedPartB5678"
+		}
+		longTok := rawLong
+		if !isSafeLongToken(longTok) {
+			longTok = "FuzzLongToken_0123456789abcdefghijklmnopqrstuvwxyzABCDEF"
+		}
+
+		var buf bytes.Buffer
+		h := newGuardHandler(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		logger := slog.New(h)
+		logger.InfoContext(context.Background(),
+			`auth password="`+partA+` `+partB+`" tok=`+longTok,
+			slog.String("detail", `token='`+partA+` `+partB+`' extra=`+longTok),
+			slog.Any("payload", fuzzAnyPayload{Msg: `api_key="` + partA + ` ` + partB + `" ` + longTok}),
+		)
+
+		out := buf.String()
+		for _, forbidden := range []string{partA, partB, longTok} {
+			if strings.Contains(out, forbidden) {
+				t.Fatalf("guardHandler leaked %q in output:\n%s", forbidden, out)
+			}
 		}
 	})
 }

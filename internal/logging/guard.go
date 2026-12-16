@@ -31,7 +31,7 @@ var deniedAttrKeys = map[string]bool{
 
 var (
 	urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
-	kvSecretRe    = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[-_ ]?key)\s*[:=]\s*[^\s,;]+`)
+	kvSecretRe    = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[-_ ]?key)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)`)
 	bearerRe      = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
 	longTokenRe   = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
 )
@@ -81,8 +81,27 @@ func isSensitiveMetaKey(key string) bool {
 	return false
 }
 
+// isPathLike avoids redacting long slash-separated filesystem paths (such as
+// /home/user/projects/DeBrowser/data/profiles/inst1) as base64 tokens.
+func isPathLike(tok string) bool {
+	return strings.Count(tok, "/") >= 2 && !strings.ContainsAny(tok, "+=")
+}
+
+func scrubLongTokens(s string) string {
+	if len(s) < 48 {
+		return s
+	}
+	return longTokenRe.ReplaceAllStringFunc(s, func(tok string) string {
+		if isPathLike(tok) {
+			return tok
+		}
+		return "***"
+	})
+}
+
 // scrubCredentials removes explicit credential patterns (URL userinfo,
-// key=value secrets, Bearer tokens) from any free-text string.
+// key=value secrets including quoted values with spaces, Bearer tokens,
+// and 48+ char token-like runs) from any free-text string.
 func scrubCredentials(s string) string {
 	if s == "" {
 		return ""
@@ -96,6 +115,7 @@ func scrubCredentials(s string) string {
 	if len(s) >= 15 && containsFoldASCII(s, "bearer") {
 		s = bearerRe.ReplaceAllString(s, "${1}***")
 	}
+	s = scrubLongTokens(s)
 	return s
 }
 
@@ -107,9 +127,6 @@ func ScrubErrorText(s string) string {
 		return ""
 	}
 	s = scrubCredentials(s)
-	if len(s) >= 48 {
-		s = longTokenRe.ReplaceAllString(s, "***")
-	}
 	if len(s) > 512 {
 		s = truncateUTF8(s, 512) + "…"
 	}

@@ -54,6 +54,25 @@ func newDiagFixture(t *testing.T) dataFixture {
 	return f
 }
 
+func readLogPrefix(t *testing.T, logsDir, prefix string) string {
+	t.Helper()
+	entries, err := os.ReadDir(logsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sb strings.Builder
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), prefix+"-") {
+			data, err := os.ReadFile(filepath.Join(logsDir, e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sb.Write(data)
+		}
+	}
+	return sb.String()
+}
+
 func TestGetDataView(t *testing.T) {
 	f := newDiagFixture(t)
 	f.logs.Logger().Info("hello")
@@ -61,21 +80,17 @@ func TestGetDataView(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetDataView: %v", err)
 	}
-	if view.AppVersion == "" || view.SchemaVersion != 1 {
-		t.Fatalf("view = %+v, want version set and schema 1", view)
+	if view.AppName != "DeBrowser" || view.AppVersion == "" || view.DatabaseStatus != "ok" {
+		t.Fatalf("view = %+v, want app identity and ok database", view)
 	}
-	if len(view.Categories) != 3 {
-		t.Fatalf("categories = %d, want 3", len(view.Categories))
+	if view.LogCapacityLimitBytes != logging.DefaultCapacityBytes {
+		t.Fatalf("capacity limit = %d, want %d", view.LogCapacityLimitBytes, logging.DefaultCapacityBytes)
 	}
-	for _, c := range view.Categories {
-		if len(c.FileNames) != c.Files {
-			t.Fatalf("category %s: %d file names for %d files", c.Category, len(c.FileNames), c.Files)
-		}
-		for _, n := range c.FileNames {
-			if !strings.HasSuffix(n, ".log") {
-				t.Fatalf("category %s: file name %q lacks its .log extension", c.Category, n)
-			}
-		}
+	if view.LogUsedBytes <= 0 || view.LogRemainingBytes != view.LogCapacityLimitBytes-view.LogUsedBytes {
+		t.Fatalf("unexpected log bytes: used=%d remaining=%d limit=%d", view.LogUsedBytes, view.LogRemainingBytes, view.LogCapacityLimitBytes)
+	}
+	if view.LogHasCleanupErrors {
+		t.Fatal("expected LogHasCleanupErrors=false on clean fixture")
 	}
 }
 
@@ -165,12 +180,8 @@ func TestOpenDirectoryWhitelist(t *testing.T) {
 
 func TestSetLogCapacityPersistsAndApplies(t *testing.T) {
 	f := newDiagFixture(t)
-	view, err := f.svc.SetLogCapacity("", 50<<20)
-	if err != nil {
+	if err := f.svc.SetLogCapacity("", 50<<20); err != nil {
 		t.Fatalf("SetLogCapacity: %v", err)
-	}
-	if view.LimitBytes != 50<<20 {
-		t.Fatalf("view limit = %d", view.LimitBytes)
 	}
 	if got := f.logs.CapacityLimit(); got != 50<<20 {
 		t.Fatalf("system limit = %d", got)
@@ -185,12 +196,12 @@ func TestSetLogCapacityPersistsAndApplies(t *testing.T) {
 	if got := EffectiveLogCapacityBytes(f.svc.app); got != 50<<20 {
 		t.Fatalf("effective capacity = %d", got)
 	}
-	if _, err := f.svc.SetLogCapacity("", 100); err == nil {
+	if err := f.svc.SetLogCapacity("", 100); err == nil {
 		t.Fatal("tiny capacity accepted")
 	}
-	_, _, count, _, ok := f.logs.DateRange(logging.EventCategoryOperation)
-	if !ok || count == 0 {
-		t.Fatal("capacity change was not recorded")
+	opLog := readLogPrefix(t, f.layout.Logs, "operation")
+	if !strings.Contains(opLog, `"action":"logs.set_capacity"`) {
+		t.Fatalf("capacity change was not recorded:\n%s", opLog)
 	}
 }
 
@@ -205,9 +216,9 @@ func TestRecordClientEvent(t *testing.T) {
 	if err := f.svc.RecordClientEvent(ClientEventInput{Category: "bogus"}); err == nil {
 		t.Fatal("bogus category accepted")
 	}
-	_, _, count, _, ok := f.logs.DateRange(logging.EventCategoryRuntime)
-	if !ok || count == 0 {
-		t.Fatal("client runtime event not recorded")
+	runLog := readLogPrefix(t, f.layout.Logs, "run")
+	if !strings.Contains(runLog, `"action":"打开页面"`) {
+		t.Fatalf("client runtime event not recorded:\n%s", runLog)
 	}
 }
 

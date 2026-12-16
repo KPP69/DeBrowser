@@ -397,11 +397,9 @@ func (s *SyncService) state() SyncStateView {
 	}
 	code, label := sess.phaseStatus()
 	view := SyncStateView{
-		Phase:        label,
-		PhaseCode:    code,
-		MasterID:     sess.masterID,
-		MasterName:   names[sess.masterID],
-		MirrorActive: sess.hasMirrorHWND(),
+		Phase:     label,
+		PhaseCode: code,
+		MasterID:  sess.masterID,
 		Participants: []SyncParticipantView{{
 			InstanceID: sess.masterID, Name: names[sess.masterID], Role: "master", Status: label,
 		}},

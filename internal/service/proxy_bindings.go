@@ -160,11 +160,13 @@ func (s *ProxyService) onInstanceDeleted(ctx context.Context, instanceID string)
 	defer s.notifyStateChange()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.manager == nil || !s.manager.Running() {
-		return
-	}
-	if err := s.reloadLocked(ctx); err != nil && s.log != nil {
-		s.log.Warn("proxy: reload after instance delete failed", "instance", instanceID, "error", err)
+	if err := s.reloadLocked(ctx); err != nil {
+		// Advance configGen even on error so an in-flight StartCore retries
+		// regeneration/reload after startup instead of keeping a ghost listener.
+		s.configGen++
+		if s.log != nil {
+			s.log.Warn("proxy: reload after instance delete failed", "instance", instanceID, "error", err)
+		}
 	}
 }
 

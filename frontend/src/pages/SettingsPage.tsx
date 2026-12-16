@@ -7,24 +7,19 @@ import {
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { Modal, ModalFooter } from "../components/Modal";
 import { Button, ErrorState, PageShell, SegmentedControl, SurfaceCard } from "../components/ui";
-import { useAppStore, type Theme } from "../stores/useAppStore";
+import { useAppStore } from "../stores/useAppStore";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { notifyError } from "../stores/useNotificationStore";
 import { runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
+import { THEMES, type Theme } from "../lib/theme";
 import { inputCls } from "../lib/uiStyles";
 
 type DirectoryTarget = "root" | "data" | "profiles" | "logs";
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
-
-const THEME_OPTIONS: { value: Theme; label: string }[] = [
-  { value: "light", label: "浅色" },
-  { value: "warm", label: "暖色" },
-  { value: "dark", label: "深色" },
-];
 
 const CAPACITY_PRESETS = [
   { label: "30 MB", bytes: 30 * MB },
@@ -49,7 +44,7 @@ function formatCapacity(bytes: number): string {
 }
 
 /**
- * 系统设置：外观主题、本地存储（便携模式）与系统版本。
+ * 系统设置：外观主题与本地存储。
  */
 export default function SettingsPage() {
   const status = useAppStore((state) => state.status);
@@ -171,8 +166,7 @@ export default function SettingsPage() {
     );
   }, [capChoice, capCustomMB, capSaving, refresh]);
 
-  const cats = view?.categories ?? [];
-  const hasCleanupErrors = cats.some((c) => c.cleanupErrors > 0);
+  const hasCleanupErrors = view?.logHasCleanupErrors ?? false;
   const closeCapacity = () => {
     if (!capSaving) setCapacityDialog(false);
   };
@@ -203,26 +197,25 @@ export default function SettingsPage() {
 
       <SurfaceCard>
         <h3 className="text-[15px] font-semibold">外观主题</h3>
-        <div className="mt-4 flex flex-wrap items-center gap-4">
+        <div className="mt-4">
           <SegmentedControl
-            options={THEME_OPTIONS}
+            options={THEMES}
             value={theme}
             onChange={(next) => void changeTheme(next)}
             disabled={savingTheme}
             ariaLabel="外观主题"
           />
-          <span className="text-xs text-(--text-faint)">切换后即时生效并自动保存，重启后保持</span>
         </div>
       </SurfaceCard>
 
       <SurfaceCard>
-        <h3 className="text-[15px] font-semibold">本地存储（便携模式）</h3>
+        <h3 className="text-[15px] font-semibold">本地存储</h3>
         <p className="mt-1 text-xs leading-relaxed text-(--text-faint)">
           全部数据保存在程序同级目录，移动整个文件夹即可迁移。
         </p>
         <div className="mt-2 divide-y divide-(--border) text-sm">
           <div className="flex items-center gap-3 py-2.5">
-            <span className="w-40 shrink-0 text-(--text-main)">实例文件（Profiles）</span>
+            <span className="w-40 shrink-0 text-(--text-main)">实例文件</span>
             <span className="min-w-0 flex-1 text-(--text-dim)">
               {view ? (
                 <>
@@ -303,24 +296,25 @@ export default function SettingsPage() {
               <div className="mt-1.5 text-xs text-(--danger)">部分日志清理曾失败，详情见运行日志。</div>
             )}
           </div>
+
+          <div className="flex items-center gap-3 py-2.5">
+            <span className="w-40 shrink-0 text-(--text-main)">程序目录</span>
+            <span className="min-w-0 flex-1 text-(--text-dim)">
+              {appName}{" "}
+              {appVersion ? <span className="font-mono tabular-nums">v{appVersion}</span> : "加载中…"} · 便携模式
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void openDirectory("root")}
+              disabled={openingDir !== null}
+            >
+              <FolderOpen size={14} />
+              打开程序目录
+            </Button>
+          </div>
         </div>
       </SurfaceCard>
-
-      <div className="flex items-center justify-between gap-4 px-1 pt-1 text-xs text-(--text-faint)">
-        <span>
-          {appName}{" "}
-          {appVersion ? <span className="font-mono tabular-nums">v{appVersion}</span> : "加载中…"} · 便携模式
-        </span>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => void openDirectory("root")}
-          disabled={openingDir !== null}
-        >
-          <FolderOpen size={14} />
-          打开程序目录
-        </Button>
-      </div>
 
       {capacityDialog && view && (
         <Modal

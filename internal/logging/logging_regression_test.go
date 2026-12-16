@@ -1,7 +1,6 @@
 package logging
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -28,37 +27,6 @@ func TestGuardScrubsCredentialsInMessagesAndNonErrorAttrs(t *testing.T) {
 	}
 }
 
-func TestStreamLinesEarlyAbortStopsScanning(t *testing.T) {
-	sys, _ := testSystem(t)
-
-	for i := range 5 {
-		sys.RecordEvent(Event{
-			EventType: EventTypeRuntime,
-			Category:  EventCategoryRuntime,
-			Module:    "test",
-			Action:    "step",
-			TargetID:  string(rune('a' + i)),
-			Timestamp: time.Now().Add(time.Duration(i) * time.Second).Format(time.RFC3339),
-		})
-	}
-
-	stopErr := errors.New("abort on second line")
-	seen := 0
-	_, err := sys.StreamLines(EventCategoryRuntime, time.Time{}, time.Time{}, func(_ []byte, _ RecordRef) error {
-		seen++
-		if seen == 2 {
-			return stopErr
-		}
-		return nil
-	})
-	if !errors.Is(err, stopErr) {
-		t.Fatalf("err = %v, want %v", err, stopErr)
-	}
-	if seen != 2 {
-		t.Fatalf("seen = %d, want 2 (early abort)", seen)
-	}
-}
-
 func TestRolloverTriggersGlobalCapacityEnforcement(t *testing.T) {
 	sys, _ := testSystem(t)
 	if _, err := sys.SetCapacityLimit(MinCapacityBytes); err != nil {
@@ -71,8 +39,61 @@ func TestRolloverTriggersGlobalCapacityEnforcement(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	files := sys.Files(CategoryRun)
-	if len(files) != 1 {
-		t.Fatalf("expected closed rolled-over volume to be deleted immediately; got %d files (%d bytes)", len(files), sys.TotalBytes())
+	var runFiles int
+	for _, st := range sys.Stats() {
+		if st.Category == CategoryRun {
+			runFiles = st.Files
+		}
+	}
+	if runFiles != 1 {
+		t.Fatalf("expected closed rolled-over volume to be deleted immediately; got %d files (%d bytes)", runFiles, sys.TotalBytes())
+	}
+}
+
+func TestGuardScrubsQuotedSecretsWithSpaces(t *testing.T) {
+	sys, layout := testSystem(t)
+
+	sys.Logger().Info(
+		`login failed password="my secret pass" token='abc def ghi'`,
+		"detail", `api_key="sk live secret value" passwd='top secret 123'`,
+	)
+	_ = sys.Close()
+
+	out := readCategory(t, layout, "run")
+	for _, secret := range []string{"my secret pass", "secret pass", "abc def ghi", "def ghi", "sk live secret value", "live secret", "top secret 123", "secret 123"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("log output leaked quoted secret %q:\n%s", secret, out)
+		}
+	}
+}
+
+func TestGuardScrubsLongTokensInMessagesAndStringAttrs(t *testing.T) {
+	sys, layout := testSystem(t)
+
+	msgToken := "TokMsg_1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN"
+	attrToken := "TokAttr_9876543210ZYXWVUTSRQPONMLKJIHGFEDCBAabcdefghijklm"
+	anyToken := "TokAny_00112233445566778899aabbccddeeff001122334455667788"
+	unixPath := "/home/alice/projects/DeBrowser/data/profiles/instance-01"
+	winPath := `C:\Users\alice\AppData\Local\DeBrowser\data\profiles\inst1`
+
+	sys.Logger().Info(
+		"received token "+msgToken+" at "+unixPath,
+		"detail", "raw="+attrToken,
+		"payload", fuzzAnyPayload{Msg: "blob=" + anyToken},
+		"note", "opened "+winPath+" successfully",
+	)
+	_ = sys.Close()
+
+	out := readCategory(t, layout, "run")
+	for _, secret := range []string{msgToken, attrToken, anyToken} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("log output leaked long token %q:\n%s", secret, out)
+		}
+	}
+	if !strings.Contains(out, unixPath) {
+		t.Fatalf("normal unix file path was wrongly redacted:\n%s", out)
+	}
+	if !strings.Contains(out, "successfully") {
+		t.Fatalf("normal short text was wrongly redacted:\n%s", out)
 	}
 }

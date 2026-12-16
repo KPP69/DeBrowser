@@ -64,9 +64,6 @@ func TestCapacityStatsReflectRealFiles(t *testing.T) {
 	if got := sys.TotalBytes(); got != diskTotal {
 		t.Fatalf("TotalBytes = %d, real disk total = %d", got, diskTotal)
 	}
-	if rem := sys.RemainingBytes(); rem != sys.CapacityLimit()-diskTotal {
-		t.Fatalf("RemainingBytes = %d, want %d", rem, sys.CapacityLimit()-diskTotal)
-	}
 }
 
 func TestCapacityCleanupDeletesOldestClosedFilesFirst(t *testing.T) {
@@ -93,9 +90,9 @@ func TestCapacityCleanupDeletesOldestClosedFilesFirst(t *testing.T) {
 		t.Fatal("oldest closed file was not deleted first")
 	}
 	// Current files are never deleted.
-	for _, cat := range []Category{CategoryRun, CategoryOperation, CategoryError} {
-		if len(sys.Files(cat)) == 0 {
-			t.Fatalf("category %s lost its current file", cat)
+	for _, st := range sys.Stats() {
+		if st.Files == 0 {
+			t.Fatalf("category %s lost its current file", st.Category)
 		}
 	}
 	_ = sys.Close()
@@ -126,55 +123,6 @@ func TestCapacityShrinkImmediatelyCleans(t *testing.T) {
 	_ = sys.Close()
 }
 
-func TestDateRangeAndCollect(t *testing.T) {
-	sys, layout := testSystem(t)
-	// Legacy slog-shaped line + unified events at known times.
-	sys.RecordEvent(Event{
-		EventType: EventTypeOperationStart, Category: EventCategoryOperation,
-		Module: "测试", Action: "a.start", Timestamp: "2026-10-20T08:00:00Z",
-	})
-	sys.RecordEvent(Event{
-		EventType: EventTypeOperationResult, Category: EventCategoryOperation,
-		Module: "测试", Action: "a.result", Timestamp: "2026-11-15T09:00:00Z", Status: StatusSuccess,
-	})
-	// A damaged line must be counted, not treated as a record.
-	opFiles := sys.Files(CategoryOperation)
-	if len(opFiles) == 0 {
-		t.Fatal("no operation files")
-	}
-	f, err := os.OpenFile(opFiles[len(opFiles)-1].Path, os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString("{not json\n"); err != nil {
-		t.Fatal(err)
-	}
-	_ = f.Close()
-	_ = sys.Close()
-
-	earliest, latest, count, damaged, ok := sys.DateRange(EventCategoryOperation)
-	if !ok || count != 2 || damaged != 1 {
-		t.Fatalf("range: ok=%v count=%d damaged=%d", ok, count, damaged)
-	}
-	if earliest.Format("2006-01-02") != "2026-10-20" || latest.Format("2006-01-02") != "2026-11-15" {
-		t.Fatalf("range = %s .. %s", earliest, latest)
-	}
-	var streamed int
-	_, err = sys.StreamLines(EventCategoryOperation,
-		time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), time.Time{},
-		func(_ []byte, _ RecordRef) error {
-			streamed++
-			return nil
-		})
-	if err != nil || streamed != 1 {
-		t.Fatalf("stream from Nov: %d lines, err=%v", streamed, err)
-	}
-	if _, _, _, _, ok := sys.DateRange("bogus"); ok {
-		t.Fatal("bogus category reported records")
-	}
-	_ = layout
-}
-
 func TestEnforceThrottledReportsAndThrottlesCleanupError(t *testing.T) {
 	sys, layout := testSystem(t)
 	defer func() { _ = sys.Close() }()
@@ -199,12 +147,17 @@ func TestEnforceThrottledReportsAndThrottlesCleanupError(t *testing.T) {
 	sys.enforceThrottled()
 
 	sys.capMu.Lock()
-	recordedErr := sys.lastCleanupErr
 	sys.lastEnforce = time.Time{} // bypass 1s enforce throttle for second call
 	sys.capMu.Unlock()
 
-	if recordedErr == nil || !strings.Contains(recordedErr.Error(), "simulated remove failure") {
-		t.Fatalf("lastCleanupErr = %v, want simulated remove failure", recordedErr)
+	hasErr := false
+	for _, st := range sys.Stats() {
+		if st.CleanupErrors > 0 {
+			hasErr = true
+		}
+	}
+	if !hasErr {
+		t.Fatal("expected CleanupErrors > 0 after simulated remove failure")
 	}
 	lines1 := strings.Split(strings.TrimSpace(errBuf.String()), "\n")
 	if len(lines1) != 1 || !strings.Contains(lines1[0], "simulated remove failure") {

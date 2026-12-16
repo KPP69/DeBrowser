@@ -17,8 +17,7 @@ import * as $models from "./models.js";
 
 /**
  * GetDataView returns the current storage and logging snapshot: database status
- * and size, profile storage size, instance count, per-category log stats, and
- * capacity usage.
+ * and size, profile storage size, instance count, and log capacity usage.
  */
 export function GetDataView(): $CancellablePromise<$models.DataView> {
     return $Call.ByID(2768550906);
@@ -46,6 +45,6 @@ export function RecordClientEvent(input: $models.ClientEventInput): $Cancellable
  * and enforces it immediately, removing the oldest records if current usage
  * exceeds the new limit and surfacing any cleanup failure.
  */
-export function SetLogCapacity(operationID: string, bytes: number): $CancellablePromise<$models.LogCapacityView> {
+export function SetLogCapacity(operationID: string, bytes: number): $CancellablePromise<void> {
     return $Call.ByID(1400594823, operationID, bytes);
 }

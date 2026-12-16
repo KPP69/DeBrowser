@@ -1,6 +1,7 @@
 package chromebookmarks
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,5 +43,18 @@ func TestParseRejectsEmptyOrMissingNodeID(t *testing.T) {
 		if _, err := Parse([]byte(raw)); err == nil {
 			t.Fatalf("Parse unexpectedly accepted empty/missing node id: %s", raw)
 		}
+	}
+}
+
+func TestLockProfileReleasesMapEntriesWhenIdle(t *testing.T) {
+	base := t.TempDir()
+	for i := 0; i < 50; i++ {
+		unlock := LockProfile(filepath.Join(base, fmt.Sprintf("profile-%d", i)))
+		unlock()
+		// Double-unlock must be a safe no-op and never corrupt refcounts.
+		unlock()
+	}
+	if got := profileLockCount(); got != 0 {
+		t.Fatalf("profileLocks retained %d entries after unlocking 50 profiles; want 0", got)
 	}
 }

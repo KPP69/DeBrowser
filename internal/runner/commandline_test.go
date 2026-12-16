@@ -64,6 +64,11 @@ func TestRemoteDebuggingPortArg(t *testing.T) {
 		{"out of range", `chrome.exe --remote-debugging-port=70000`, 0},
 		{"zero", `chrome.exe --remote-debugging-port=0`, 0},
 		{"dangling", `chrome.exe --remote-debugging-port`, 0},
+		{"duplicate same value", `chrome.exe --remote-debugging-port=9222 --remote-debugging-port=9222`, 0},
+		{"duplicate different values", `chrome.exe --remote-debugging-port=9222 --remote-debugging-port=9333`, 0},
+		{"duplicate mixed forms", `chrome.exe --remote-debugging-port 9222 --remote-debugging-port=9222`, 0},
+		{"duplicate valid then invalid", `chrome.exe --remote-debugging-port=9222 --remote-debugging-port=abc`, 0},
+		{"duplicate nul argv", "chrome.exe\x00--remote-debugging-port=9222\x00--remote-debugging-port\x009333\x00", 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

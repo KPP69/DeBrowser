@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Search } from "lucide-react";
 import type { NodeView } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
+import { isImeComposing } from "../lib/ime";
 import { useTopLayer } from "./Modal";
 
 // 代理节点选择器：代理配置页与浏览器实例页共用的同一个
@@ -46,7 +47,7 @@ export default function ProxyNodePicker({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || isImeComposing(e)) return;
       // 菜单不是栈顶时（上方另有弹窗）不处理，让栈顶层响应；
       // 是栈顶时关闭菜单，并阻止事件继续冒泡到 document 上的
       // dialog 监听器，避免一次 Esc 同时关掉下层表单。
@@ -60,7 +61,7 @@ export default function ProxyNodePicker({
       document.removeEventListener("mousedown", onDoc);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open ]);
+  }, [open, isTopLayer]);
 
   const choose = (nodeId: string) => {
     setOpen(false);

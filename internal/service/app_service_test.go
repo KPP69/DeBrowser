@@ -2,7 +2,6 @@ package service
 
 import (
 	"log/slog"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -37,22 +36,13 @@ func testService(t *testing.T) *AppService {
 	return svc
 }
 
-func TestGetStatusReportsPortablePaths(t *testing.T) {
+func TestGetStatusReportsIdentityAndDBHealth(t *testing.T) {
 	svc := testService(t)
 	st := svc.GetStatus()
 	if st.Database != "ok" {
 		t.Errorf("database = %q, want ok", st.Database)
 	}
-	if st.RootDir == "" || st.WebView2Dir != filepath.Join(st.RootDir, "webview2-data") {
-		t.Errorf("unexpected paths: root=%s webview2=%s", st.RootDir, st.WebView2Dir)
-	}
-	if st.DatabasePath != filepath.Join(st.RootDir, "data", "debrowser.db") {
-		t.Errorf("database path = %s", st.DatabasePath)
-	}
-	if st.DataDir != filepath.Join(st.RootDir, "data") {
-		t.Errorf("data dir = %s", st.DataDir)
-	}
-	if st.Version == "" || st.Name != "DeBrowser" || st.Platform == "" || st.Arch == "" {
+	if st.Version == "" || st.Name != "DeBrowser" {
 		t.Errorf("identity = %+v", st)
 	}
 }

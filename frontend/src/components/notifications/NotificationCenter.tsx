@@ -1,12 +1,17 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, Trash2, X } from "lucide-react";
-import { formatNotificationTime, type AppNotification } from "../../lib/notifications";
+import {
+  formatNotificationTime,
+  type AppNotification,
+  type NotificationItem,
+} from "../../lib/notifications";
+import { isImeComposing } from "../../lib/ime";
 import { useNotificationStore } from "../../stores/useNotificationStore";
 import { useTopLayer } from "../Modal";
 import { Button } from "../ui";
 import { NotificationKindIcon } from "./NotificationToasts";
 
-const ITEM_STATUS: Record<string, { label: string; cls: string }> = {
+const ITEM_STATUS: Record<NotificationItem["status"], { label: string; cls: string }> = {
   success: { label: "成功", cls: "text-(--ok)" },
   failed: { label: "失败", cls: "text-(--danger)" },
   skipped: { label: "跳过", cls: "text-(--text-faint)" },
@@ -34,7 +39,7 @@ function RecordRow({ record }: { record: AppNotification }) {
       {items.length > 0 && expanded && (
         <ul className="mt-2 space-y-1 pl-6">
           {items.map((item, idx) => {
-            const st = ITEM_STATUS[item.status] ?? ITEM_STATUS.success;
+            const st = ITEM_STATUS[item.status];
             return (
               <li key={idx} className="text-xs leading-relaxed text-(--text-dim)">
                 <span className="text-(--text-main)">{item.name}</span>：
@@ -60,7 +65,7 @@ export default function NotificationCenter() {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || !isTopLayer()) return;
+      if (e.key !== "Escape" || isImeComposing(e) || !isTopLayer()) return;
       e.preventDefault();
       setCenterOpen(false);
     };

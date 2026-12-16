@@ -1,7 +1,7 @@
 // Package database owns DeBrowser's SQLite database: opening the file with
 // the required pragmas, running migrations transactionally and reporting
 // health. Browser cookies and browser profile contents are never stored
-// in this database (see AGENTS.md section 5).
+// in this database.
 package database
 
 import (

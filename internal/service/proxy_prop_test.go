@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/KPP69/DeBrowser/internal/mihomo"
@@ -128,6 +130,163 @@ func TestProp_Proxy_FetchSubscription_NeverLeaksToken(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), host) {
 				t.Fatalf("seed=%d sample=%d fetchSubscriptionHTTP leaked subscription URL/token: %v", seed, sample, err)
+			}
+		}
+	}
+}
+
+// TestProp_Proxy_StartCoreAndInstanceDeleteInterleaving_NoGhostListener exercises
+// randomized interleavings of StartCore, instance binding, and instance deletion
+// (before StartCore, during the coreStarting window, after coreRunning, and with
+// a canceled delete context) to verify Mihomo never retains a ghost listener.
+func TestProp_Proxy_StartCoreAndInstanceDeleteInterleaving_NoGhostListener(t *testing.T) {
+	for seed := uint64(1); seed <= 10; seed++ {
+		rng := rand.New(rand.NewPCG(seed, seed*131071+29))
+		fx := testProxyFixture(t)
+		fx.addSubscriptionOK(t)
+		node := fx.nodeByName(t, "NodeA")
+		ctx := context.Background()
+
+		instCount := 2 + rng.IntN(4) // 2..5 instances
+		type instRec struct {
+			id   string
+			port int
+		}
+		insts := make([]instRec, instCount)
+		for i := range instCount {
+			inst := fx.makeInstance(t, fmt.Sprintf("inst-%d-%d", seed, i))
+			b, err := fx.svc.SetBinding("op-bind", inst.ID, node.ID)
+			if err != nil {
+				t.Fatalf("seed=%d SetBinding %s: %v", seed, inst.ID, err)
+			}
+			insts[i] = instRec{id: inst.ID, port: b.ListenPort}
+		}
+
+		// Partition instances into: delete-before-start, delete-during-start, delete-after-start, keep.
+		// Guarantee at least one instance is deleted during StartCore.
+		var beforeDel, duringDel, afterDel, kept []instRec
+		duringIdx := rng.IntN(instCount)
+		for i, rec := range insts {
+			if i == duringIdx {
+				duringDel = append(duringDel, rec)
+				continue
+			}
+			switch rng.IntN(4) {
+			case 0:
+				beforeDel = append(beforeDel, rec)
+			case 1:
+				duringDel = append(duringDel, rec)
+			case 2:
+				afterDel = append(afterDel, rec)
+			default:
+				kept = append(kept, rec)
+			}
+		}
+
+		for _, rec := range beforeDel {
+			if err := fx.store.DeleteInstance(ctx, rec.id); err != nil {
+				t.Fatalf("seed=%d pre-start DeleteInstance %s: %v", seed, rec.id, err)
+			}
+			fx.svc.onInstanceDeleted(ctx, rec.id)
+		}
+
+		var cfgMu sync.Mutex
+		var activeConfig string
+		startEntered := make(chan struct{})
+		releaseStart := make(chan struct{})
+
+		fx.svc.startCoreFn = func(context.Context) error {
+			data, readErr := os.ReadFile(fx.svc.configPath())
+			if readErr != nil {
+				return readErr
+			}
+			cfgMu.Lock()
+			activeConfig = string(data)
+			cfgMu.Unlock()
+			close(startEntered)
+			<-releaseStart
+			return nil
+		}
+		fx.svc.reloadFn = func(context.Context) error {
+			data, readErr := os.ReadFile(fx.svc.configPath())
+			if readErr != nil {
+				return readErr
+			}
+			cfgMu.Lock()
+			activeConfig = string(data)
+			cfgMu.Unlock()
+			return nil
+		}
+
+		startDone := make(chan error, 1)
+		go func() {
+			_, startErr := fx.svc.StartCore("op-start")
+			startDone <- startErr
+		}()
+
+		<-startEntered
+
+		// Delete instances concurrently during the coreStarting window.
+		// On odd seeds, inject a canceled ctx on the first deletion to verify
+		// configGen still advances and StartCore heals on post-start reload.
+		var delWG sync.WaitGroup
+		for idx, rec := range duringDel {
+			delWG.Add(1)
+			go func(idx int, rec instRec) {
+				defer delWG.Done()
+				if err := fx.store.DeleteInstance(ctx, rec.id); err != nil {
+					t.Errorf("seed=%d during-start DeleteInstance %s: %v", seed, rec.id, err)
+					return
+				}
+				delCtx := ctx
+				if seed%2 == 1 && idx == 0 {
+					canceled, cancel := context.WithCancel(ctx)
+					cancel()
+					delCtx = canceled
+				}
+				fx.svc.onInstanceDeleted(delCtx, rec.id)
+			}(idx, rec)
+		}
+		delWG.Wait()
+		close(releaseStart)
+
+		if err := <-startDone; err != nil {
+			t.Fatalf("seed=%d StartCore: %v", seed, err)
+		}
+
+		for _, rec := range afterDel {
+			if err := fx.store.DeleteInstance(ctx, rec.id); err != nil {
+				t.Fatalf("seed=%d post-start DeleteInstance %s: %v", seed, rec.id, err)
+			}
+			fx.svc.onInstanceDeleted(ctx, rec.id)
+		}
+
+		cfgMu.Lock()
+		finalLoaded := activeConfig
+		cfgMu.Unlock()
+		diskBytes, err := os.ReadFile(fx.svc.configPath())
+		if err != nil {
+			t.Fatalf("seed=%d read config.yaml: %v", seed, err)
+		}
+		finalDisk := string(diskBytes)
+
+		deleted := append(append(beforeDel, duringDel...), afterDel...)
+		for _, rec := range deleted {
+			needle := fmt.Sprintf("port: %d", rec.port)
+			if strings.Contains(finalLoaded, needle) {
+				t.Fatalf("seed=%d ghost listener %q still active in loaded core config:\n%s", seed, needle, finalLoaded)
+			}
+			if strings.Contains(finalDisk, needle) {
+				t.Fatalf("seed=%d ghost listener %q still present in disk config.yaml:\n%s", seed, needle, finalDisk)
+			}
+		}
+		for _, rec := range kept {
+			needle := fmt.Sprintf("port: %d", rec.port)
+			if !strings.Contains(finalLoaded, needle) {
+				t.Fatalf("seed=%d surviving listener %q missing from loaded core config:\n%s", seed, needle, finalLoaded)
+			}
+			if !strings.Contains(finalDisk, needle) {
+				t.Fatalf("seed=%d surviving listener %q missing from disk config.yaml:\n%s", seed, needle, finalDisk)
 			}
 		}
 	}

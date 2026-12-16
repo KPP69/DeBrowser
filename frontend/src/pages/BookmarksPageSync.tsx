@@ -9,6 +9,7 @@ import {
 import type { BookmarkNode, Instance } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import { newOperationId, runOperation, type OperationOutcome } from "../lib/operations";
 import { errText } from "../lib/errors";
+import { isImeComposing } from "../lib/ime";
 import { createSeqGuard, toggleSet } from "../lib/seqGuard";
 import { inputCls } from "../lib/uiStyles";
 import { ConfirmDialog, DialogLayer } from "../components/Modal";
@@ -389,7 +390,7 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
             placeholder={kind === "bookmark" ? "输入书签名称或网址" : "输入文件夹名称"}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && !busy) doSearch(); }}
+            onKeyDown={(e) => { if (e.key === "Enter" && !isImeComposing(e) && !busy) doSearch(); }}
           />
         </label>
         <Button variant="primary" size="md" disabled={busy} onClick={doSearch}>

@@ -177,8 +177,7 @@ func NameOf(n map[string]any) string { return strField(n, "name") }
 // URLOf returns the url node's target URL.
 func URLOf(n map[string]any) string { return strField(n, "url") }
 
-func nodeType(n map[string]any) string { return TypeOf(n) }
-func nodeID(n map[string]any) string   { return strField(n, "id") }
+func nodeID(n map[string]any) string { return strField(n, "id") }
 
 // SetName renames a node in place.
 func SetName(n map[string]any, s string) { n["name"] = s }
@@ -369,12 +368,6 @@ func (f *File) CountBookmarks() int {
 	return count
 }
 
-// FindByID locates a node by its Chromium node id.
-func (f *File) FindByID(id string) (node, parent map[string]any, rootKey string, ok bool) {
-	node, parent, rootKey, _, ok = f.Locate(id)
-	return node, parent, rootKey, ok
-}
-
 // Locate finds a node by id and reports the folder-name path from its root to its parent.
 func (f *File) Locate(id string) (node, parent map[string]any, rootKey string, path []string, ok bool) {
 	if id == "" {
@@ -476,18 +469,53 @@ func EmptyFile() *File {
 	}
 }
 
-var profileLocks sync.Map // abs profile dir -> *sync.Mutex
+type profileRefLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	profileLocksMu sync.Mutex
+	profileLocks   = map[string]*profileRefLock{}
+)
+
+func profileLockCount() int {
+	profileLocksMu.Lock()
+	defer profileLocksMu.Unlock()
+	return len(profileLocks)
+}
 
 // LockProfile serializes bookmark file operations for one profile directory.
+// Entries are reference-counted and deleted once no holder or waiter remains.
 func LockProfile(profileDir string) func() {
 	abs, err := filepath.Abs(profileDir)
 	if err != nil {
 		abs = profileDir
 	}
-	mu, _ := profileLocks.LoadOrStore(strings.ToLower(abs), &sync.Mutex{})
-	m := mu.(*sync.Mutex)
-	m.Lock()
-	return m.Unlock
+	key := strings.ToLower(abs)
+
+	profileLocksMu.Lock()
+	entry := profileLocks[key]
+	if entry == nil {
+		entry = &profileRefLock{}
+		profileLocks[key] = entry
+	}
+	entry.refs++
+	profileLocksMu.Unlock()
+
+	entry.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			profileLocksMu.Lock()
+			entry.refs--
+			if entry.refs == 0 {
+				delete(profileLocks, key)
+			}
+			profileLocksMu.Unlock()
+		})
+	}
 }
 
 func writeStagingFile(dir, pattern string, data []byte, syncFile bool) (string, error) {

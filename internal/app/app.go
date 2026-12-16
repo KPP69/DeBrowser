@@ -41,7 +41,7 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 	a := &App{cancel: cancel, log: log}
 
 	// Manual browser registration picks an executable through the
-	// native open-file dialog (Stage 9A). Registration is a pure
+	// native open-file dialog. Registration is a pure
 	// path record: no verification happens anywhere — not in the
 	// picker and not in the service.
 	browserService.ExecutablePicker = func() (string, error) {

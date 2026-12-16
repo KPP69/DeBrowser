@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, type ReactNode } from "react";
+import { isImeComposing } from "../lib/ime";
 import { createLayerStack, type LayerStack } from "../lib/seqGuard";
 import { Button } from "./ui/Button";
 
@@ -47,13 +48,13 @@ export function useDialogBehavior(
     const onKey = (e: KeyboardEvent) => {
       if (!isTopLayer()) return;
       if (e.key === "Escape") {
-        if (e.isComposing || e.keyCode === 229) return;
+        if (isImeComposing(e)) return;
         e.preventDefault();
         closeRef.current();
         return;
       }
       if (e.key === "Enter" && submitRef.current) {
-        if (e.isComposing || e.keyCode === 229) return;
+        if (isImeComposing(e)) return;
         const target = e.target as HTMLElement | null;
         const tag = target?.tagName;
         const noSubmit = target && typeof target.closest === "function" ? target.closest("[data-no-submit]") : null;

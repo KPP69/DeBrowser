@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -260,5 +262,68 @@ func TestProxy_DeleteSource_ReportsReloadErrorAndNilLoggerSafe(t *testing.T) {
 	err = ps.DeleteSource("op2", src.ID)
 	if err == nil || !strings.Contains(err.Error(), "simulated core reload failure") {
 		t.Fatalf("expected DeleteSource to propagate reload error, got %v", err)
+	}
+}
+
+// TestProxy_OnInstanceDeletedDuringStartCore_NoGhostListener reproduces the
+// startup-window race where an instance is deleted while StartCore is unlocked
+// inside mgr.Start (!Running() && state == coreStarting). onInstanceDeleted
+// must advance configGen so StartCore reloads Mihomo and drops the ghost listener.
+func TestProxy_OnInstanceDeletedDuringStartCore_NoGhostListener(t *testing.T) {
+	fx := testProxyFixture(t)
+	fx.addSubscriptionOK(t)
+	node := fx.nodeByName(t, "NodeA")
+	inst := fx.makeInstance(t, "ghost-inst")
+	binding, err := fx.svc.SetBinding("op-bind", inst.ID, node.ID)
+	if err != nil {
+		t.Fatalf("SetBinding: %v", err)
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var reloads atomic.Int32
+	var lastReloadConfig string
+
+	fx.svc.startCoreFn = func(ctx context.Context) error {
+		close(started)
+		<-release
+		return nil
+	}
+	fx.svc.reloadFn = func(ctx context.Context) error {
+		reloads.Add(1)
+		data, rerr := os.ReadFile(fx.svc.configPath())
+		if rerr != nil {
+			return rerr
+		}
+		lastReloadConfig = string(data)
+		return nil
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := fx.svc.StartCore("op-start-ghost")
+		done <- err
+	}()
+
+	<-started
+
+	// Delete the instance in SQLite (cascades binding) and invoke the hook
+	// during the StartCore window while manager.Running() is still false.
+	if err := fx.store.DeleteInstance(context.Background(), inst.ID); err != nil {
+		t.Fatalf("DeleteInstance: %v", err)
+	}
+	fx.svc.onInstanceDeleted(context.Background(), inst.ID)
+
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("StartCore failed: %v", err)
+	}
+
+	if got := reloads.Load(); got == 0 {
+		t.Fatalf("expected post-start reload after instance deletion during StartCore, got reloads=%d (ghost listener left behind)", got)
+	}
+	portMarker := fmt.Sprintf("port: %d", binding.ListenPort)
+	if strings.Contains(lastReloadConfig, portMarker) {
+		t.Fatalf("ghost listener %q still present in reloaded config.yaml:\n%s", portMarker, lastReloadConfig)
 	}
 }
