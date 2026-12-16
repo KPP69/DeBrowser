@@ -6,8 +6,30 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
+
+func createSymlinkOrSkip(t *testing.T, target, link string) bool {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Logf("skip symlink %s -> %s on Windows (privilege restricted): %v", link, target, err)
+			return false
+		}
+		t.Fatalf("os.Symlink(%q, %q): %v", target, link, err)
+	}
+	return true
+}
+
+func mustLstatPerm(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("os.Lstat(%q): %v", path, err)
+	}
+	return info.Mode().Perm()
+}
 
 // TestRemoveAllWritable_ReadOnlySubdirAndExternalSymlink reproduces two P0 bugs
 // in the legacy removeAllWritable implementation:
@@ -28,7 +50,11 @@ func TestRemoveAllWritable_ReadOnlySubdirAndExternalSymlink(t *testing.T) {
 	if err := os.WriteFile(extFile, extContent, 0o444); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(extFile, 0o444); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = os.Chmod(extFile, 0o600) })
+	extBeforePerm := mustLstatPerm(t, extFile)
 
 	// Managed directory containing a read-only subdirectory with a read-only file
 	// plus a symlink pointing to the external read-only file.
@@ -41,9 +67,10 @@ func TestRemoveAllWritable_ReadOnlySubdirAndExternalSymlink(t *testing.T) {
 	if err := os.WriteFile(roFile, []byte("locked"), 0o400); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(extFile, filepath.Join(roSubdir, "ext-link")); err != nil {
+	if err := os.Chmod(roFile, 0o400); err != nil {
 		t.Fatal(err)
 	}
+	createSymlinkOrSkip(t, extFile, filepath.Join(roSubdir, "ext-link"))
 	// Make roSubdir read-only (0o500) so initial os.RemoveAll fails and triggers chmod fallback.
 	if err := os.Chmod(roSubdir, 0o500); err != nil {
 		t.Fatal(err)
@@ -60,8 +87,8 @@ func TestRemoveAllWritable_ReadOnlySubdirAndExternalSymlink(t *testing.T) {
 	if statErr != nil {
 		t.Fatalf("external target disappeared: %v", statErr)
 	}
-	if gotPerm := extInfo.Mode().Perm(); gotPerm != 0o444 {
-		t.Errorf("external symlink target permission mutated: got %#o, want 0444", gotPerm)
+	if gotPerm := extInfo.Mode().Perm(); gotPerm != extBeforePerm {
+		t.Errorf("external symlink target permission mutated: got %#o, want %#o", gotPerm, extBeforePerm)
 	}
 	gotContent, readErr := os.ReadFile(extFile)
 	if readErr != nil || !bytes.Equal(gotContent, extContent) {
@@ -82,7 +109,11 @@ func TestRemoveAllWritable_DoesNotChmodExternalSymlinkTarget(t *testing.T) {
 	if err := os.WriteFile(extFile, extContent, 0o444); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(extFile, 0o444); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = os.Chmod(extFile, 0o600) })
+	extBeforePerm := mustLstatPerm(t, extFile)
 
 	// Put the symlink inside a read-only parent so os.RemoveAll(link) fails and
 	// triggers the chmod fallback directly on the symlink path.
@@ -91,8 +122,8 @@ func TestRemoveAllWritable_DoesNotChmodExternalSymlinkTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(parent, "link-to-ext")
-	if err := os.Symlink(extFile, link); err != nil {
-		t.Fatal(err)
+	if !createSymlinkOrSkip(t, extFile, link) {
+		return
 	}
 	if err := os.Chmod(parent, 0o500); err != nil {
 		t.Fatal(err)
@@ -105,8 +136,8 @@ func TestRemoveAllWritable_DoesNotChmodExternalSymlinkTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("external target missing: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o444 {
-		t.Fatalf("removeAllWritable followed symlink and mutated external target perm: got %#o, want 0444", got)
+	if got := info.Mode().Perm(); got != extBeforePerm {
+		t.Fatalf("removeAllWritable followed symlink and mutated external target perm: got %#o, want %#o", got, extBeforePerm)
 	}
 }
 
@@ -144,6 +175,9 @@ func TestProp_RemoveAllWritable_RandomTreesAndExternalSymlinks(t *testing.T) {
 		if err := os.WriteFile(extSubFile, extSubBytes, 0o400); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Chmod(extSubFile, 0o400); err != nil {
+			t.Fatal(err)
+		}
 		for i := range 3 {
 			p := filepath.Join(extRoot, fmt.Sprintf("ext-file-%d.txt", i))
 			b := []byte(fmt.Sprintf("seed-%d-ext-file-%d-payload-%d", seed, i, rng.Uint64()))
@@ -154,14 +188,18 @@ func TestProp_RemoveAllWritable_RandomTreesAndExternalSymlinks(t *testing.T) {
 			if err := os.WriteFile(p, b, perm); err != nil {
 				t.Fatal(err)
 			}
-			targets = append(targets, extTarget{path: p, perm: perm, content: b})
+			if err := os.Chmod(p, perm); err != nil {
+				t.Fatal(err)
+			}
+			targets = append(targets, extTarget{path: p, perm: mustLstatPerm(t, p), content: b})
 		}
+		extSubFileBeforePerm := mustLstatPerm(t, extSubFile)
 		if err := os.Chmod(extSub, 0o500); err != nil {
 			t.Fatal(err)
 		}
 		targets = append(targets,
-			extTarget{path: extSub, perm: 0o500, isDir: true},
-			extTarget{path: extSubFile, perm: 0o400, content: extSubBytes},
+			extTarget{path: extSub, perm: mustLstatPerm(t, extSub), isDir: true},
+			extTarget{path: extSubFile, perm: extSubFileBeforePerm, content: extSubBytes},
 		)
 		t.Cleanup(func() {
 			_ = os.Chmod(extSub, 0o700)
@@ -210,14 +248,10 @@ func TestProp_RemoveAllWritable_RandomTreesAndExternalSymlinks(t *testing.T) {
 			}
 			d := dirs[rng.IntN(len(dirs))]
 			link := filepath.Join(d, fmt.Sprintf("link-%d", i))
-			if err := os.Symlink(tg.path, link); err != nil {
-				t.Fatal(err)
-			}
+			createSymlinkOrSkip(t, tg.path, link)
 		}
 		danglingDir := dirs[rng.IntN(len(dirs))]
-		if err := os.Symlink(filepath.Join(extRoot, "nonexistent-target"), filepath.Join(danglingDir, "dangling")); err != nil {
-			t.Fatal(err)
-		}
+		createSymlinkOrSkip(t, filepath.Join(extRoot, "nonexistent-target"), filepath.Join(danglingDir, "dangling"))
 
 		// Lock directories bottom-up (reverse creation order) so parents remain
 		// accessible while locking children.
