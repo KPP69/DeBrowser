@@ -76,6 +76,8 @@ export interface RunOperationOptions {
   successMessage?: string;
   errorPrefix?: string;
   ignoreError?: string;
+  /** 仅异步/批量结果设为 true 以弹出顶栏提示；默认 false（普通成功静默进入通知台）。 */
+  important?: boolean;
   recordVoid?: boolean;
   onStart?: () => void;
   onSuccess?: () => Promise<void> | void;
@@ -89,22 +91,23 @@ export async function runOperation(
 ): Promise<boolean> {
   opts.onStart?.();
   const opId = newOperationId();
+  const important = Boolean(opts.important);
   try {
     const result = await fn(opId);
     if (typeof result === "string") {
-      notifySuccess(result, { operationId: opId, important: true });
+      notifySuccess(result, { operationId: opId, important });
       recordOperationFeedback(opId, true, result, opts.module, opts.action);
       await opts.onSuccess?.();
     } else if (result && typeof result === "object") {
       if (!result.notified) {
-        if (result.ok) notifySuccess(result.message, { operationId: opId, important: true });
+        if (result.ok) notifySuccess(result.message, { operationId: opId, important });
         else notifyError(result.message, { operationId: opId, important: true });
       }
       recordOperationFeedback(opId, result.ok, result.message, opts.module, opts.action);
       if (result.ok) await opts.onSuccess?.();
       return result.ok;
     } else if (opts.successMessage) {
-      notifySuccess(opts.successMessage, { operationId: opId, important: true });
+      notifySuccess(opts.successMessage, { operationId: opId, important });
       recordOperationFeedback(opId, true, opts.successMessage, opts.module, opts.action);
       await opts.onSuccess?.();
     } else if (opts.recordVoid) {

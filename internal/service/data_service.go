@@ -1,14 +1,11 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
-	"sync"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/database"
@@ -17,32 +14,24 @@ import (
 	"github.com/KPP69/DeBrowser/internal/version"
 )
 
-// DataService backs storage, log capacity, export, and managed directory
-// actions surfaced on the settings page.
+// DataService backs storage stats, log capacity settings, client event
+// recording, and managed directory actions surfaced on the settings page.
 type DataService struct {
 	db   *database.DB
 	logs *logging.System
 	app  *AppService
 
-	// SavePathPicker asks the user where to save an export ("" = cancelled).
-	SavePathPicker func(defaultName string) (string, error)
-	// replaceFile atomically replaces dest with the finished temp archive.
-	replaceFile func(src, dst string) error
 	// openDir opens a managed directory in the OS file manager.
 	openDir func(dir string) error
-
-	mu         sync.Mutex
-	lastExport *ExportSummary
 }
 
 // NewDataService builds the service.
 func NewDataService(db *database.DB, logs *logging.System, app *AppService) *DataService {
 	return &DataService{
-		db:          db,
-		logs:        logs,
-		app:         app,
-		replaceFile: platformReplaceFile,
-		openDir:     platformOpenDirectory,
+		db:      db,
+		logs:    logs,
+		app:     app,
+		openDir: platformOpenDirectory,
 	}
 }
 
@@ -54,14 +43,6 @@ type CategoryView struct {
 	Bytes         int64    `json:"bytes"`
 	RetentionDays int      `json:"retentionDays"`
 	CleanupErrors int      `json:"cleanupErrors"`
-}
-
-// ExportSummary describes a completed export.
-type ExportSummary struct {
-	At    string `json:"at"`
-	Path  string `json:"path"`
-	Files int    `json:"files"`
-	Bytes int64  `json:"bytes"`
 }
 
 // DataView is the storage and logging snapshot shown on the settings page.
@@ -77,16 +58,36 @@ type DataView struct {
 	InstanceCount         int            `json:"instanceCount"`
 	LogDir                string         `json:"logDir"`
 	Categories            []CategoryView `json:"categories"`
-	LastExport            *ExportSummary `json:"lastExport"`
 	LogCapacityLimitBytes int64          `json:"logCapacityLimitBytes"`
 	LogUsedBytes          int64          `json:"logUsedBytes"`
 	LogRemainingBytes     int64          `json:"logRemainingBytes"`
 	LogWriteErrors        int64          `json:"logWriteErrors"`
 }
 
+// LogCapacityView is the capacity state shown by the UI.
+type LogCapacityView struct {
+	LimitBytes     int64 `json:"limitBytes"`
+	UsedBytes      int64 `json:"usedBytes"`
+	RemainingBytes int64 `json:"remainingBytes"`
+}
+
+// ClientEventInput is one client-side record sent by the frontend.
+type ClientEventInput struct {
+	Category    string            `json:"category"`
+	EventType   string            `json:"eventType"`
+	Module      string            `json:"module"`
+	Action      string            `json:"action"`
+	TargetType  string            `json:"targetType"`
+	TargetID    string            `json:"targetId"`
+	OperationID string            `json:"operationId"`
+	Status      string            `json:"status"`
+	UserMessage string            `json:"userMessage"`
+	Metadata    map[string]string `json:"metadata"`
+}
+
 // GetDataView returns the current storage and logging snapshot: database status
-// and size, profile storage size, instance count, per-category log stats,
-// capacity usage, and last export.
+// and size, profile storage size, instance count, per-category log stats, and
+// capacity usage.
 func (s *DataService) GetDataView() (DataView, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -130,10 +131,70 @@ func (s *DataService) GetDataView() (DataView, error) {
 	view.LogUsedBytes = usedBytes
 	view.LogRemainingBytes = max(limit-usedBytes, 0)
 	view.LogWriteErrors = s.logs.WriteErrors()
-	s.mu.Lock()
-	view.LastExport = s.lastExport
-	s.mu.Unlock()
 	return view, nil
+}
+
+func (s *DataService) capacityView() LogCapacityView {
+	limit := s.logs.CapacityLimit()
+	used := s.logs.TotalBytes()
+	return LogCapacityView{
+		LimitBytes:     limit,
+		UsedBytes:      used,
+		RemainingBytes: max(limit-used, 0),
+	}
+}
+
+// SetLogCapacity persists a new total log capacity (so it survives restarts)
+// and enforces it immediately, removing the oldest records if current usage
+// exceeds the new limit and surfacing any cleanup failure.
+func (s *DataService) SetLogCapacity(operationID string, bytes int64) (LogCapacityView, error) {
+	op := beginOp(s.logs, operationID, "系统设置", "logs.set_capacity", "settings", "")
+	if bytes < logging.MinCapacityBytes || bytes > logging.MaxCapacityBytes {
+		err := fmt.Errorf("日志容量必须在 %d MB 到 %d GB 之间", logging.MinCapacityBytes>>20, logging.MaxCapacityBytes>>30)
+		finishOp(op, err)
+		return LogCapacityView{}, err
+	}
+	if err := s.app.saveLogCapacity(bytes); err != nil {
+		finishOp(op, err)
+		return LogCapacityView{}, err
+	}
+	op.Step("保存容量设置", logging.StatusSuccess, nil)
+	if _, err := s.logs.SetCapacityLimit(bytes); err != nil {
+		op.Step("执行容量清理", logging.StatusFailed, nil)
+		finishOp(op, err)
+		return LogCapacityView{}, err
+	}
+	op.Step("执行容量清理", logging.StatusSuccess, nil)
+	finishOp(op, nil)
+	return s.capacityView(), nil
+}
+
+// RecordClientEvent records one frontend-originated event. Only an unknown
+// category returns an error; write failures are counted via WriteErrors.
+func (s *DataService) RecordClientEvent(input ClientEventInput) error {
+	switch input.Category {
+	case logging.EventCategoryOperation, logging.EventCategoryError, logging.EventCategoryRuntime:
+	default:
+		return fmt.Errorf("未知的记录类别：%s", input.Category)
+	}
+	eventType := input.EventType
+	if eventType == "" {
+		eventType = logging.EventTypeClient
+	}
+	s.logs.RecordEvent(logging.Event{
+		EventType:   eventType,
+		Category:    input.Category,
+		Module:      input.Module,
+		Action:      input.Action,
+		TargetType:  input.TargetType,
+		TargetID:    input.TargetID,
+		OperationID: input.OperationID,
+		Trigger:     "user",
+		Status:      input.Status,
+		UserMessage: input.UserMessage,
+		Metadata:    input.Metadata,
+	})
+	return nil
 }
 
 // OpenDirectory opens one of the managed portable directories in the OS file
@@ -209,31 +270,4 @@ func dirRegularFileBytes(root string) int64 {
 		return nil
 	})
 	return total
-}
-
-// ExportResult reports the outcome of an export request.
-type ExportResult struct {
-	Cancelled bool   `json:"cancelled"`
-	Path      string `json:"path"`
-	Files     int    `json:"files"`
-	Bytes     int64  `json:"bytes"`
-}
-
-var (
-	urlUserinfoScanRe = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s/"']+@`)
-	jsonSecretKeyRe   = regexp.MustCompile(`(?i)"(password|passwd|pwd|secret|token)"\s*:`)
-	schemeSep         = []byte("://")
-)
-
-// ScanForSecrets is the fail-closed second line of defense for exports:
-// even though the log pipeline scrubs inputs at write time, any credential-shaped
-// content found here aborts the export before it can leave the machine.
-func ScanForSecrets(data []byte) error {
-	if bytes.IndexByte(data, '@') >= 0 && bytes.Contains(data, schemeSep) && urlUserinfoScanRe.Match(data) {
-		return fmt.Errorf("内容包含带凭据的 URL")
-	}
-	if bytes.IndexByte(data, ':') >= 0 && bytes.IndexByte(data, '"') >= 0 && jsonSecretKeyRe.Match(data) {
-		return fmt.Errorf("内容包含凭据字段")
-	}
-	return nil
 }

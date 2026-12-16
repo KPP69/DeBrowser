@@ -123,7 +123,7 @@ export default function InstancesPage() {
           profileAction,
           profileName: profileAction ? values.profileName : "",
         });
-        notifySuccess(`实例已更新：${values.name}`, { operationId: opId, important: true });
+        notifySuccess(`实例已更新：${values.name}`, { operationId: opId });
         recordOperationFeedback(opId, true, `实例已更新：${values.name}`, "浏览器实例", action);
         savedId = values.id;
       } else {
@@ -133,7 +133,7 @@ export default function InstancesPage() {
           profileMode: values.profileMode,
           profileName: values.profileMode === "default" ? "" : values.profileName,
         });
-        notifySuccess(`实例已创建：${created.name}`, { operationId: opId, important: true });
+        notifySuccess(`实例已创建：${created.name}`, { operationId: opId });
         recordOperationFeedback(opId, true, `实例已创建：${created.name}`, "浏览器实例", action);
         savedId = created.id;
       }

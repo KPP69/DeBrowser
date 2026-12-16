@@ -133,31 +133,10 @@ export interface DataView {
     "instanceCount": number;
     "logDir": string;
     "categories": CategoryView[] | null;
-    "lastExport": ExportSummary | null;
     "logCapacityLimitBytes": number;
     "logUsedBytes": number;
     "logRemainingBytes": number;
     "logWriteErrors": number;
-}
-
-/**
- * ExportResult reports the outcome of an export request.
- */
-export interface ExportResult {
-    "cancelled": boolean;
-    "path": string;
-    "files": number;
-    "bytes": number;
-}
-
-/**
- * ExportSummary describes a completed export.
- */
-export interface ExportSummary {
-    "at": string;
-    "path": string;
-    "files": number;
-    "bytes": number;
 }
 
 /**
@@ -167,25 +146,6 @@ export interface LogCapacityView {
     "limitBytes": number;
     "usedBytes": number;
     "remainingBytes": number;
-}
-
-/**
- * LogExportInfo is the live date range of one export category on disk.
- */
-export interface LogExportInfo {
-    "category": string;
-    "hasRecords": boolean;
-
-    /**
-     * YYYY-MM-DD, local
-     */
-    "earliestDate": string;
-
-    /**
-     * YYYY-MM-DD, local
-     */
-    "latestDate": string;
-    "recordCount": number;
 }
 
 /**

@@ -67,11 +67,11 @@ DeBrowser 是模块化单体：一个 Go 二进制内嵌 React 前端，通过 W
 
 ## 3. 前后端通信规范
 
-- **Bindings**：Go 服务导出方法经 `wails3 generate bindings` 生成 TypeScript；当前 7 个服务、53 个方法。内部跨服务协作方法不导出到前端 bindings（通过包内非导出方法或包级接线函数协作，如 `service.WireProxy`）。前端只能调用明确注册的方法。
+- **Bindings**：Go 服务导出方法经 `wails3 generate bindings` 生成 TypeScript；当前 7 个服务、51 个方法。内部跨服务协作方法不导出到前端 bindings（通过包内非导出方法或包级接线函数协作，如 `service.WireProxy`）。前端只能调用明确注册的方法。
 - **事件**：`app:status` 每 10 秒推送一次应用状态（前端也可调用 `AppService.GetStatus()` 按需获取）；另由后端在状态变更时推送轻量信号 `instances:changed`、`proxy:changed`、`sync:changed`，驱动对应页面即时刷新。
 - **operation_id**：用户发起的变更操作由前端生成唯一 ID，作为 bindings 调用的第一个参数传入，贯穿该操作的全部日志记录；只读同步状态查询（`GetSyncCandidates`、`GetSyncState`、`ListSyncMonitors`）不传 `operationID`。
 - **状态码**：`SyncStateView` 同时提供中文展示文本 `phase` 与稳定状态码 `phaseCode`（`stopped` / `starting` / `running` / `paused` / `stopping`），前端逻辑以 `phaseCode` 为准。
-- **原生对话框**：选择浏览器程序、导入代理配置、日志导出保存位置由 `internal/app` 接线；服务层不依赖 GUI。
+- **原生对话框**：选择浏览器程序、导入代理配置由 `internal/app` 接线；服务层不依赖 GUI。
 - **错误**：服务返回 `error`；错误文本直接展示给用户，因此不得拼接订阅 URL、Cookie、Token 等敏感内容。部分成功必须在错误文本中说明“已保存/需重启后生效”，不能只返回成功。
 - **生成物**：`frontend/bindings` 不手工修改；导出方法或类型的注释会进入生成结果，修改后必须重新生成并提交。
 
@@ -99,7 +99,7 @@ model ← store ← service ← app / main
 | `BookmarkService` | 书签资源库、实例真实书签分发、聚合搜索、编辑与删除 |
 | `SyncService` | 多开同步会话、窗口排列与镜像 |
 | `ProxyService` | Mihomo 核心、代理源/节点、实例绑定与测速 |
-| `DataService` | 版本、数据库状态、便携存储占用、受管目录打开、日志容量设置与导出 |
+| `DataService` | 版本、数据库状态、便携存储占用、受管目录打开与日志容量设置 |
 
 ### 4.3 错误与状态
 
@@ -238,7 +238,6 @@ model ← store ← service ← app / main
 
 统一事件模型，以 `operation_id` 关联一次操作。三条流共用一个用户可配置总容量（默认 100 MB）；超出时按时间从早到晚整文件删除最旧的已轮转归档文件，当前正在写入的活动文件永不删除或原地重写。落盘前清洗：凭据类字段整体丢弃，自由文本脱敏；写入失败只累计计数，不使业务失败。
 
-系统设置页可按类别与日期范围导出 ZIP，包含逐文件 SHA-256 清单；导出前做敏感性扫描，命中即中止，路径脱敏。
 
 ## 7. 数据目录与安全边界
 

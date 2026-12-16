@@ -11,6 +11,7 @@ import (
 	"github.com/KPP69/DeBrowser/internal/database"
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/paths"
+	"github.com/KPP69/DeBrowser/internal/settings"
 )
 
 type dataFixture struct {
@@ -66,8 +67,6 @@ func TestGetDataView(t *testing.T) {
 	if len(view.Categories) != 3 {
 		t.Fatalf("categories = %d, want 3", len(view.Categories))
 	}
-	// Every category reports the real names of its files on disk:
-	// the count matches and every name carries its .log suffix.
 	for _, c := range view.Categories {
 		if len(c.FileNames) != c.Files {
 			t.Fatalf("category %s: %d file names for %d files", c.Category, len(c.FileNames), c.Files)
@@ -77,9 +76,6 @@ func TestGetDataView(t *testing.T) {
 				t.Fatalf("category %s: file name %q lacks its .log extension", c.Category, n)
 			}
 		}
-	}
-	if view.LastExport != nil {
-		t.Fatalf("LastExport = %+v, want nil before any export", view.LastExport)
 	}
 }
 
@@ -167,23 +163,74 @@ func TestOpenDirectoryWhitelist(t *testing.T) {
 	}
 }
 
-func TestScanForSecrets(t *testing.T) {
-	bad := []string{
-		"dial https://user:pw@example.com/x",
-		`{"password": "hunter2"}`,
+func TestSetLogCapacityPersistsAndApplies(t *testing.T) {
+	f := newDiagFixture(t)
+	view, err := f.svc.SetLogCapacity("", 50<<20)
+	if err != nil {
+		t.Fatalf("SetLogCapacity: %v", err)
 	}
-	for _, b := range bad {
-		if err := ScanForSecrets([]byte(b)); err == nil {
-			t.Fatalf("ScanForSecrets(%q) = nil, want error", b)
-		}
+	if view.LimitBytes != 50<<20 {
+		t.Fatalf("view limit = %d", view.LimitBytes)
 	}
-	good := []string{
-		`{"timestamp":"2026-11-13T00:00:00Z","level":"INFO","category":"run","event":"app started"}`,
-		`{"operation":"proxy.create","result":"success"}`,
+	if got := f.logs.CapacityLimit(); got != 50<<20 {
+		t.Fatalf("system limit = %d", got)
 	}
-	for _, g := range good {
-		if err := ScanForSecrets([]byte(g)); err != nil {
-			t.Fatalf("ScanForSecrets(%q) = %v, want nil", g, err)
-		}
+	loaded, err := settings.Load(f.layout.SettingsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.LogCapacityBytes != 50<<20 {
+		t.Fatalf("persisted capacity = %d", loaded.LogCapacityBytes)
+	}
+	if got := EffectiveLogCapacityBytes(f.svc.app); got != 50<<20 {
+		t.Fatalf("effective capacity = %d", got)
+	}
+	if _, err := f.svc.SetLogCapacity("", 100); err == nil {
+		t.Fatal("tiny capacity accepted")
+	}
+	_, _, count, _, ok := f.logs.DateRange(logging.EventCategoryOperation)
+	if !ok || count == 0 {
+		t.Fatal("capacity change was not recorded")
+	}
+}
+
+func TestRecordClientEvent(t *testing.T) {
+	f := newDiagFixture(t)
+	if err := f.svc.RecordClientEvent(ClientEventInput{
+		Category: "runtime", Module: "界面", Action: "打开页面",
+		Status: "info", Metadata: map[string]string{"page": "instances"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.RecordClientEvent(ClientEventInput{Category: "bogus"}); err == nil {
+		t.Fatal("bogus category accepted")
+	}
+	_, _, count, _, ok := f.logs.DateRange(logging.EventCategoryRuntime)
+	if !ok || count == 0 {
+		t.Fatal("client runtime event not recorded")
+	}
+}
+
+// Logging degradation: when the recording system is broken (here: already closed),
+// business operations must still succeed — the failure is counted, never propagated.
+func TestBusinessOperationSurvivesBrokenRecording(t *testing.T) {
+	instSvc, cfg := testInstanceService(t)
+	logs, err := logging.NewSystem(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instSvc.Auditor = logs
+	if err := logs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := instSvc.CreateInstance("", CreateInstanceInput{Name: "降级实例", BrowserID: testBrowserID(t, cfg)})
+	if err != nil {
+		t.Fatalf("business operation failed because of logging: %v", err)
+	}
+	if inst.ID == "" {
+		t.Fatal("instance not created")
+	}
+	if logs.WriteErrors() == 0 {
+		t.Fatal("recording failures were not counted")
 	}
 }

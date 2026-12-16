@@ -8,8 +8,10 @@ import (
 )
 
 func platformOpenDirectory(dir string) error {
-	if err := exec.Command("explorer.exe", dir).Start(); err != nil {
+	cmd := exec.Command("explorer.exe", dir)
+	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("打开目录失败：%w", err)
 	}
+	_ = cmd.Process.Release()
 	return nil
 }

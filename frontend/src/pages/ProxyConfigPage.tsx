@@ -112,7 +112,7 @@ export default function ProxyConfigPage() {
 
   const bindingByInstance = useMemo(() => new Map(bindings.map((b) => [b.instanceId, b])), [bindings]);
 
-  const run = async (key: string, action: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string) => {
+  const run = async (key: string, action: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string, important?: boolean) => {
     if (busy) return;
     await runOperation(
       {
@@ -121,6 +121,7 @@ export default function ProxyConfigPage() {
         successMessage: label,
         errorPrefix: errorPrefix ?? `${label}失败：`,
         ignoreError,
+        important,
         onStart: () => setBusy(key),
         onFinally: async () => { await reload(); setBusy(null); },
       },
@@ -132,7 +133,7 @@ export default function ProxyConfigPage() {
     const nodeIds = nodes.map((n) => n.id);
     if (testing || nodeIds.length === 0) return;
     await runOperation(
-      { module: "代理", action: "proxy.node_test", errorPrefix: "测速失败：", onStart: () => setTesting(true), onFinally: () => setTesting(false) },
+      { module: "代理", action: "proxy.node_test", errorPrefix: "测速失败：", important: true, onStart: () => setTesting(true), onFinally: () => setTesting(false) },
       async (opId) => {
         const results = (await ProxyService.TestNodes(opId, nodeIds)) ?? [];
         setTestResults((prev) => ({ ...prev, ...Object.fromEntries(results.map((r) => [r.nodeId, r])) }));
@@ -143,9 +144,9 @@ export default function ProxyConfigPage() {
 
   const updateSource = (src: SourceView) => {
     if (src.kind === "subscription") {
-      void run(`refresh-${src.id}`, "proxy.source_refresh", `订阅「${src.name}」已更新`, async (opId) => { await ProxyService.RefreshSource(opId, src.id); }, `更新订阅「${src.name}」失败：`);
+      void run(`refresh-${src.id}`, "proxy.source_refresh", `订阅「${src.name}」已更新`, async (opId) => { await ProxyService.RefreshSource(opId, src.id); }, `更新订阅「${src.name}」失败：`, undefined, true);
     } else {
-      void run(`refresh-${src.id}`, "proxy.source_reimport", `本地配置「${src.name}」已更新`, async (opId) => { await ProxyService.ReimportFileSource(opId, src.id); }, `更新本地配置「${src.name}」失败：`, PICKER_CANCELLED);
+      void run(`refresh-${src.id}`, "proxy.source_reimport", `本地配置「${src.name}」已更新`, async (opId) => { await ProxyService.ReimportFileSource(opId, src.id); }, `更新本地配置「${src.name}」失败：`, PICKER_CANCELLED, true);
     }
   };
 

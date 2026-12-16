@@ -69,6 +69,35 @@ test("runOperation return value and onSuccess strictly obey OperationOutcome.ok 
   }
 });
 
+test("runOperation: ordinary success enters NotificationCenter only; important=true and failures show topbar toast", async () => {
+  setTransport({ call: async () => null });
+  useNotificationStore.getState().clearAll();
+
+  await runOperation({ module: "测试", action: "test.quiet" }, async () => "普通保存成功");
+  let st = useNotificationStore.getState();
+  assert.equal(st.notifications.length, 1);
+  assert.equal(st.notifications[0].summary, "普通保存成功");
+  assert.equal(st.toasts.length, 0);
+
+  await runOperation({ module: "测试", action: "test.important", important: true }, async () => "测速完成");
+  st = useNotificationStore.getState();
+  assert.equal(st.notifications.length, 2);
+  assert.equal(st.toasts.length, 1);
+  assert.equal(st.toasts[0].summary, "测速完成");
+
+  useNotificationStore.getState().clearAll();
+  const ok = await runOperation({ module: "测试", action: "test.fail", errorPrefix: "失败：" }, async () => {
+    throw new Error("boom");
+  });
+  assert.equal(ok, false);
+  st = useNotificationStore.getState();
+  assert.equal(st.notifications.length, 1);
+  assert.equal(st.toasts.length, 1);
+  assert.equal(st.toasts[0].kind, "error");
+  assert.equal(st.toasts[0].summary, "失败：boom");
+  useNotificationStore.getState().clearAll();
+});
+
 test("useInstancesData ignores stale ListBrowsers and stale refreshInstances failures", async () => {
   const LIST_INSTANCES_ID = 1127233450;
   const LIST_BROWSERS_ID = 4098277220;
