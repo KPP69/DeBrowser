@@ -604,6 +604,7 @@ var (
 		"clash":     true,
 		"cdp":       true,
 		"profile":   true,
+		"profiles":  true,
 		"url":       true,
 		"zip":       true,
 		"yaml":      true,

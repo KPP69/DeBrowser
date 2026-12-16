@@ -3,11 +3,10 @@ import type { Status } from "../../bindings/github.com/KPP69/DeBrowser/internal/
 
 export type PageKey =
   | "instances"
+  | "sync"
+  | "bookmarks"
   | "proxyconfig"
   | "kernels"
-  | "bookmarks"
-  | "sync"
-  | "datamanagement"
   | "settings";
 
 export type Theme = "dark" | "light" | "warm";

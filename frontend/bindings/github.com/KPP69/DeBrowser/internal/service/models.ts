@@ -119,7 +119,7 @@ export interface CreateLibraryNodeInput {
 }
 
 /**
- * DataView is the snapshot shown on the data-management page.
+ * DataView is the storage and logging snapshot shown on the settings page.
  */
 export interface DataView {
     "appName": string;
@@ -129,6 +129,7 @@ export interface DataView {
     "uptimeSeconds": number;
     "dataDir": string;
     "databaseBytes": number;
+    "profilesBytes": number;
     "instanceCount": number;
     "logDir": string;
     "categories": CategoryView[] | null;

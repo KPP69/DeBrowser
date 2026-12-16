@@ -11,11 +11,10 @@ import { useAppStore, type Theme } from "./stores/useAppStore";
 import { notifyError } from "./stores/useNotificationStore";
 import { recordPageNavigation } from "./lib/operations";
 
+const SyncPage = lazy(() => import("./pages/SyncPage"));
+const BookmarksPage = lazy(() => import("./pages/BookmarksPage"));
 const ProxyConfigPage = lazy(() => import("./pages/ProxyConfigPage"));
 const KernelsPage = lazy(() => import("./pages/KernelsPage"));
-const BookmarksPage = lazy(() => import("./pages/BookmarksPage"));
-const SyncPage = lazy(() => import("./pages/SyncPage"));
-const DataManagementPage = lazy(() => import("./pages/DataManagementPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 
 const VALID_THEMES: ReadonlySet<string> = new Set<Theme>(["dark", "light", "warm"]);
@@ -42,7 +41,7 @@ export default function App() {
     };
   }, [page]);
 
-  // 加载一次后端状态（供系统设置与数据管理页面显示）。
+  // 加载一次后端状态（供系统设置页面显示）。
   // 只在挂载时调用一次；读取失败通过全局通知显示真实原因，
   // 不会重复弹出（后续状态更新走 app:status 事件推送）。
   const refreshStatus = useCallback(() => {
@@ -96,9 +95,7 @@ export default function App() {
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />
         <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto bg-(--app-bg)">
-          {(
-            ["instances", "proxyconfig", "kernels", "bookmarks", "sync", "datamanagement", "settings"] as const
-          )
+          {(["instances", "sync", "bookmarks", "proxyconfig", "kernels", "settings"] as const)
             .filter((p) => visited.has(p))
             .map((p) => (
               <div key={p} className={p === page ? "h-full" : "hidden"}>
@@ -106,16 +103,14 @@ export default function App() {
                   <InstancesPage />
                 ) : (
                   <Suspense fallback={<LoadingState />}>
-                    {p === "proxyconfig" ? (
+                    {p === "sync" ? (
+                      <SyncPage />
+                    ) : p === "bookmarks" ? (
+                      <BookmarksPage />
+                    ) : p === "proxyconfig" ? (
                       <ProxyConfigPage />
                     ) : p === "kernels" ? (
                       <KernelsPage />
-                    ) : p === "bookmarks" ? (
-                      <BookmarksPage />
-                    ) : p === "sync" ? (
-                      <SyncPage />
-                    ) : p === "datamanagement" ? (
-                      <DataManagementPage />
                     ) : (
                       <SettingsPage />
                     )}

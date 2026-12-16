@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sync"
 	"time"
@@ -15,8 +17,8 @@ import (
 	"github.com/KPP69/DeBrowser/internal/version"
 )
 
-// DataService backs the data-management page: application/database status,
-// unified logging stats/capacity, and per-category record exports.
+// DataService backs storage, log capacity, export, and managed directory
+// actions surfaced on the settings page.
 type DataService struct {
 	db   *database.DB
 	logs *logging.System
@@ -26,6 +28,8 @@ type DataService struct {
 	SavePathPicker func(defaultName string) (string, error)
 	// replaceFile atomically replaces dest with the finished temp archive.
 	replaceFile func(src, dst string) error
+	// openDir opens a managed directory in the OS file manager.
+	openDir func(dir string) error
 
 	mu         sync.Mutex
 	lastExport *ExportSummary
@@ -33,7 +37,13 @@ type DataService struct {
 
 // NewDataService builds the service.
 func NewDataService(db *database.DB, logs *logging.System, app *AppService) *DataService {
-	return &DataService{db: db, logs: logs, app: app, replaceFile: platformReplaceFile}
+	return &DataService{
+		db:          db,
+		logs:        logs,
+		app:         app,
+		replaceFile: platformReplaceFile,
+		openDir:     platformOpenDirectory,
+	}
 }
 
 // CategoryView is the live on-disk view of one log category.
@@ -54,7 +64,7 @@ type ExportSummary struct {
 	Bytes int64  `json:"bytes"`
 }
 
-// DataView is the snapshot shown on the data-management page.
+// DataView is the storage and logging snapshot shown on the settings page.
 type DataView struct {
 	AppName               string         `json:"appName"`
 	AppVersion            string         `json:"appVersion"`
@@ -63,6 +73,7 @@ type DataView struct {
 	UptimeSeconds         int64          `json:"uptimeSeconds"`
 	DataDir               string         `json:"dataDir"`
 	DatabaseBytes         int64          `json:"databaseBytes"`
+	ProfilesBytes         int64          `json:"profilesBytes"`
 	InstanceCount         int            `json:"instanceCount"`
 	LogDir                string         `json:"logDir"`
 	Categories            []CategoryView `json:"categories"`
@@ -73,8 +84,9 @@ type DataView struct {
 	LogWriteErrors        int64          `json:"logWriteErrors"`
 }
 
-// GetDataView returns the current data-management snapshot: database status
-// and size, instance count, per-category log stats, capacity usage, and last export.
+// GetDataView returns the current storage and logging snapshot: database status
+// and size, profile storage size, instance count, per-category log stats,
+// capacity usage, and last export.
 func (s *DataService) GetDataView() (DataView, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -90,6 +102,7 @@ func (s *DataService) GetDataView() (DataView, error) {
 		DatabaseStatus: status.Database,
 		UptimeSeconds:  status.UptimeSeconds,
 		DataDir:        s.app.cfg.Layout.Data,
+		ProfilesBytes:  dirRegularFileBytes(s.app.cfg.Layout.Profiles),
 		LogDir:         s.logs.Dir(),
 	}
 	for _, suffix := range []string{"", "-wal"} {
@@ -121,6 +134,81 @@ func (s *DataService) GetDataView() (DataView, error) {
 	view.LastExport = s.lastExport
 	s.mu.Unlock()
 	return view, nil
+}
+
+// OpenDirectory opens one of the managed portable directories in the OS file
+// manager. Only the fixed whitelist ("root", "data", "profiles", "logs") is
+// accepted; any other target is rejected.
+func (s *DataService) OpenDirectory(target string) error {
+	var (
+		dir       string
+		ensureDir bool
+	)
+	switch target {
+	case "root":
+		dir = s.app.cfg.Layout.Root
+	case "data":
+		dir = s.app.cfg.Layout.Data
+		ensureDir = true
+	case "profiles":
+		dir = s.app.cfg.Layout.Profiles
+		ensureDir = true
+	case "logs":
+		dir = s.app.cfg.Layout.Logs
+		ensureDir = true
+	default:
+		return fmt.Errorf("不支持打开的目录目标：%q", target)
+	}
+	if dir == "" {
+		return fmt.Errorf("目标目录路径为空")
+	}
+	if ensureDir {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return fmt.Errorf("创建目录失败：%w", err)
+		}
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("目录不存在或无法访问：%w", err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("目标路径不是有效目录")
+	}
+	opener := s.openDir
+	if opener == nil {
+		opener = platformOpenDirectory
+	}
+	return opener(dir)
+}
+
+// dirRegularFileBytes sums the sizes of regular files under root without
+// following symbolic links.
+func dirRegularFileBytes(root string) int64 {
+	if root == "" {
+		return 0
+	}
+	fi, err := os.Lstat(root)
+	if err != nil || !fi.IsDir() {
+		return 0
+	}
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		if sz := info.Size(); sz > 0 {
+			total += sz
+		}
+		return nil
+	})
+	return total
 }
 
 // ExportResult reports the outcome of an export request.
