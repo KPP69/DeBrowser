@@ -19,6 +19,7 @@ func FuzzGenerateConfig(f *testing.F) {
 	f.Add("n\nlisten: 0.0.0.0", "s\"\\\t\r\n", "k:v", "v\x00\x1f\x7f\u2028\u2029", 9090, 20002, math.NaN())
 	f.Add("中文节点 \"引号\"", "", "ws-opts", "http://[::1]:8080", 65535, 65534, math.Inf(1))
 	f.Add("", "sec", "name", "override-attempt", 1, 1024, math.Inf(-1))
+	f.Add("0", "0", "\x7f\x058"+strings.Repeat("\xff", 2000), "v", 19097, 20001, 443.0)
 
 	f.Fuzz(func(t *testing.T, coreName, secret, extraKey, extraVal string, ctrlPort, listenPort int, numVal float64) {
 		if ctrlPort < 1 || ctrlPort > 65535 {
