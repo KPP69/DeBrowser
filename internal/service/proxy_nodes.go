@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 	"gopkg.in/yaml.v3"
 )
 
@@ -214,17 +215,18 @@ func runNodeDelayTests(nodeIDs []string, indexes []int, delay func(ctx context.C
 	var wg sync.WaitGroup
 	for _, i := range indexes {
 		wg.Add(1)
-		go func(i int) {
+		idx := i
+		lifecycle.SafeGo(nil, "proxy.nodeDelayTest", func() {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			tctx, cancel := context.WithTimeout(context.Background(), time.Duration(nodeTestTimeoutMs)*time.Millisecond+5*time.Second)
 			defer cancel()
-			if ms, err := delay(tctx, coreNodeName(nodeIDs[i])); err == nil {
-				results[i].OK = true
-				results[i].DelayMs = ms
+			if ms, err := delay(tctx, coreNodeName(nodeIDs[idx])); err == nil {
+				results[idx].OK = true
+				results[idx].DelayMs = ms
 			}
-		}(i)
+		})
 	}
 	wg.Wait()
 }

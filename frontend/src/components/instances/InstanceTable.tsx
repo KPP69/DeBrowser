@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 import { AppWindow, Pencil, Play, Square, Trash2 } from "lucide-react";
 import { ACTIVE_STATUSES, STATUS_LABEL } from "../../pages/instancesLogic";
-import { Button, EmptyState, ErrorState, LoadingState, StatusDot, SurfaceCard, type StatusTone } from "../ui";
+import { Button, EmptyState, ErrorState, LoadingState, StatusDot, SurfaceCard, TONE_TEXT_CLS, type StatusTone } from "../ui";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import type { BindingView } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 
@@ -16,13 +16,6 @@ const STATUS_TONE: Record<string, StatusTone> = {
   unknown: "danger",
 };
 
-const TONE_TEXT_CLS: Record<StatusTone, string> = {
-  ok: "text-(--ok)",
-  accent: "text-(--accent)",
-  warn: "text-(--warn)",
-  danger: "text-(--danger)",
-  neutral: "text-(--text-dim)",
-};
 
 export interface InstanceTableProps {
   instances: Instance[];

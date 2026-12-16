@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"os/exec"
 	"time"
+
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 )
 
 // ErrProcessGone reports that the process no longer exists.
@@ -128,10 +130,10 @@ var terminateChildFn = func(cmd *exec.Cmd) bool {
 	// expected (and harmless) when the child already exited.
 	_ = cmd.Process.Kill()
 	done := make(chan struct{})
-	go func() {
+	lifecycle.SafeGo(nil, "runner.terminateChildWait", func() {
 		_ = cmd.Wait()
 		close(done)
-	}()
+	})
 	select {
 	case <-done:
 		return true

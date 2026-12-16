@@ -63,7 +63,7 @@ npm run build        # tsc + vite build
 `npm test` 实际包含两组：
 
 1. `node --test`：`tests/instancesLogic.test.ts`、`tests/bookmarksLogic.test.ts`、`tests/bookmarksLogic.prop.test.ts`、`tests/stateMachines.prop.test.ts`、`tests/syncLogic.test.ts`、`tests/proxyLogic.test.ts`、`tests/notifications.test.ts`、`tests/operationResult.test.ts`、`tests/syncCaptureScript.test.mjs`。
-2. `tsx --test tests/ui/*.test.tsx`：弹窗焦点、IME 组合输入、Esc/Enter、表格、删除确认、异步竞态与前端不变量等组件测试。
+2. `tsx --test tests/ui/*.test.tsx`：弹窗焦点、IME 组合输入、Esc/Enter、表格、删除确认、顶栏反馈槽、工具栏联动、异步竞态与前端不变量等组件测试。
 
 新增前端测试文件时，必须同步加入 `frontend/package.json` 的 `test` 脚本清单，否则不会被执行。
 
@@ -106,7 +106,7 @@ cd ..
 
 ## 7. CI
 
-CI 在 GitHub Actions 的 `windows-latest` 上运行，共 16 个步骤：
+CI 在 GitHub Actions 的 `windows-latest` 上运行（job `build-windows`），包含 18 个步骤：
 
 1. Check out repository
 2. Set up Go 1.26.10
@@ -121,11 +121,13 @@ CI 在 GitHub Actions 的 `windows-latest` 上运行，共 16 个步骤：
 11. 前端生产构建
 12. `go vet`
 13. `go test -race ./...`（含 `internal/archcheck` 中文界面与架构守卫）
-14. 从 `build/appicon.png` 生成 `build/windows/icon.ico`
-15. `wails3 build`（Windows x64）
-16. 上传产物 `DeBrowser-windows-amd64`
+14. Go 短时 Fuzz 检查（5 个 `Fuzz*` 目标各 5 秒）
+15. Go Benchmark 冒烟检查（`-benchtime=50ms`）
+16. 从 `build/appicon.png` 生成 `build/windows/icon.ico`
+17. `wails3 build`（Windows x64）
+18. 上传产物 `DeBrowser-windows-amd64`
 
-触发条件：`main`、`dev`、`test` 分支的推送，以及所有 Pull Request。
+触发条件：全部分支推送（`branches: ["**"]`）、所有 Pull Request，以及手动触发（`workflow_dispatch`）；非 `main` 分支按分支自动取消旧排队运行。
 
 任何内容都不会自动发布；发布是人工批准的步骤。CI 全绿只说明自动化检查通过，不等于 Windows 11 实机验收通过。
 

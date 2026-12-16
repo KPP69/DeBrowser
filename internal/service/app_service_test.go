@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/database"
@@ -79,5 +80,21 @@ func TestSettingsDefaultsAndThemePersistence(t *testing.T) {
 	}
 	if _, err := svc.SaveTheme("", "neon"); err == nil {
 		t.Error("SaveTheme accepted an unsupported theme")
+	}
+}
+
+func TestGetStatusHealthCheckReportsClosedDBAndBoundsLatency(t *testing.T) {
+	svc := testService(t)
+	if err := svc.db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
+	start := time.Now()
+	st := svc.GetStatus()
+	elapsed := time.Since(start)
+	if st.Database == "ok" || st.Database == "" {
+		t.Fatalf("database status = %q, want error description after DB close", st.Database)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("GetStatus took %v, exceeded 2s health timeout", elapsed)
 	}
 }

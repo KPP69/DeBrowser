@@ -66,7 +66,7 @@ export default function BindingCard({
                     <span className="min-w-0 flex-1 truncate text-sm">{n.name}</span>
                     {result ? (
                       result.ok ? (
-                        <span className="shrink-0 text-xs text-(--accent)">{result.delayMs} ms</span>
+                        <span className="shrink-0 font-mono text-xs tabular-nums text-(--accent)">{result.delayMs} ms</span>
                       ) : (
                         <span className="shrink-0 text-xs text-(--danger)">不可用</span>
                       )
@@ -103,7 +103,7 @@ export default function BindingCard({
                         ariaLabel={`实例 ${inst.name} 的代理节点`}
                       />
                     </div>
-                    <span className="w-16 shrink-0 text-right text-xs text-(--text-faint)">
+                    <span className="w-16 shrink-0 text-right font-mono text-xs tabular-nums text-(--text-faint)">
                       {binding ? `端口 ${binding.listenPort}` : "未设置"}
                     </span>
                   </div>

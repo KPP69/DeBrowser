@@ -70,7 +70,9 @@ func NewAppService(cfg config.Config, db *database.DB, log *slog.Logger) (*AppSe
 // GetStatus returns a snapshot of the running application's real state.
 func (s *AppService) GetStatus() Status {
 	dbStatus := "ok"
-	if err := s.db.Health(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.db.Health(ctx); err != nil {
 		dbStatus = err.Error()
 	}
 	l := s.cfg.Layout

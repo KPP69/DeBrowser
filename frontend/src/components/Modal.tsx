@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, type ReactNode } from "react";
 import { createLayerStack, type LayerStack } from "../lib/seqGuard";
-import { btnModalCancel, btnModalDanger, btnModalPrimary } from "../lib/uiStyles";
+import { Button } from "./ui/Button";
 
 export { createLayerStack, type LayerStack };
 
@@ -179,12 +179,12 @@ export function ModalFooter({
 }) {
   return (
     <>
-      <button type="button" data-autofocus={autoFocusCancel ? "" : undefined} disabled={cancelDisabled} onClick={onCancel} className={btnModalCancel}>
+      <Button variant="secondary" size="md" data-autofocus={autoFocusCancel ? "" : undefined} disabled={cancelDisabled} onClick={onCancel}>
         {cancelLabel}
-      </button>
-      <button type="button" disabled={submitDisabled} onClick={onSubmit} className={danger ? btnModalDanger : btnModalPrimary}>
+      </Button>
+      <Button variant={danger ? "danger" : "primary"} size="md" disabled={submitDisabled} onClick={onSubmit}>
         {submitLabel}
-      </button>
+      </Button>
     </>
   );
 }

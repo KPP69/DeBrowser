@@ -9,7 +9,7 @@ DeBrowser 是模块化单体：一个 Go 二进制内嵌 React 前端，通过 W
 ```text
 ┌────────────────────────────────────────────────────────┐
 │ React 前端 (frontend/)                                 │
-│  七个页面 · 布局组件 · Zustand 状态 · 通知             │
+│  七个页面 · 统一 UI 原语 · Zustand 状态 · 顶栏反馈槽    │
 └──────────────┬─────────────────────────────────────────┘
                │ 生成的 bindings + 类型化事件 (app:status)
 ┌──────────────▼─────────────────────────────────────────┐
@@ -59,10 +59,10 @@ DeBrowser 是模块化单体：一个 Go 二进制内嵌 React 前端，通过 W
 | `internal/logging` | 统一记录系统 |
 | `internal/paths` | 便携数据布局的唯一路径来源 |
 | `internal/config`、`internal/settings` | 配置解析与 `config/settings.json` |
-| `internal/singleinstance`、`internal/lifecycle` | 单实例锁与后台循环治理 |
+| `internal/singleinstance`、`internal/lifecycle` | 单实例锁、后台循环治理与 `SafeGo` 协程 panic 保护 |
 | `internal/version` | 应用版本与构建元数据 |
 | `internal/archcheck` | 架构分层、安全标签、前端约束与文档一致性的自动化校验测试 |
-| `frontend/src` | 页面、组件、状态、工具 |
+| `frontend/src` | 页面、统一 UI 原语、领域组件、状态与工具 |
 | `frontend/bindings` | Wails 生成的 TypeScript bindings，永不手工编辑 |
 
 ## 3. 前后端通信规范
@@ -107,7 +107,7 @@ model ← store ← service ← app / main
 - 破坏性操作（删除实例文件、关闭/启动实例、更换 Profile）在状态不明时一律拒绝并说明原因。
 - 允许“部分成功”，但必须让用户看到真实结果：例如代理绑定已写库、核心热重载失败时，错误必须写明“修改已保存，重启核心后生效”。
 - 禁止静默吞掉会影响用户判断的错误；后台可降级的失败至少写入统一日志。
-- 后台 goroutine 的 panic 必须被捕获并记录，不能拖垮整个应用。
+- 所有后台业务 goroutine 统一经 `internal/lifecycle.SafeGo` 启动并捕获 panic（由 `internal/archcheck` 强制校验）。
 
 ### 4.4 并发与生命周期
 
@@ -128,48 +128,40 @@ model ← store ← service ← app / main
 
 ### 5.1 外壳与布局
 
-- 左侧固定侧栏，宽 240px；顶部标题栏高 56px；页面内容区使用 24px 内边距。
-- 侧栏只放品牌、七个一级页面入口；顶部栏只显示当前页面名和全局通知入口。
-- 页面内部不再重复一级标题；操作按钮放在页面自己的工具栏，列表滚动时标题与工具栏保持可见。
-- 实例页等表单/表格页限制内容最大宽度；宽表格允许横向滚动，不挤压列。
-- 主窗口默认 1280×800，最小 1024×640；布局需在该范围保持可用。
+- 左侧固定侧栏（240px）、顶部标题栏（56px）；主窗口默认 1280×800，最小 1024×640。
+- 一级页面统一通过 `PageShell` 承载，分为两种变体：`fixed`（顶部操作栏固定、下方内容区独立滚动，用于表格/分栏工作台）与 `scroll`（整页随容器滚动并限制最大宽度，用于表单/配置/数据页）；页面内部不再重复一级标题。
+- 顶部栏左侧显示当前页面名，右侧承接内联反馈槽（实时展示最新操作状态）与通知台入口，不叠加遮挡内容区的悬浮覆盖层。
 
 ### 5.2 主题与颜色
 
-三套主题：`light`（默认）、`warm`、`dark`。主题由 `<html data-theme="...">` 切换，全部颜色来自 `frontend/src/index.css` 的 CSS 变量；组件不得写死十六进制颜色。
-
-主要 token 分组：
-
-- 背景：`--app-bg`、`--sidebar-bg`、`--topbar-bg`、`--panel-bg`、`--input-bg`
-- 边框：`--border`、`--border-strong`
-- 文字：`--text-main`、`--text-dim`、`--text-faint`、`--text-disabled`
-- 主色：`--accent`、`--accent-contrast`、`--accent-soft`
-- 状态：`--ok`、`--warn`、`--warn-bg`、`--danger`、`--danger-bg`、`--danger-border`、`--danger-contrast`
-- 其他：`--badge-bg`、`--hover-bg`、`--overlay`、`--scrollbar`
-
-主题选择由 `AppService.SaveTheme` 持久化到 `config/settings.json`；保存失败时前端回滚到上一个主题并提示。首次启动默认浅色。
+三套主题：`light`（默认）、`warm`、`dark`。通过 `<html data-theme="...">` 切换，全部颜色由 `frontend/src/index.css` CSS 变量提供（硬编码颜色由 `internal/archcheck` 拦截）。主题选择由 `AppService.SaveTheme` 持久化到 `config/settings.json`，保存失败时自动回滚并提示。
 
 ### 5.3 字体与数字
 
-- UI 字体：`"Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif`。
-- 数字/路径字体：`"Cascadia Code", Consolas, "SF Mono", monospace`。
-- 正文以 `text-sm`（14px）为主，辅助信息 `text-xs`（12px），页面标题 `text-xl`（20px）。
-- 金额、价格、数量、端口、百分比使用等宽字体与 `tabular-nums`，避免实时刷新时横向抖动。
+- UI 字体：`"Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif`；等宽字体：`"Cascadia Code", Consolas, "SF Mono", monospace`。
+- 正文 `text-sm`（14px）、辅助信息 `text-xs`（12px）、页面标题 `text-xl`（20px）。
+- 会动态变化的数字位（实例数、端口、延迟 `ms`、容量、运行时长、批量进度、未读角标）统一使用 `font-mono tabular-nums`，避免实时刷新横向抖动。
 
-### 5.4 组件与交互
+### 5.4 基础 UI 原语与交互规范
 
-- 公共弹窗、样式与并发守卫复用 `frontend/src/components/Modal.tsx`、`frontend/src/lib/uiStyles.ts`、`frontend/src/lib/seqGuard.ts` 及对应领域组件目录（`components/{instances,bookmarks,proxy,layout,notifications}/`），不在页面内重复造样式。
-- 弹窗：打开时焦点进入第一个可聚焦元素（或 `data-autofocus`），关闭后焦点回到触发元素；Tab/Shift+Tab 在弹窗内循环（焦点落在面板外时强制拉回），多层弹窗通过 `useId()` 生成唯一 `aria-labelledby`。
-- Esc 与中文输入法（IME）：只有最上层弹窗响应 Esc（一次只关一层）；中文输入法组合态（`isComposing` / `keyCode === 229`）下屏蔽 Enter 提交与 Esc 关闭。
-- Enter：输入框内提交；`<select>`、`<textarea>`、按钮、链接不触发提交；带 `data-no-submit` 的输入框（如节点搜索框）由组件自己处理 Enter。
-- 通知：一套数据、两种展示。所有操作结果进入通知台（最近 80 条，仅内存）；显式标记的重点结果同时浮窗（最多 3 条，每条 3 秒）。
-- 加载/空态/错误态必须分开：加载中显示加载，空数据显示空态，加载失败显示错误与重试，不能用空态伪装失败。
-- 表格行内操作使用轻量按钮；删除类操作使用行内两步确认或确认弹窗。
+全站通用控件收口于 `frontend/src/components/ui/`（原语清单与本文档由 `internal/archcheck` 保持同步）：
+
+- `Button.tsx`：统一按钮尺寸、禁用态与语义变体（常规、柔和高亮、柔和危险、图标按钮及弹窗专用实心主/危按钮）。
+- `PageShell.tsx`：双变体（`fixed` / `scroll`）一级页面外壳。
+- `SegmentedControl.tsx`：分段切换控件。
+- `StatePanel.tsx`：统一的加载态、空态与错误重试态面板（禁止用空态伪装失败）。
+- `StatusBadge.tsx`：统一状态徽章与单点语义文字色表（`TONE_TEXT_CLS`）。
+
+交互与反馈约定（机械可检部分如禁止原生弹窗、页面外壳、圆角层级、禁用态透明度与实心红危按钮范围由 `internal/archcheck` 强制校验）：
+
+- 弹窗与表单复用 `frontend/src/components/Modal.tsx`（含 `ConfirmDialog`）、`frontend/src/lib/uiStyles.ts` 与 `frontend/src/lib/seqGuard.ts`。弹窗打开时自动聚焦首元素或 `data-autofocus`，关闭时归还焦点；Tab/Shift+Tab 在弹窗内循环；多层弹窗仅顶层响应 Esc；中文输入法组合态（`isComposing` / `keyCode === 229`）屏蔽 Enter 提交与 Esc 关闭；`<select>`、`<textarea>`、按钮、链接与带 `data-no-submit` 的输入框不触发默认提交。
+- 破坏性确认操作统一走 `ConfirmDialog` 弹窗，不在工具栏原地插入挤压布局的确认条。
+- 通知采用「一套数据、顶栏内联反馈槽 + 通知台」：所有操作结果写入内存通知台（最近 80 条，支持展开批量明细），最新结果同步在 `TopBar` 内联反馈槽短时呈现并计入未读角标。
 
 ### 5.5 前端状态边界
 
 - 应用 store：当前页面、后端状态、主题。
-- 通知 store：通知台与浮窗。
+- 通知 store：通知台历史、未读计数与顶栏内联反馈状态。
 - 页面本地状态：选中项、弹窗、筛选、表单草稿。
 - 列表刷新：页面可见时通过后端事件推送（`instances:changed`、`proxy:changed`、`sync:changed`）即时刷新，并保留 15 秒低频兜底轮询；页面隐藏时停止订阅与轮询，回到页面时刷新一次。
 

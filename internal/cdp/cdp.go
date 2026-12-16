@@ -26,13 +26,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
@@ -185,9 +188,9 @@ func Dial(ctx context.Context, wsURL string) (*Client, error) {
 		drained:    make(chan struct{}),
 	}
 	interval, timeout := pingInterval, pingTimeout
-	go c.readLoop()
-	go c.keepaliveLoop(interval, timeout)
-	go c.dispatchLoop()
+	lifecycle.SafeGo(nil, "cdp.readLoop", c.readLoop)
+	lifecycle.SafeGo(nil, "cdp.keepaliveLoop", func() { c.keepaliveLoop(interval, timeout) })
+	lifecycle.SafeGo(nil, "cdp.dispatchLoop", c.dispatchLoop)
 	return c, nil
 }
 
@@ -219,7 +222,12 @@ func (c *Client) readLoop() {
 	// dispatchLoop knows no further events can be queued once done
 	// is observed.
 	defer func() {
-		_ = recover()
+		if r := recover(); r != nil {
+			slog.Default().Warn("cdp readLoop panicked",
+				"panic", fmt.Sprint(r),
+				"stack", string(debug.Stack()),
+			)
+		}
 		close(c.readDone)
 		c.shutdown()
 	}()
@@ -264,6 +272,10 @@ func (c *Client) dispatchLoop() {
 	// session or follower that owns it) instead of the process.
 	defer func() {
 		if r := recover(); r != nil {
+			slog.Default().Warn("cdp dispatchLoop handler panicked",
+				"panic", fmt.Sprint(r),
+				"stack", string(debug.Stack()),
+			)
 			c.shutdown()
 			<-c.readDone
 		}

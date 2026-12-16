@@ -39,7 +39,7 @@ export default function TopBar() {
         通知台
         {unreadCount > 0 && (
           <span
-            className={`inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none ${UNREAD_BADGE_CLS[badgeTone]}`}
+            className={`inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none tabular-nums ${UNREAD_BADGE_CLS[badgeTone]}`}
           >
             {unreadCount > 99 ? "99+" : unreadCount}
           </span>

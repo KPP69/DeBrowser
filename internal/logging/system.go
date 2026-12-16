@@ -51,11 +51,14 @@ type System struct {
 
 	// Unified recording (event.go) and global capacity
 	// (capacity.go) state.
-	writeErrors   int64 // atomic: failed structured-event writes
-	capacityLimit int64 // atomic: total capacity in bytes
-	enforceSem    sync.Mutex
-	capMu         sync.Mutex
-	lastEnforce   time.Time
+	writeErrors      int64 // atomic: failed structured-event writes
+	capacityLimit    int64 // atomic: total capacity in bytes
+	enforceSem       sync.Mutex
+	capMu            sync.Mutex
+	lastEnforce      time.Time
+	lastCleanupErr   error
+	lastCleanupErrAt time.Time
+	errOut           io.Writer
 }
 
 // NewSystem creates the three category writers under the layout's
@@ -83,7 +86,11 @@ func NewSystem(cfg config.Config) (*System, error) {
 	atomic.StoreInt64(&s.capacityLimit, DefaultCapacityBytes)
 	for _, w := range s.writers {
 		w.onThreshold = s.enforceThrottled
-		w.onRoll = func() { _ = s.enforceCapacity(false) }
+		w.onRoll = func() {
+			if err := s.enforceCapacity(false); err != nil {
+				s.reportCleanupErr(err)
+			}
+		}
 	}
 
 	level := ParseLevel(cfg.LogLevel)

@@ -1,19 +1,25 @@
 name: CI
 
-# AGENTS.md & docs/DEVELOPMENT.md: Go formatting, Go tests, Go vet, frontend TypeScript
-# checks, frontend production build and a Windows x64 application build,
-# with the build artifact uploaded for review. Nothing is published.
+# AGENTS.md & docs/DEVELOPMENT.md: Go formatting, Go tests, Go vet, short fuzz &
+# benchmark smoke checks, frontend TypeScript checks, frontend production build,
+# and a Windows x64 application build, with the build artifact uploaded for review.
+# Nothing is published.
 
 on:
   push:
-    branches: [main, dev, test]
+    branches: ["**"]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  build-windows:
     name: Windows x64 checks and build
     runs-on: windows-latest
 
@@ -82,6 +88,27 @@ jobs:
 
       - name: Go tests
         run: go test -race ./...
+
+      - name: Go short fuzz checks
+        shell: pwsh
+        run: |
+          $targets = @(
+            @{ Pkg = "./internal/chromebookmarks"; Fn = "FuzzParseAndValidateBookmarks" },
+            @{ Pkg = "./internal/logging"; Fn = "FuzzGuardScrub" },
+            @{ Pkg = "./internal/mihomo"; Fn = "FuzzGenerateConfig" },
+            @{ Pkg = "./internal/service"; Fn = "FuzzParseProxyNodes" },
+            @{ Pkg = "./internal/service"; Fn = "FuzzSafeStartURL" }
+          )
+          foreach ($t in $targets) {
+            Write-Host "Fuzzing $($t.Fn) in $($t.Pkg)..."
+            go test -run=^$ -fuzz="^$($t.Fn)$" -fuzztime=5s $t.Pkg
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+          }
+
+      - name: Go benchmark smoke
+        run: go test -run=^$ -bench=. -benchtime=50ms ./...
 
       - name: Generate application icon
         # build/appicon.png is the committed 1024x1024 brand asset; the

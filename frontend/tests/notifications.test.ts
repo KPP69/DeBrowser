@@ -57,7 +57,7 @@ test("important flag defaults to false and is preserved when set", () => {
   assert.equal(marked[0].important, true);
 });
 
-// ---------- 浮窗展示列表（lib 层） ----------
+// ---------- 顶栏反馈队列（lib 层） ----------
 
 test("toast list is FIFO capped at 3: the 4th displaces the 1st", () => {
   assert.equal(MAX_VISIBLE_TOASTS, 3);

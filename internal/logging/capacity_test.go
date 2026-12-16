@@ -1,10 +1,13 @@
 package logging
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -170,4 +173,60 @@ func TestDateRangeAndCollect(t *testing.T) {
 		t.Fatal("bogus category reported records")
 	}
 	_ = layout
+}
+
+func TestEnforceThrottledReportsAndThrottlesCleanupError(t *testing.T) {
+	sys, layout := testSystem(t)
+	defer func() { _ = sys.Close() }()
+
+	// Seed a closed file > 1 MB so total exceeds MinCapacityBytes.
+	seedClosedFile(t, layout.Logs, "run-2026-01-01.log", 7000, 200)
+	atomic.StoreInt64(&sys.capacityLimit, MinCapacityBytes)
+
+	origRemove := removeLogFile
+	t.Cleanup(func() { removeLogFile = origRemove })
+	removeLogFile = func(string) error {
+		return errors.New("simulated remove failure")
+	}
+
+	var errBuf bytes.Buffer
+	sys.capMu.Lock()
+	sys.errOut = &errBuf
+	sys.lastEnforce = time.Time{}
+	sys.capMu.Unlock()
+
+	// First call must record and output the cleanup error.
+	sys.enforceThrottled()
+
+	sys.capMu.Lock()
+	recordedErr := sys.lastCleanupErr
+	sys.lastEnforce = time.Time{} // bypass 1s enforce throttle for second call
+	sys.capMu.Unlock()
+
+	if recordedErr == nil || !strings.Contains(recordedErr.Error(), "simulated remove failure") {
+		t.Fatalf("lastCleanupErr = %v, want simulated remove failure", recordedErr)
+	}
+	lines1 := strings.Split(strings.TrimSpace(errBuf.String()), "\n")
+	if len(lines1) != 1 || !strings.Contains(lines1[0], "simulated remove failure") {
+		t.Fatalf("first errOut = %q, want 1 error line", errBuf.String())
+	}
+
+	// Second call within 60s must be throttled (no duplicate stderr line).
+	sys.enforceThrottled()
+	lines2 := strings.Split(strings.TrimSpace(errBuf.String()), "\n")
+	if len(lines2) != 1 {
+		t.Fatalf("second errOut lines = %d, want 1 (throttled within 60s); got:\n%s", len(lines2), errBuf.String())
+	}
+
+	// After 60s throttle window passes, error must be logged again.
+	sys.capMu.Lock()
+	sys.lastEnforce = time.Time{}
+	sys.lastCleanupErrAt = time.Now().Add(-cleanupErrThrottle - time.Second)
+	sys.capMu.Unlock()
+
+	sys.enforceThrottled()
+	lines3 := strings.Split(strings.TrimSpace(errBuf.String()), "\n")
+	if len(lines3) != 2 {
+		t.Fatalf("third errOut lines = %d, want 2 after throttle window; got:\n%s", len(lines3), errBuf.String())
+	}
 }

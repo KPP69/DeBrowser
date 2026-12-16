@@ -82,6 +82,7 @@ export default function InstancesToolbar({
           <StatusBadge
             live
             tone="accent"
+            className="font-mono tabular-nums"
             label={`正在批量${batchProgress.verb}：${batchProgress.done}/${batchProgress.total} · ${batchProgress.current}`}
           />
         ) : pollPaused ? (
@@ -92,7 +93,9 @@ export default function InstancesToolbar({
             </Button>
           </>
         ) : selectedCount > 0 ? (
-          <span className="text-xs text-(--text-dim)">已选 {selectedCount} 项</span>
+          <span className="text-xs text-(--text-dim)">
+            已选 <span className="font-mono tabular-nums">{selectedCount}</span> 项
+          </span>
         ) : null}
       </div>
     </div>

@@ -128,9 +128,9 @@ export default function BookmarksPage() {
         <SurfaceCard padding="none" className="flex min-w-0 flex-1 flex-col">
           <header className="flex items-center gap-2 border-b border-(--border) px-3 py-2">
             <h3 className="text-sm font-semibold">书签列表</h3>
-            <label className="ml-auto flex items-center gap-1 rounded-md bg-(--hover-bg) px-2 py-1">
-              <Search size={13} className="text-(--text-faint)" />
-              <input className="w-36 bg-transparent text-xs outline-none" placeholder="搜索书签" value={libQuery} onChange={(e) => setLibQuery(e.target.value)} />
+            <label className="ml-auto flex items-center gap-1.5 rounded-md border border-(--border) bg-(--input-bg) px-2 py-1">
+              <Search size={13} className="shrink-0 text-(--text-faint)" />
+              <input className="w-36 bg-transparent text-xs text-(--text-main) outline-none placeholder:text-(--text-faint)" placeholder="搜索书签" value={libQuery} onChange={(e) => setLibQuery(e.target.value)} />
             </label>
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto p-1">

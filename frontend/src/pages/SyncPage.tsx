@@ -27,16 +27,8 @@ import {
   StatusBadge,
   StatusDot,
   SurfaceCard,
-  type StatusTone,
+  TONE_TEXT_CLS,
 } from "../components/ui";
-
-const TONE_TEXT_CLS: Record<StatusTone, string> = {
-  ok: "text-(--ok)",
-  accent: "text-(--accent)",
-  warn: "text-(--warn)",
-  danger: "text-(--danger)",
-  neutral: "text-(--text-dim)",
-};
 
 // 多开同步：主控/跟随实例选择、窗口排列/恢复与同步会话控制。
 export default function SyncPage() {

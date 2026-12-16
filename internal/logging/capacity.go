@@ -138,6 +138,10 @@ func (s *System) enforceCapacity(wait bool) error {
 	return nil
 }
 
+const cleanupErrThrottle = 60 * time.Second
+
+var removeLogFile = os.Remove
+
 // enforceThrottled is the writers' write-threshold callback: it
 // enforces capacity at most once per second and only when over
 // the limit, so steady-state writing pays one directory scan.
@@ -151,7 +155,27 @@ func (s *System) enforceThrottled() {
 	s.lastEnforce = now
 	s.capMu.Unlock()
 	if s.TotalBytes() > s.CapacityLimit() {
-		_ = s.enforceCapacity(false)
+		if err := s.enforceCapacity(false); err != nil {
+			s.reportCleanupErr(err)
+		}
+	}
+}
+
+func (s *System) reportCleanupErr(err error) {
+	now := time.Now()
+	s.capMu.Lock()
+	s.lastCleanupErr = err
+	shouldLog := s.lastCleanupErrAt.IsZero() || now.Sub(s.lastCleanupErrAt) >= cleanupErrThrottle
+	if shouldLog {
+		s.lastCleanupErrAt = now
+	}
+	out := s.errOut
+	s.capMu.Unlock()
+	if shouldLog {
+		if out == nil {
+			out = os.Stderr
+		}
+		_, _ = fmt.Fprintf(out, "logging: background capacity cleanup failed: %v\n", err)
 	}
 }
 
@@ -171,7 +195,7 @@ func (w *categoryWriter) deleteClosed(name string) (bool, error) {
 	if w.closed || name == w.curName {
 		return false, nil
 	}
-	if err := os.Remove(filepath.Join(w.dir, name)); err != nil {
+	if err := removeLogFile(filepath.Join(w.dir, name)); err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
 		}

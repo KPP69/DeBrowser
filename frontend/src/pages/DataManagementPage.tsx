@@ -208,7 +208,7 @@ export default function DataManagementPage() {
               {view ? `结构版本 ${view.schemaVersion} · ${view.databaseStatus === "ok" ? "健康" : "异常"}` : "加载中…"}
             </div>
             <div className="mt-0.5 text-xs text-(--text-faint)">
-              {view ? `数据库文件占用 ${formatBytes(view.databaseBytes)}` : "正在检查…"}
+              {view ? <>数据库文件占用 <span className="font-mono tabular-nums">{formatBytes(view.databaseBytes)}</span></> : "正在检查…"}
             </div>
           </div>
           <div>
@@ -216,13 +216,20 @@ export default function DataManagementPage() {
             <div className="mt-2 text-lg font-semibold">{view ? `${view.appName} v${view.appVersion}` : "加载中…"}</div>
             <div className="mt-0.5 flex items-center gap-1.5 text-xs text-(--text-faint)">
               <Timer size={12} />
-              {view ? `浏览器实例 ${view.instanceCount} 个 · 本次会话已运行 ${formatUptime(view.uptimeSeconds)}` : "正在检查…"}
+              {view ? (
+                <>
+                  浏览器实例 <span className="font-mono tabular-nums">{view.instanceCount}</span> 个 · 本次会话已运行{" "}
+                  <span className="font-mono tabular-nums">{formatUptime(view.uptimeSeconds)}</span>
+                </>
+              ) : (
+                "正在检查…"
+              )}
             </div>
           </div>
         </div>
         <div className="mt-4 space-y-1 text-xs leading-relaxed text-(--text-faint)">
           <div className="truncate" title={view?.dataDir ?? status?.dataDir}>数据目录：{view ? view.dataDir : (status?.dataDir ?? "正在解析…")}</div>
-          <div className="truncate" title={view?.logDir}>日志目录：{view ? view.logDir : "正在解析…"}（共 {totalLogFiles} 个文件，占用 {formatBytes(totalLogBytes)}）</div>
+          <div className="truncate" title={view?.logDir}>日志目录：{view ? view.logDir : "正在解析…"}（共 <span className="font-mono tabular-nums">{totalLogFiles}</span> 个文件，占用 <span className="font-mono tabular-nums">{formatBytes(totalLogBytes)}</span>）</div>
         </div>
       </SurfaceCard>
 
@@ -246,7 +253,14 @@ export default function DataManagementPage() {
           <div className="flex items-center gap-3 py-2.5">
             <span className="w-20 shrink-0">存储容量</span>
             <span className="min-w-0 flex-1">
-              {view ? `上限 ${formatCapacity(view.logCapacityLimitBytes)} · 已用 ${formatBytes(view.logUsedBytes)}` : "加载中…"}
+              {view ? (
+                <>
+                  上限 <span className="font-mono tabular-nums">{formatCapacity(view.logCapacityLimitBytes)}</span> · 已用{" "}
+                  <span className="font-mono tabular-nums">{formatBytes(view.logUsedBytes)}</span>
+                </>
+              ) : (
+                "加载中…"
+              )}
             </span>
             <Button variant="secondary" size="sm" onClick={openCapacityDialog} disabled={!view}>修改</Button>
           </div>
@@ -311,9 +325,9 @@ export default function DataManagementPage() {
           footer={<ModalFooter busy={capSaving} submitLabel={capSaving ? "正在保存…" : "保存"} onCancel={closeCapacity} onSubmit={confirmCapacity} />}
         >
           <div className="space-y-1 text-sm text-(--text-dim)">
-            <div>容量上限：{formatCapacity(view.logCapacityLimitBytes)}</div>
-            <div>已使用容量：{formatBytes(view.logUsedBytes)}</div>
-            <div>剩余容量：{formatBytes(view.logRemainingBytes)}</div>
+            <div>容量上限：<span className="font-mono tabular-nums">{formatCapacity(view.logCapacityLimitBytes)}</span></div>
+            <div>已使用容量：<span className="font-mono tabular-nums">{formatBytes(view.logUsedBytes)}</span></div>
+            <div>剩余容量：<span className="font-mono tabular-nums">{formatBytes(view.logRemainingBytes)}</span></div>
           </div>
           <div className="mt-2 h-2 overflow-hidden rounded-full bg-(--hover-bg)">
             <div className="h-full bg-(--accent)" style={{ width: `${usedPct}%` }} />
@@ -332,7 +346,7 @@ export default function DataManagementPage() {
                 type="number"
                 min={1}
                 step={1}
-                className="w-24 rounded-md border border-(--border) bg-(--input-bg) px-2 py-1 text-sm text-(--text-main) outline-none"
+                className={`${inputCls} max-w-24 font-mono tabular-nums`}
                 value={capCustomMB}
                 onChange={(e) => { setCapCustomMB(e.target.value); setCapChoice("custom"); }}
                 placeholder="容量"

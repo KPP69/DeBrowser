@@ -3,10 +3,10 @@
 // - 通知台：全面显示需要用户知道的操作结果与状态通知，
 //   只保留最近 80 条，仅存在于应用运行期间的内存中，
 //   不写入数据库或文件，不做持久化。
-// - 通知浮窗：重点提醒。业务调用点发布通知时通过
+// - 顶栏反馈提示条：重点提醒。业务调用点发布通知时通过
 //   important 明确标记重点，重点通知在进入通知台的同时
-//   触发浮窗；普通通知只进入通知台。每条浮窗的 3 秒
-//   展示计时由浮窗组件自身管理，本模块不维护任何全局
+//   触发顶栏反馈槽；普通通知只进入通知台。每条提示条的 3 秒
+//   展示计时由顶栏反馈槽组件自身管理，本模块不维护任何全局
 //   时间状态。
 //
 // 通知与日志是两套独立机制：日志（recordOperationFeedback
@@ -19,10 +19,10 @@ export type NotificationKind = "info" | "success" | "warning" | "error";
 /** 通知台最多显示的最近通知条数。 */
 export const MAX_NOTIFICATIONS = 80;
 
-/** 浮窗同时显示的最大条数（先进先出）。 */
+/** 顶栏反馈槽队列保留的最大条数（先进先出）。 */
 export const MAX_VISIBLE_TOASTS = 3;
 
-/** 每条浮窗的统一显示时长（毫秒），由浮窗组件自行计时。 */
+/** 每条顶栏反馈提示条的统一显示时长（毫秒），由顶栏反馈槽组件自行计时。 */
 export const TOAST_DURATION_MS = 3000;
 
 /** 批量操作中的逐项结果（成功 / 失败 / 跳过及原因）。 */
@@ -32,7 +32,7 @@ export interface NotificationItem {
   reason?: string;
 }
 
-/** 一条通知实体：通知台与浮窗共用同一实体，不重复创建。 */
+/** 一条通知实体：通知台与顶栏反馈槽共用同一实体，不重复创建。 */
 export interface AppNotification {
   id: number;
   kind: NotificationKind;
@@ -40,7 +40,7 @@ export interface AppNotification {
   detail?: string;
   items?: NotificationItem[];
   operationId?: string;
-  /** 是否重点提醒：由业务调用点明确决定，重点通知同时触发浮窗。 */
+  /** 是否重点提醒：由业务调用点明确决定，重点通知同时触发顶栏反馈提示条。 */
   important: boolean;
   createdAt: number;
 }
@@ -81,8 +81,8 @@ export function pushNotification(
 }
 
 /**
- * 重点通知进入浮窗展示列表：同时最多 MAX_VISIBLE_TOASTS 条，
- * 已满时移除最早显示的一条（先进先出），被移除的浮窗不会
+ * 重点通知进入顶栏反馈槽展示列表：最多保留 MAX_VISIBLE_TOASTS 条，
+ * 已满时移除最早显示的一条（先进先出），被移除的顶栏反馈提示条不会
  * 再回来。列表中保存的是与通知台相同的通知实体引用。
  */
 export function pushToast(
@@ -108,7 +108,7 @@ export function formatNotificationTime(createdAt: number, now: number): string {
   return `${date} ${time}`;
 }
 
-/** 逐项结果的汇总计数（供浮窗与通知台共用文案）。 */
+/** 逐项结果的汇总计数（供顶栏反馈提示条与通知台共用文案）。 */
 export function itemCounts(items: readonly NotificationItem[]): {
   success: number;
   failed: number;

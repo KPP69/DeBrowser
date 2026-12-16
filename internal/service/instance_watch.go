@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/runner"
@@ -47,7 +48,7 @@ type procWatch struct {
 
 func (s *InstanceService) startWatch(instanceID string, w *procWatch) {
 	s.watchWG.Add(1)
-	go s.watchProcess(instanceID, w)
+	lifecycle.SafeGo(s.log, "instance.watchProcess", func() { s.watchProcess(instanceID, w) })
 }
 
 func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {

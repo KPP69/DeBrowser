@@ -139,7 +139,7 @@ body {
   border-radius: 4px;
 }
 
-/* 全局通知动画：浮动提示淡入、通知台从右侧滑入。 */
+/* 全局通知动画：顶栏反馈提示淡入、通知台从右侧滑入。 */
 @keyframes notification-in {
   from {
     opacity: 0;

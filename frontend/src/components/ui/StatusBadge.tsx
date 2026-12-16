@@ -1,5 +1,13 @@
 export type StatusTone = "ok" | "accent" | "warn" | "danger" | "neutral";
 
+export const TONE_TEXT_CLS: Record<StatusTone, string> = {
+  ok: "text-(--ok)",
+  accent: "text-(--accent)",
+  warn: "text-(--warn)",
+  danger: "text-(--danger)",
+  neutral: "text-(--text-dim)",
+};
+
 const DOT_CLS: Record<StatusTone, string> = {
   ok: "bg-(--ok)",
   accent: "bg-(--accent)",

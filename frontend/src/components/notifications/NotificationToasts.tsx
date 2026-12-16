@@ -81,7 +81,7 @@ export default function NotificationToasts() {
           {counts && <span className="text-xs text-(--text-dim)"> · {counts}</span>}
         </span>
         {toasts.length > 1 && (
-          <span className="shrink-0 rounded-full bg-(--badge-bg) px-1.5 py-0.5 text-[11px] font-medium leading-none text-(--text-dim)">
+          <span className="shrink-0 rounded-full bg-(--badge-bg) px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none tabular-nums text-(--text-dim)">
             +{toasts.length - 1}
           </span>
         )}

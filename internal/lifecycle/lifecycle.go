@@ -6,8 +6,32 @@ package lifecycle
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"time"
 )
+
+// SafeGo starts fn in a new goroutine with panic recovery so an unexpected
+// panic in background work is logged instead of crashing the process.
+func SafeGo(log *slog.Logger, name string, fn func()) {
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				l := log
+				if l == nil {
+					l = slog.Default()
+				}
+				l.Error("background goroutine panicked",
+					"goroutine", name,
+					"panic", fmt.Sprint(r),
+					"stack", string(debug.Stack()),
+				)
+			}
+		}()
+		fn()
+	}()
+}
 
 // RunTicker starts a goroutine that calls fn on every tick of
 // interval until ctx is cancelled. The returned channel is closed

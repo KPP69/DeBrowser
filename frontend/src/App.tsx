@@ -1,20 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { Events } from "@wailsio/runtime";
 import { AppService } from "../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { AppStatus } from "../bindings/events";
 import Sidebar from "./components/layout/Sidebar";
 import TopBar from "./components/layout/TopBar";
 import NotificationCenter from "./components/notifications/NotificationCenter";
-import DataManagementPage from "./pages/DataManagementPage";
 import InstancesPage from "./pages/InstancesPage";
-import KernelsPage from "./pages/KernelsPage";
-import SyncPage from "./pages/SyncPage";
-import BookmarksPage from "./pages/BookmarksPage";
-import ProxyConfigPage from "./pages/ProxyConfigPage";
-import SettingsPage from "./pages/SettingsPage";
+import { LoadingState } from "./components/ui";
 import { useAppStore, type Theme } from "./stores/useAppStore";
 import { notifyError } from "./stores/useNotificationStore";
 import { recordPageNavigation } from "./lib/operations";
+
+const ProxyConfigPage = lazy(() => import("./pages/ProxyConfigPage"));
+const KernelsPage = lazy(() => import("./pages/KernelsPage"));
+const BookmarksPage = lazy(() => import("./pages/BookmarksPage"));
+const SyncPage = lazy(() => import("./pages/SyncPage"));
+const DataManagementPage = lazy(() => import("./pages/DataManagementPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 
 const VALID_THEMES: ReadonlySet<string> = new Set<Theme>(["dark", "light", "warm"]);
 
@@ -102,18 +104,22 @@ export default function App() {
               <div key={p} className={p === page ? "h-full" : "hidden"}>
                 {p === "instances" ? (
                   <InstancesPage />
-                ) : p === "proxyconfig" ? (
-                  <ProxyConfigPage />
-                ) : p === "kernels" ? (
-                  <KernelsPage />
-                ) : p === "bookmarks" ? (
-                  <BookmarksPage />
-                ) : p === "sync" ? (
-                  <SyncPage />
-                ) : p === "datamanagement" ? (
-                  <DataManagementPage />
                 ) : (
-                  <SettingsPage />
+                  <Suspense fallback={<LoadingState />}>
+                    {p === "proxyconfig" ? (
+                      <ProxyConfigPage />
+                    ) : p === "kernels" ? (
+                      <KernelsPage />
+                    ) : p === "bookmarks" ? (
+                      <BookmarksPage />
+                    ) : p === "sync" ? (
+                      <SyncPage />
+                    ) : p === "datamanagement" ? (
+                      <DataManagementPage />
+                    ) : (
+                      <SettingsPage />
+                    )}
+                  </Suspense>
                 )}
               </div>
             ))}

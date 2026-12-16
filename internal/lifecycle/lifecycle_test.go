@@ -1,7 +1,11 @@
 package lifecycle
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -184,6 +188,79 @@ func TestWaitForeverDrainsMultipleLoops(t *testing.T) {
 		case <-d:
 		default:
 			t.Fatal("a loop's done channel was not closed when WaitForever returned")
+		}
+	}
+}
+
+type syncLogBuf struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	written chan struct{}
+}
+
+func newSyncLogBuf() *syncLogBuf {
+	return &syncLogBuf{written: make(chan struct{}, 1)}
+}
+
+func (b *syncLogBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	n, err := b.buf.Write(p)
+	b.mu.Unlock()
+	select {
+	case b.written <- struct{}{}:
+	default:
+	}
+	return n, err
+}
+
+func (b *syncLogBuf) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestSafeGoRecoversPanicAndLogs(t *testing.T) {
+	buf := newSyncLogBuf()
+	logger := slog.New(slog.NewTextHandler(buf, nil))
+
+	SafeGo(logger, "test.panicWorker", func() {
+		panic("injected boom")
+	})
+
+	select {
+	case <-buf.written:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SafeGo did not log recovered panic within 2s")
+	}
+
+	got := buf.String()
+	for _, want := range []string{"background goroutine panicked", "test.panicWorker", "injected boom", "goroutine "} {
+		if !strings.Contains(got, want) {
+			t.Errorf("log output missing %q; got:\n%s", want, got)
+		}
+	}
+}
+
+func TestSafeGoNilLoggerFallsBackToDefault(t *testing.T) {
+	buf := newSyncLogBuf()
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	SafeGo(nil, "test.nilLoggerWorker", func() {
+		panic("nil logger boom")
+	})
+
+	select {
+	case <-buf.written:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SafeGo(nil, ...) did not log to slog.Default() within 2s")
+	}
+
+	got := buf.String()
+	for _, want := range []string{"background goroutine panicked", "test.nilLoggerWorker", "nil logger boom", "goroutine "} {
+		if !strings.Contains(got, want) {
+			t.Errorf("default log output missing %q; got:\n%s", want, got)
 		}
 	}
 }

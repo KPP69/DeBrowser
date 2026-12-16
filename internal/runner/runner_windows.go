@@ -13,6 +13,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 	"golang.org/x/sys/windows"
 )
 
@@ -77,7 +78,7 @@ func openProcess(pid int) (windows.Handle, error) {
 // through cmd.Wait so no zombie handle lingers.
 func (p *winProcess) watch(cmd *exec.Cmd) {
 	p.waitOnce.Do(func() {
-		go func() {
+		lifecycle.SafeGo(nil, "runner.winProcessWatch", func() {
 			_, _ = windows.WaitForSingleObject(p.handle, windows.INFINITE)
 			if cmd != nil {
 				_ = cmd.Wait()
@@ -90,7 +91,7 @@ func (p *winProcess) watch(cmd *exec.Cmd) {
 			}
 			close(p.exited)
 			_ = windows.CloseHandle(p.handle)
-		}()
+		})
 	})
 }
 

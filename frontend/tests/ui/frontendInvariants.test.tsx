@@ -172,7 +172,10 @@ test("useProfilePicker discards stale ListAvailableProfiles response after form 
     act(() => {
       root.render(<Harness open={true} />);
     });
-    const openPromise = latestPicker.openProfilePicker("");
+    let openPromise!: Promise<void>;
+    act(() => {
+      openPromise = latestPicker.openProfilePicker("");
+    });
     act(() => {
       root.render(<Harness open={false} />);
     });

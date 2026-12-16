@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppWindow, FolderOpen, Plus, Trash2 } from "lucide-react";
+import { AppWindow, FolderOpen, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { BrowserService, type BrowserView } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { notifyError, notifyWarning } from "../stores/useNotificationStore";
 import { runOperation } from "../lib/operations";
@@ -90,9 +90,12 @@ export default function KernelsPage() {
       </div>
 
       {refreshError && browsers.length > 0 && (
-        <div className="flex items-center gap-2 rounded-lg border border-(--border) bg-(--panel-bg) px-3 py-2 text-sm text-(--text-dim)">
-          <span className="flex-1">列表刷新失败：{refreshError}</span>
-          <button type="button" onClick={retryLoad} className="shrink-0 font-medium text-(--accent) underline underline-offset-2">重新加载</button>
+        <div role="alert" className="flex shrink-0 items-center gap-2 rounded-lg border border-(--danger-border) bg-(--danger-bg) px-3 py-2 text-sm text-(--danger)">
+          <TriangleAlert size={16} className="shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1">列表刷新失败：{refreshError}</span>
+          <Button variant="secondary" size="sm" onClick={retryLoad}>
+            重新加载
+          </Button>
         </div>
       )}
 

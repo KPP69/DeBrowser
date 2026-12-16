@@ -46,4 +46,28 @@ setGlobal("cancelAnimationFrame", (id: number): void => window.clearTimeout(id))
 // Tell React 18 that this environment supports act().
 g.IS_REACT_ACT_ENVIRONMENT = true;
 
+// Fail fast on unexpected console.error calls (including React act() warnings).
+// Tests that explicitly expect an error boundary can opt in via withMutedConsoleError().
+const originalConsoleError = console.error.bind(console);
+let consoleErrorMuted = false;
+
+export function withMutedConsoleError<T>(fn: () => T): T {
+  const prev = consoleErrorMuted;
+  consoleErrorMuted = true;
+  try {
+    return fn();
+  } finally {
+    consoleErrorMuted = prev;
+  }
+}
+
+console.error = (...args: unknown[]) => {
+  if (consoleErrorMuted) return;
+  originalConsoleError(...args);
+  const message = args
+    .map((arg) => (typeof arg === "string" ? arg : String(arg)))
+    .join(" ");
+  throw new Error(`Unexpected console.error in UI test: ${message}`);
+};
+
 export { window };

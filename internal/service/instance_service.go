@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/database"
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/paths"
@@ -102,10 +103,10 @@ func (s *InstanceService) ServiceShutdown() error {
 		s.shutdownCancel()
 	}
 	done := make(chan struct{})
-	go func() {
+	lifecycle.SafeGo(s.log, "instance.shutdownWait", func() {
 		s.watchWG.Wait()
 		close(done)
-	}()
+	})
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):

@@ -962,8 +962,8 @@ func TestCIWorkflowMatchesAgentsDoc(t *testing.T) {
 	if regexp.MustCompile(`branches:\s*\[[^\]]*\bdevelop\b[^\]]*\]`).MatchString(ci) {
 		t.Errorf(".github/workflows/ci.yml references stale 'develop' branch instead of [main, dev, test]")
 	}
-	if !regexp.MustCompile(`branches:\s*\[[^\]]*\btest\b[^\]]*\]`).MatchString(ci) {
-		t.Errorf(".github/workflows/ci.yml push branches should include 'test' to match AGENTS.md branch workflow")
+	if !regexp.MustCompile(`branches:\s*\[[^\]]*(?:\btest\b|"\*\*"|'\*\*')[^\]]*\]`).MatchString(ci) {
+		t.Errorf(".github/workflows/ci.yml push branches 必须覆盖 test 分支（如 [\"**\"] 或含 test），请更新触发配置")
 	}
 }
 
@@ -991,4 +991,259 @@ func TestDevelopmentDocListsFrontendTests(t *testing.T) {
 			t.Errorf("docs/DEVELOPMENT.md does not mention frontend test %s", rel)
 		}
 	}
+}
+
+var bareGoAllowlist = map[string]bool{
+	"internal/lifecycle/lifecycle.go": true,
+}
+
+func checkNoBareGoFile(relSlash string, fset *token.FileSet, file *ast.File) []string {
+	if bareGoAllowlist[relSlash] {
+		return nil
+	}
+	var errs []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		stmt, ok := n.(*ast.GoStmt)
+		if !ok {
+			return true
+		}
+		line := fset.Position(stmt.Go).Line
+		errs = append(errs, relSlash+":"+strconv.Itoa(line)+": 生产代码禁止使用裸 go 语句，请改用 lifecycle.SafeGo 包裹后台协程以捕获 panic 并记录堆栈")
+		return true
+	})
+	return errs
+}
+
+// TestGoProdNoBareGoroutines enforces that all production Go goroutines are
+// launched via lifecycle.SafeGo (with only internal/lifecycle/lifecycle.go whitelisted).
+func TestGoProdNoBareGoroutines(t *testing.T) {
+	root := repoRoot(t)
+	fset := token.NewFileSet()
+
+	for _, path := range collectProdGoFiles(t, root) {
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			t.Fatalf("rel %s: %v", path, err)
+		}
+		relSlash := filepath.ToSlash(rel)
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Errorf("parse %s: %v", relSlash, err)
+			continue
+		}
+		for _, e := range checkNoBareGoFile(relSlash, fset, file) {
+			t.Error(e)
+		}
+	}
+
+	t.Run("negative_bare_go_statement", func(t *testing.T) {
+		bad := "package service\nfunc f() { go func() {}() }\n"
+		fsBad := token.NewFileSet()
+		f, err := parser.ParseFile(fsBad, "internal/service/bad.go", bad, 0)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if got := checkNoBareGoFile("internal/service/bad.go", fsBad, f); len(got) == 0 {
+			t.Fatal("expected bare go violation in internal/service/bad.go, got none")
+		}
+		if got := checkNoBareGoFile("internal/lifecycle/lifecycle.go", fsBad, f); len(got) != 0 {
+			t.Fatalf("expected lifecycle.go whitelist to pass, got %v", got)
+		}
+	})
+}
+
+func checkTopLevelPagesUsePageShell(root string) []string {
+	pagesDir := filepath.Join(root, "frontend", "src", "pages")
+	entries, err := os.ReadDir(pagesDir)
+	if err != nil {
+		return []string{"read frontend/src/pages: " + err.Error()}
+	}
+	var errs []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), "Page.tsx") {
+			continue
+		}
+		full := filepath.Join(pagesDir, e.Name())
+		data, err := os.ReadFile(full)
+		if err != nil {
+			errs = append(errs, "read frontend/src/pages/"+e.Name()+": "+err.Error())
+			continue
+		}
+		if !strings.Contains(string(data), "<PageShell") {
+			errs = append(errs, "frontend/src/pages/"+e.Name()+": 一级页面必须使用 <PageShell> 承载布局，请从 components/ui 导入并包裹页面内容")
+		}
+	}
+	return errs
+}
+
+// TestFrontendTopLevelPagesUsePageShell enforces that every top-level *Page.tsx
+// renders inside <PageShell>.
+func TestFrontendTopLevelPagesUsePageShell(t *testing.T) {
+	root := repoRoot(t)
+	for _, e := range checkTopLevelPagesUsePageShell(root) {
+		t.Error(e)
+	}
+
+	t.Run("negative_missing_page_shell", func(t *testing.T) {
+		tmp := t.TempDir()
+		pagesDir := filepath.Join(tmp, "frontend", "src", "pages")
+		if err := os.MkdirAll(pagesDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(pagesDir, "DemoPage.tsx"), []byte("export function DemoPage() { return <div>demo</div>; }\n"), 0o644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		if got := checkTopLevelPagesUsePageShell(tmp); len(got) == 0 {
+			t.Fatal("expected missing <PageShell> violation for DemoPage.tsx, got none")
+		}
+	})
+}
+
+var (
+	roundedXLAllowlist = map[string]bool{
+		"frontend/src/components/Modal.tsx":                         true,
+		"frontend/src/components/instances/ProfilePickerDialog.tsx": true,
+		"frontend/src/pages/BookmarksPageSync.tsx":                  true,
+		"frontend/src/components/ui/StatePanel.tsx":                 true,
+	}
+	dangerBtnAllowlist = map[string]bool{
+		"frontend/src/components/Modal.tsx":     true,
+		"frontend/src/components/ui/Button.tsx": true,
+	}
+	roundedXLRe       = regexp.MustCompile(`\brounded-xl\b`)
+	top16OverlayRe    = regexp.MustCompile(`\btop-16\b`)
+	disabledOpacityRe = regexp.MustCompile(`\bdisabled:opacity-(\d+)\b`)
+	dangerBtnRe       = regexp.MustCompile(`variant\s*=\s*["']danger["']|\bbtnModalDanger\b`)
+	nativeDialogRe    = regexp.MustCompile(`\bwindow\.(?:alert|confirm|prompt)\s*\(`)
+)
+
+func checkFrontendUIGuardsContent(relSlash, content string) []string {
+	var errs []string
+	lines := strings.Split(content, "\n")
+	for idx, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") {
+			continue
+		}
+		lineNo := strconv.Itoa(idx + 1)
+
+		if !roundedXLAllowlist[relSlash] && roundedXLRe.MatchString(line) {
+			errs = append(errs, relSlash+":"+lineNo+": 业务卡片禁止使用 rounded-xl（仅弹窗外壳白名单允许），请改用 rounded-lg")
+		}
+		if top16OverlayRe.MatchString(line) {
+			errs = append(errs, relSlash+":"+lineNo+": 禁止使用 top-16 悬浮提示覆盖层，请使用 TopBar 内联反馈槽或统一通知台")
+		}
+		for _, m := range disabledOpacityRe.FindAllStringSubmatch(line, -1) {
+			if m[1] != "40" {
+				errs = append(errs, relSlash+":"+lineNo+": 禁止使用 disabled:opacity-"+m[1]+"，禁用态请统一使用 disabled:opacity-40 disabled:cursor-not-allowed（或使用 <Button>）")
+			}
+		}
+		if !dangerBtnAllowlist[relSlash] && dangerBtnRe.MatchString(line) {
+			errs = append(errs, relSlash+":"+lineNo+": 禁止在 ConfirmDialog / ModalFooter 之外直接使用实心红危按钮（variant=\"danger\" / btnModalDanger），页面内危险操作请改用 variant=\"soft-danger\"")
+		}
+		if nativeDialogRe.MatchString(line) {
+			errs = append(errs, relSlash+":"+lineNo+": 禁止调用原生 window.alert / window.confirm / window.prompt，请改用 ConfirmDialog 或通知台")
+		}
+	}
+	return errs
+}
+
+// TestFrontendUIInvariants enforces site-wide UI consistency rules:
+// no rounded-xl on business cards, no top-16 floating overlays, unified
+// disabled:opacity-40, solid danger buttons restricted to Modal/ConfirmDialog,
+// and no browser-native alert/confirm/prompt dialogs.
+func TestFrontendUIInvariants(t *testing.T) {
+	root := repoRoot(t)
+	srcDir := filepath.Join(root, "frontend", "src")
+
+	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || (!strings.HasSuffix(path, ".tsx") && !strings.HasSuffix(path, ".ts")) {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		for _, e := range checkFrontendUIGuardsContent(filepath.ToSlash(rel), string(content)) {
+			t.Error(e)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk frontend/src: %v", err)
+	}
+
+	t.Run("negative_ui_guards", func(t *testing.T) {
+		bad := `export function BadCard() {
+  window.confirm("delete?");
+  return (
+    <div className="rounded-xl fixed top-16">
+      <button className="disabled:opacity-50 disabled:opacity-60">X</button>
+      <Button variant="danger">删除</Button>
+    </div>
+  );
+}`
+		got := checkFrontendUIGuardsContent("frontend/src/components/BadCard.tsx", bad)
+		if len(got) < 6 {
+			t.Fatalf("expected >=6 UI guard violations (rounded-xl, top-16, opacity-50, opacity-60, danger btn, window.confirm), got %d: %v", len(got), got)
+		}
+	})
+}
+
+func checkUIPrimitivesDocumented(root string) []string {
+	uiDir := filepath.Join(root, "frontend", "src", "components", "ui")
+	entries, err := os.ReadDir(uiDir)
+	if err != nil {
+		return []string{"read frontend/src/components/ui: " + err.Error()}
+	}
+	archBytes, err := os.ReadFile(filepath.Join(root, "docs", "ARCHITECTURE.md"))
+	if err != nil {
+		return []string{"read docs/ARCHITECTURE.md: " + err.Error()}
+	}
+	archText := string(archBytes)
+
+	var errs []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tsx") {
+			continue
+		}
+		if !strings.Contains(archText, e.Name()) {
+			errs = append(errs, "docs/ARCHITECTURE.md 缺少基础 UI 原语 "+e.Name()+" 的说明，请同步更新第 5.4 节原语清单")
+		}
+	}
+	return errs
+}
+
+// TestUIPrimitivesDocSync enforces that every component under
+// frontend/src/components/ui/*.tsx is documented in docs/ARCHITECTURE.md.
+func TestUIPrimitivesDocSync(t *testing.T) {
+	root := repoRoot(t)
+	for _, e := range checkUIPrimitivesDocumented(root) {
+		t.Error(e)
+	}
+
+	t.Run("negative_undocumented_ui_primitive", func(t *testing.T) {
+		tmp := t.TempDir()
+		uiDir := filepath.Join(tmp, "frontend", "src", "components", "ui")
+		docsDir := filepath.Join(tmp, "docs")
+		if err := os.MkdirAll(uiDir, 0o755); err != nil {
+			t.Fatalf("mkdir ui: %v", err)
+		}
+		if err := os.MkdirAll(docsDir, 0o755); err != nil {
+			t.Fatalf("mkdir docs: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(uiDir, "NewWidget.tsx"), []byte("export function NewWidget() { return null; }\n"), 0o644); err != nil {
+			t.Fatalf("write ui: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(docsDir, "ARCHITECTURE.md"), []byte("# Arch\n- Button.tsx\n"), 0o644); err != nil {
+			t.Fatalf("write doc: %v", err)
+		}
+		if got := checkUIPrimitivesDocumented(tmp); len(got) == 0 {
+			t.Fatal("expected undocumented UI primitive violation for NewWidget.tsx, got none")
+		}
+	})
 }

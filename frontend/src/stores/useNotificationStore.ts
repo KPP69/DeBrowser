@@ -107,10 +107,6 @@ export function notifySuccess(summary: string, opts?: NotifyOptions): void {
   notify("success", summary, opts);
 }
 
-export function notifyInfo(summary: string, opts?: NotifyOptions): void {
-  notify("info", summary, opts);
-}
-
 export function notifyWarning(summary: string, opts?: NotifyOptions): void {
   notify("warning", summary, opts);
 }
