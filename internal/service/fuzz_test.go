@@ -47,6 +47,8 @@ func FuzzSafeStartURL(f *testing.F) {
 	f.Add("javascript:alert(1)")
 	f.Add("file:///C:/Windows/System32")
 	f.Add("https://example.com/\r\n--evil")
+	f.Add("http://0#\n0")
+	f.Add("https://example.com/#\x7f")
 
 	f.Fuzz(func(t *testing.T, raw string) {
 		got := safeStartURL(raw)
