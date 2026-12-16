@@ -9,7 +9,7 @@ import (
 	"github.com/KPP69/DeBrowser/internal/winmgr"
 )
 
-// Regression tests for the Stage 10 window-state fixes:
+// Regression tests for the window-state fixes:
 // mirror baseline seeding, layout/mirror serialization
 // effects, visible-target distinctions, shared phase labels
 // and honest resume results.

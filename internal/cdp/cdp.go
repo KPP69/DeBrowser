@@ -1,5 +1,5 @@
 // Package cdp is the minimal Chrome DevTools Protocol client
-// DeBrowser's multi-instance synchronization (Stage 10) needs:
+// DeBrowser's multi-instance synchronization needs:
 // one managed WebSocket connection per browser instance,
 // command/response correlation with timeouts, session support
 // and event delivery. It implements nothing else.
