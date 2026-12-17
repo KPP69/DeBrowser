@@ -23,6 +23,7 @@ function state() {
 }
 
 function reset() {
+  state().setCenterOpen(false);
   state().clearAll();
 }
 
@@ -56,7 +57,7 @@ test("important flag defaults to false and is preserved when set", () => {
   assert.equal(marked[0].important, true);
 });
 
-// ---------- 浮窗展示列表（lib 层） ----------
+// ---------- 顶栏反馈队列（lib 层） ----------
 
 test("toast list is FIFO capped at 3: the 4th displaces the 1st", () => {
   assert.equal(MAX_VISIBLE_TOASTS, 3);
@@ -156,6 +157,88 @@ test("clearAll empties both the center list and the toasts", () => {
   state().clearAll();
   assert.equal(state().notifications.length, 0);
   assert.equal(state().toasts.length, 0);
+});
+
+// ---------- 未读计数与告警级别（store 层） ----------
+
+test("closed center increments unreadCount and escalates unreadSeverity (error > warning > info)", () => {
+  reset();
+  assert.equal(state().unreadCount, 0);
+  assert.equal(state().unreadSeverity, null);
+
+  // success 归入 info 级别
+  state().notify({ kind: "success", summary: "完成" });
+  assert.equal(state().unreadCount, 1);
+  assert.equal(state().unreadSeverity, "info");
+
+  // warning 向上升级
+  state().notify({ kind: "warning", summary: "警告", important: true });
+  assert.equal(state().unreadCount, 2);
+  assert.equal(state().unreadSeverity, "warning");
+
+  // 低级别通知不降级
+  state().notify({ kind: "info", summary: "提示" });
+  assert.equal(state().unreadCount, 3);
+  assert.equal(state().unreadSeverity, "warning");
+
+  // error 升至最高级
+  state().notify({ kind: "error", summary: "错误", important: true });
+  assert.equal(state().unreadCount, 4);
+  assert.equal(state().unreadSeverity, "error");
+
+  // 后续 warning/success 不降级
+  state().notify({ kind: "warning", summary: "再次警告" });
+  assert.equal(state().unreadCount, 5);
+  assert.equal(state().unreadSeverity, "error");
+});
+
+test("unreadCount caps at MAX_NOTIFICATIONS", () => {
+  reset();
+  for (let i = 0; i < MAX_NOTIFICATIONS + 5; i++) {
+    state().notify({ kind: "info", summary: `n${i}` });
+  }
+  assert.equal(state().unreadCount, MAX_NOTIFICATIONS);
+  assert.equal(state().unreadSeverity, "info");
+});
+
+test("dismissToast preserves unreadCount and unreadSeverity", () => {
+  reset();
+  state().notify({ kind: "error", summary: "严重错误", important: true });
+  const id = state().toasts[0].id;
+  state().dismissToast(id);
+  assert.equal(state().toasts.length, 0);
+  assert.equal(state().unreadCount, 1);
+  assert.equal(state().unreadSeverity, "error");
+});
+
+test("setCenterOpen(true) and clearAll reset unreadCount and unreadSeverity", () => {
+  reset();
+  state().notify({ kind: "warning", summary: "需关注", important: true });
+  assert.equal(state().unreadCount, 1);
+  assert.equal(state().unreadSeverity, "warning");
+
+  state().setCenterOpen(true);
+  assert.equal(state().unreadCount, 0);
+  assert.equal(state().unreadSeverity, null);
+
+  state().setCenterOpen(false);
+  state().notify({ kind: "error", summary: "异常", important: true });
+  assert.equal(state().unreadCount, 1);
+  assert.equal(state().unreadSeverity, "error");
+
+  state().clearAll();
+  assert.equal(state().unreadCount, 0);
+  assert.equal(state().unreadSeverity, null);
+});
+
+test("notifications arriving while center is open do not count as unread", () => {
+  reset();
+  state().setCenterOpen(true);
+  state().notify({ kind: "error", summary: "打开时发生错误", important: true });
+  state().notify({ kind: "warning", summary: "打开时发生警告" });
+  assert.equal(state().notifications.length, 2);
+  assert.equal(state().unreadCount, 0);
+  assert.equal(state().unreadSeverity, null);
 });
 
 // ---------- 逐项计数 ----------

@@ -1,8 +1,10 @@
 package cdp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -434,5 +436,75 @@ func TestEventQueueOverflowClosesConnection(t *testing.T) {
 		// dropping events silently or spawning goroutines.
 	case <-time.After(15 * time.Second):
 		t.Fatal("overflow did not close the connection")
+	}
+}
+
+type cdpSyncBuf struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	written chan struct{}
+}
+
+func (b *cdpSyncBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	n, err := b.buf.Write(p)
+	b.mu.Unlock()
+	select {
+	case b.written <- struct{}{}:
+	default:
+	}
+	return n, err
+}
+
+func (b *cdpSyncBuf) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestHandlerPanicDoesNotCrashAndIsLogged(t *testing.T) {
+	buf := &cdpSyncBuf{written: make(chan struct{}, 1)}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	f := newFakeCDP(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wsURL, err := Discover(ctx, f.port)
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	client, err := Dial(ctx, wsURL)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer client.Close()
+
+	client.On("Target.targetCreated", func(Event) {
+		panic("handler-boom-test")
+	})
+
+	select {
+	case <-client.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("client.Done not closed after handler panic")
+	}
+	select {
+	case <-client.EventsDrained():
+	case <-time.After(3 * time.Second):
+		t.Fatal("client.EventsDrained not closed after handler panic")
+	}
+	select {
+	case <-buf.written:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler panic was not logged")
+	}
+
+	got := buf.String()
+	for _, want := range []string{"handler-boom-test", "goroutine "} {
+		if !strings.Contains(got, want) {
+			t.Errorf("log output missing %q; got:\n%s", want, got)
+		}
 	}
 }

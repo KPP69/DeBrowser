@@ -372,13 +372,6 @@ func TestMissingProfileDirIsNotOperable(t *testing.T) {
 	// there is no profile to resolve, and nothing about the
 	// instance may be treated as operable — and resolution must
 	// not create directories or files to make it so.
-	infos, err := bs.listBookmarkInstances()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if infos[0].BookmarkCount != -1 {
-		t.Errorf("count = %d, want -1 (unknown)", infos[0].BookmarkCount)
-	}
 	bm, _ := bs.CreateLibraryNode("", CreateLibraryNodeInput{Kind: "bookmark", Name: "X", URL: "https://x.example/"})
 	res, err := bs.SyncBookmarks("", []string{bm.ID}, []string{inst.ID})
 	if err != nil {
@@ -408,13 +401,6 @@ func TestEmptyProfileIsFullyOperable(t *testing.T) {
 	inst := makeInstance(t, instSvc, "fresh")
 	dir := freshProfileDir(t, bs, inst)
 
-	infos, err := bs.listBookmarkInstances()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if infos[0].BookmarkCount != 0 {
-		t.Errorf("count = %d, want 0 for an empty profile (not -1/unknown)", infos[0].BookmarkCount)
-	}
 	search, err := bs.SearchInstanceBookmarks("", "x", "bookmark")
 	if err != nil {
 		t.Fatal(err)
@@ -482,13 +468,6 @@ func TestCorruptBookmarksStillFailsEverywhere(t *testing.T) {
 	const corrupt = "{not a bookmarks document"
 	writeProfileBookmarks(t, dir, corrupt)
 
-	infos, err := bs.listBookmarkInstances()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if infos[0].BookmarkCount != -1 {
-		t.Errorf("count = %d, want -1 (unknown) for a corrupt file", infos[0].BookmarkCount)
-	}
 	bm, _ := bs.CreateLibraryNode("", CreateLibraryNodeInput{Kind: "bookmark", Name: "X", URL: "https://x.example/"})
 	res, err := bs.SyncBookmarks("", []string{bm.ID}, []string{inst.ID})
 	if err != nil {
@@ -532,18 +511,6 @@ func TestInstancesUseTheirOwnProfiles(t *testing.T) {
 	// Instance two: plain Default fallback (1 bookmark).
 	dirTwo := profileDirOf(t, bs, two)
 	writeProfileBookmarks(t, dirTwo, bookmarkFixture)
-
-	infos, err := bs.listBookmarkInstances()
-	if err != nil {
-		t.Fatal(err)
-	}
-	counts := map[string]int{}
-	for _, info := range infos {
-		counts[info.ID] = info.BookmarkCount
-	}
-	if counts[one.ID] != 1 || counts[two.ID] != 1 {
-		t.Fatalf("counts = %v, want each instance counted in its own profile (1 and 1)", counts)
-	}
 
 	bm, _ := bs.CreateLibraryNode("", CreateLibraryNodeInput{Kind: "bookmark", Name: "X", URL: "https://x.example/"})
 	res, err := bs.SyncBookmarks("", []string{bm.ID}, []string{one.ID, two.ID})

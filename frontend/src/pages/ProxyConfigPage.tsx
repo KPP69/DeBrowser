@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Play, Plus, Square } from "lucide-react";
+import { Play, Plus, Square } from "lucide-react";
 import {
   InstanceService,
   ProxyService,
@@ -19,11 +19,11 @@ import AddSourceDialog, { type AddSourceTab } from "../components/proxy/AddSourc
 import SourceCard from "../components/proxy/SourceCard";
 import BindingCard from "../components/proxy/BindingCard";
 import DeleteSourceDialog from "../components/proxy/DeleteSourceDialog";
-import { btnPrimary, btnSecondary } from "../lib/uiStyles";
 import { PICKER_CANCELLED } from "../lib/constants";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
-import { coreToggleMeta, describeCoreStatus, isCoreStarting, isCoreToggleDisabled } from "./proxyLogic";
+import { coreStatusTone, coreToggleMeta, describeCoreStatus, isCoreStarting, isCoreToggleDisabled } from "./proxyLogic";
+import { Button, ErrorState, LoadingState, PageShell, StatusBadge } from "../components/ui";
 
 // 代理配置：核心启停、代理源管理、节点测速与实例绑定（与实例页共用 ProxyService 绑定关系）。
 export default function ProxyConfigPage() {
@@ -112,7 +112,7 @@ export default function ProxyConfigPage() {
 
   const bindingByInstance = useMemo(() => new Map(bindings.map((b) => [b.instanceId, b])), [bindings]);
 
-  const run = async (key: string, action: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string) => {
+  const run = async (key: string, action: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string, important?: boolean) => {
     if (busy) return;
     await runOperation(
       {
@@ -121,6 +121,7 @@ export default function ProxyConfigPage() {
         successMessage: label,
         errorPrefix: errorPrefix ?? `${label}失败：`,
         ignoreError,
+        important,
         onStart: () => setBusy(key),
         onFinally: async () => { await reload(); setBusy(null); },
       },
@@ -132,7 +133,7 @@ export default function ProxyConfigPage() {
     const nodeIds = nodes.map((n) => n.id);
     if (testing || nodeIds.length === 0) return;
     await runOperation(
-      { module: "代理", action: "proxy.node_test", errorPrefix: "测速失败：", onStart: () => setTesting(true), onFinally: () => setTesting(false) },
+      { module: "代理", action: "proxy.node_test", errorPrefix: "测速失败：", important: true, onStart: () => setTesting(true), onFinally: () => setTesting(false) },
       async (opId) => {
         const results = (await ProxyService.TestNodes(opId, nodeIds)) ?? [];
         setTestResults((prev) => ({ ...prev, ...Object.fromEntries(results.map((r) => [r.nodeId, r])) }));
@@ -143,9 +144,9 @@ export default function ProxyConfigPage() {
 
   const updateSource = (src: SourceView) => {
     if (src.kind === "subscription") {
-      void run(`refresh-${src.id}`, "proxy.source_refresh", `订阅「${src.name}」已更新`, async (opId) => { await ProxyService.RefreshSource(opId, src.id); }, `更新订阅「${src.name}」失败：`);
+      void run(`refresh-${src.id}`, "proxy.source_refresh", `订阅「${src.name}」已更新`, async (opId) => { await ProxyService.RefreshSource(opId, src.id); }, `更新订阅「${src.name}」失败：`, undefined, true);
     } else {
-      void run(`refresh-${src.id}`, "proxy.source_reimport", `本地配置「${src.name}」已更新`, async (opId) => { await ProxyService.ReimportFileSource(opId, src.id); }, `更新本地配置「${src.name}」失败：`, PICKER_CANCELLED);
+      void run(`refresh-${src.id}`, "proxy.source_reimport", `本地配置「${src.name}」已更新`, async (opId) => { await ProxyService.ReimportFileSource(opId, src.id); }, `更新本地配置「${src.name}」失败：`, PICKER_CANCELLED, true);
     }
   };
 
@@ -217,31 +218,51 @@ export default function ProxyConfigPage() {
   const startingNow = isCoreStarting(status, coreStarting);
   const coreMeta = coreToggleMeta(status, coreStarting);
   const coreToggleDisabled = isCoreToggleDisabled(busy, status, coreStarting, coreStopping);
+  const coreLoading = busy === "core" && (!startingNow || coreStopping);
   const statusDisplay = describeCoreStatus(status, coreStarting);
 
   return (
-    <div className="flex h-full flex-col gap-4 p-5">
+    <PageShell variant="workspace">
       <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <button type="button" className={coreMeta.isStop ? btnSecondary : btnPrimary} disabled={coreToggleDisabled} onClick={toggleCore}>
-          {busy === "core" && (!startingNow || coreStopping) ? <Loader2 size={15} className="animate-spin" /> : coreMeta.isStop ? <Square size={15} /> : <Play size={15} />}
+        <Button
+          variant={coreMeta.isStop ? "soft-danger" : "primary"}
+          size="md"
+          loading={coreLoading}
+          disabled={coreToggleDisabled}
+          onClick={toggleCore}
+        >
+          {!coreLoading && (coreMeta.isStop ? <Square size={14} /> : <Play size={14} />)}
           {coreMeta.buttonLabel}
-        </button>
-        <button type="button" className={btnSecondary} disabled={busy !== null} onClick={() => setAddOpen(true)}>
-          <Plus size={15} /> 添加
-        </button>
-        <span className="ml-1 text-sm text-(--text-dim)">{statusDisplay.summary}</span>
-        {statusDisplay.errorMessage && <span className="text-sm text-(--danger)">{statusDisplay.errorMessage}</span>}
+        </Button>
+        <Button variant="secondary" size="md" disabled={busy !== null} onClick={() => setAddOpen(true)}>
+          <Plus size={14} /> 添加
+        </Button>
+        <StatusBadge
+          live
+          tone={coreStatusTone(status, coreStarting)}
+          label={statusDisplay.summary}
+          className="ml-1"
+        />
+        {statusDisplay.errorMessage && (
+          <StatusBadge
+            tone="danger"
+            label={statusDisplay.errorMessage}
+            showDot={false}
+            title={statusDisplay.errorMessage}
+            className="max-w-md truncate"
+          />
+        )}
       </div>
 
       {loading && !loadedRef.current ? (
-        <div className="flex flex-1 items-center justify-center text-sm text-(--text-dim)">
-          <Loader2 size={16} className="mr-2 animate-spin" /> 正在加载…
-        </div>
+        <LoadingState label="正在加载…" className="flex-1" />
       ) : loadError ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
-          <p className="text-sm text-(--danger)">加载代理配置失败：{loadError}</p>
-          <button type="button" className={btnSecondary} onClick={reloadWithNotify}>重试</button>
-        </div>
+        <ErrorState
+          message={`加载代理配置失败：${loadError}`}
+          onRetry={reloadWithNotify}
+          retryLabel="重试"
+          className="flex-1 px-8"
+        />
       ) : (
         <>
           <SourceCard sources={sources} disabled={busy !== null} onRefresh={updateSource} onRequestDelete={setConfirmDeleteSource} />
@@ -277,6 +298,6 @@ export default function ProxyConfigPage() {
           );
         }}
       />
-    </div>
+    </PageShell>
   );
 }

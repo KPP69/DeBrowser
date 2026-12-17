@@ -29,11 +29,10 @@ const (
 
 // Event statuses.
 const (
-	StatusStarted   = "started"
-	StatusSuccess   = "success"
-	StatusFailed    = "failed"
-	StatusCancelled = "cancelled"
-	StatusInfo      = "info"
+	StatusStarted = "started"
+	StatusSuccess = "success"
+	StatusFailed  = "failed"
+	StatusInfo    = "info"
 )
 
 // Event is one unified JSONL record.
@@ -75,14 +74,6 @@ func streamFor(category string) (Category, bool) {
 		return CategoryRun, true
 	}
 	return "", false
-}
-
-// StreamCategoryName maps a physical stream back to the unified category name.
-func StreamCategoryName(c Category) string {
-	if c == CategoryRun {
-		return EventCategoryRuntime
-	}
-	return string(c)
 }
 
 var sensitiveMetaKeyParts = []string{
@@ -299,18 +290,6 @@ func (o *Operation) Succeed(metadata map[string]string) {
 		return
 	}
 	o.sys.RecordEvent(o.terminalEvent(EventTypeOperationResult, EventCategoryOperation, StatusSuccess, time.Since(o.startedAt).Milliseconds(), metadata))
-}
-
-// Cancelled records the operation's cancelled terminal event.
-func (o *Operation) Cancelled(reason string) {
-	if o == nil || o.sys == nil {
-		return
-	}
-	var md map[string]string
-	if reason != "" {
-		md = map[string]string{"reason": reason}
-	}
-	o.sys.RecordEvent(o.terminalEvent(EventTypeOperationResult, EventCategoryOperation, StatusCancelled, time.Since(o.startedAt).Milliseconds(), md))
 }
 
 func errDetailAndMessage(err error, userMessage string) (detail, msg string) {

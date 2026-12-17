@@ -11,16 +11,11 @@ import (
 )
 
 // Policy is the retention rule for one log category: files older
-// than RetentionDays are deleted. CapBytes optionally caps the
-// category's own total size (oldest files are deleted first; the
-// file currently being written is never deleted); the logging
-// System leaves it 0 — total capacity across all categories is a
-// single user-configurable limit enforced by the System (see
-// capacity.go). A positive CapBytes remains available for tests
-// and tools that drive a writer directly.
+// than RetentionDays are deleted. Total byte capacity across all
+// categories is a single user-configurable limit enforced by System
+// (see capacity.go).
 type Policy struct {
 	RetentionDays int
-	CapBytes      int64
 }
 
 // maxFileBytes is the per-file volume limit: when the current file
@@ -39,11 +34,11 @@ type fileEntry struct {
 // category inside the logs directory. Files are named
 // <prefix>-YYYY-MM-DD.log with additional volumes
 // <prefix>-YYYY-MM-DD.002.log, .003.log, ... once a file reaches
-// maxFileBytes. Retention and capacity enforcement run when the
-// writer opens, on every roll-over, and periodically while writing;
-// enforcement only ever touches files of this category, never the
-// currently open file, and never anything outside the logs
-// directory. All methods are safe for concurrent use.
+// maxFileBytes. Retention enforcement runs when the writer opens,
+// on every roll-over, and periodically while writing; enforcement
+// only ever touches files of this category, never the currently
+// open file, and never anything outside the logs directory. All
+// methods are safe for concurrent use.
 type categoryWriter struct {
 	dir     string
 	prefix  string
@@ -58,7 +53,6 @@ type categoryWriter struct {
 	curSize     int64
 	closed      bool
 	writes      int
-	cleanupErr  error // most recent enforcement failure, for the data page
 	cleanupErrN int
 
 	// onThreshold, when set, is invoked (outside the writer lock)
@@ -186,8 +180,6 @@ func (w *categoryWriter) rollLocked() error {
 			vol = f.vol + 1
 		}
 	}
-	// If the current file was today's volume 1 and it is still
-	// empty, reopen it instead of littering volumes.
 	name := w.nameFor(today, vol)
 	fh, err := os.OpenFile(filepath.Join(w.dir, name), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -248,58 +240,33 @@ func (w *categoryWriter) writeInternal(p []byte) (int, error, func()) {
 	return n, err, nil
 }
 
-// enforceLocked applies retention and capacity limits. Failures are
-// recorded for the data page and never propagated: log cleanup must
-// not break logging or startup.
+// enforceLocked applies day retention. Failures are counted for the
+// settings page and never propagated: log cleanup must not break
+// logging or startup.
 func (w *categoryWriter) enforceLocked() {
 	files := w.scanLocked()
 	cutoff := dayOf(w.now()).AddDate(0, 0, -(w.policy.RetentionDays - 1))
-	var total int64
-	var kept []fileEntry
 	for _, f := range files {
 		if f.name == w.curName {
-			kept = append(kept, f)
-			total += f.size
 			continue
 		}
 		if f.date.Before(cutoff) {
 			w.removeLocked(f)
-			continue
 		}
-		kept = append(kept, f)
-		total += f.size
-	}
-	// Optional per-category capacity (only when a positive cap is
-	// configured): delete oldest first, never the current file.
-	for w.policy.CapBytes > 0 && total > w.policy.CapBytes {
-		idx := -1
-		for i, f := range kept {
-			if f.name != w.curName {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
-			break // only the current file is left
-		}
-		total -= kept[idx].size
-		w.removeLocked(kept[idx])
-		kept = append(kept[:idx], kept[idx+1:]...)
 	}
 }
 
 func (w *categoryWriter) removeLocked(f fileEntry) {
 	if err := os.Remove(filepath.Join(w.dir, f.name)); err != nil && !os.IsNotExist(err) {
-		w.cleanupErr = err
 		w.cleanupErrN++
 	}
 }
 
-// stats snapshots the category's files for the data page.
-func (w *categoryWriter) stats() (files []fileEntry, cleanupErr error, cleanupErrN int) {
+// stats snapshots the category's files and cleanup error count.
+func (w *categoryWriter) stats() (files []fileEntry, cleanupErrN int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.scanLocked(), w.cleanupErr, w.cleanupErrN
+	return w.scanLocked(), w.cleanupErrN
 }
 
 // Close flushes and closes the current file.

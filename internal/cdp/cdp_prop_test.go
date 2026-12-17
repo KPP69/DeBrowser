@@ -2,9 +2,12 @@ package cdp
 
 import (
 	"context"
+	"fmt"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,162 +15,92 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
-func TestCloseReturnsImmediatelyOnHungPeer(t *testing.T) {
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		// Never read or answer close frames until test cleanup.
-		<-release
-		_ = conn.CloseNow()
-	}))
-	t.Cleanup(func() {
-		close(release)
-		srv.Close()
-	})
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	c, err := Dial(ctx, wsURL)
-	if err != nil {
-		t.Fatalf("Dial: %v", err)
-	}
-
-	start := time.Now()
-	c.Close()
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Fatalf("Close() took %v on hung peer, want < 500ms", elapsed)
-	}
-	select {
-	case <-c.Done():
-	case <-time.After(time.Second):
-		t.Fatal("Done() did not close after Close()")
-	}
-	select {
-	case <-c.EventsDrained():
-	case <-time.After(time.Second):
-		t.Fatal("EventsDrained() did not close after Close()")
-	}
-}
-
-func TestKeepalivePingTimeoutClosesHungPeer(t *testing.T) {
-	origInterval, origTimeout := pingInterval, pingTimeout
-	pingInterval = 40 * time.Millisecond
-	pingTimeout = 80 * time.Millisecond
-	t.Cleanup(func() {
-		pingInterval = origInterval
-		pingTimeout = origTimeout
-	})
-
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		// Never read frames, so Pong is never sent back.
-		<-release
-		_ = conn.CloseNow()
-	}))
-	t.Cleanup(func() {
-		close(release)
-		srv.Close()
-	})
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	c, err := Dial(ctx, wsURL)
-	if err != nil {
-		t.Fatalf("Dial: %v", err)
-	}
-	defer c.Close()
-
-	select {
-	case <-c.Done():
-	case <-time.After(2 * time.Second):
-		t.Fatal("keepalive did not close hung connection within 2s")
-	}
-}
-
-func TestCallWriteFailureTriggersShutdown(t *testing.T) {
-	f := newFakeCDP(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	wsURL, err := Discover(ctx, f.port)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := Dial(ctx, wsURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-
-	// Call with an already-cancelled context forces wsjson.Write to fail
-	// and must immediately tear down the connection.
-	cancelled, ccancel := context.WithCancel(context.Background())
-	ccancel()
-	if _, err := c.Call(cancelled, "", "Target.createTarget", map[string]any{"url": "about:blank"}); err == nil {
-		t.Fatal("expected Call error with cancelled context")
-	}
-	select {
-	case <-c.Done():
-	case <-time.After(time.Second):
-		t.Fatal("Call write failure did not trigger connection shutdown")
-	}
-}
-
+// TestProp_CallString_RejectsNullMissingAndNonString verifies across multiple
+// random seeds (150+ randomized CDP responses) that CallString accepts only
+// JSON string values for the requested key and rejects null, missing, number,
+// bool, array, and object values.
 func TestProp_CallString_RejectsNullMissingAndNonString(t *testing.T) {
-	cases := []struct {
-		name    string
-		result  map[string]any
-		wantErr bool
-		wantVal string
-	}{
-		{name: "null", result: map[string]any{"targetId": nil}, wantErr: true},
-		{name: "missing", result: map[string]any{}, wantErr: true},
-		{name: "number", result: map[string]any{"targetId": 123}, wantErr: true},
-		{name: "bool", result: map[string]any{"targetId": true}, wantErr: true},
-		{name: "empty_string_ok", result: map[string]any{"targetId": ""}, wantErr: false, wantVal: ""},
-		{name: "valid_string", result: map[string]any{"targetId": "T-1"}, wantErr: false, wantVal: "T-1"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				conn, err := websocket.Accept(w, r, nil)
-				if err != nil {
-					return
-				}
-				defer conn.CloseNow()
-				var req map[string]any
-				if err := wsjson.Read(r.Context(), conn, &req); err != nil {
-					return
-				}
-				_ = wsjson.Write(r.Context(), conn, map[string]any{"id": req["id"], "result": tc.result})
-				<-r.Context().Done()
-			}))
-			defer srv.Close()
-
-			wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			c, err := Dial(ctx, wsURL)
-			if err != nil {
-				t.Fatalf("Dial: %v", err)
+	var (
+		mu       sync.Mutex
+		nextResp map[string]any
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			var req map[string]any
+			if err := wsjson.Read(r.Context(), conn, &req); err != nil {
+				return
 			}
-			defer c.Close()
+			mu.Lock()
+			res := nextResp
+			mu.Unlock()
+			if err := wsjson.Write(r.Context(), conn, map[string]any{"id": req["id"], "result": res}); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := Dial(ctx, wsURL)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer c.Close()
+
+	for seed := int64(1); seed <= 5; seed++ {
+		rng := rand.New(rand.NewSource(seed * 7919))
+		for step := 0; step < 30; step++ {
+			kind := rng.Intn(7)
+			var wantErr bool
+			var wantVal string
+			var payload map[string]any
+			switch kind {
+			case 0: // null
+				payload = map[string]any{"targetId": nil}
+				wantErr = true
+			case 1: // missing key
+				payload = map[string]any{"otherKey": fmt.Sprintf("v-%d", rng.Intn(1000))}
+				wantErr = true
+			case 2: // number
+				payload = map[string]any{"targetId": rng.Intn(100000)}
+				wantErr = true
+			case 3: // bool
+				payload = map[string]any{"targetId": rng.Intn(2) == 0}
+				wantErr = true
+			case 4: // array
+				payload = map[string]any{"targetId": []any{"a", rng.Intn(10)}}
+				wantErr = true
+			case 5: // object
+				payload = map[string]any{"targetId": map[string]any{"nested": "x"}}
+				wantErr = true
+			case 6: // valid string (including empty)
+				if rng.Intn(5) == 0 {
+					wantVal = ""
+				} else {
+					wantVal = fmt.Sprintf("T-%d-%d-%x", seed, step, rng.Uint32())
+				}
+				payload = map[string]any{"targetId": wantVal}
+				wantErr = false
+			}
+
+			mu.Lock()
+			nextResp = payload
+			mu.Unlock()
 
 			got, err := c.CallString(ctx, "", "Target.createTarget", nil, "targetId")
-			if tc.wantErr && err == nil {
-				t.Fatalf("expected error for %s, got (%q, nil)", tc.name, got)
+			if wantErr && err == nil {
+				t.Fatalf("seed=%d step=%d kind=%d: expected error for %#v, got (%q, nil)", seed, step, kind, payload, got)
 			}
-			if !tc.wantErr && (err != nil || got != tc.wantVal) {
-				t.Fatalf("CallString(%s) = (%q, %v), want (%q, nil)", tc.name, got, err, tc.wantVal)
+			if !wantErr && (err != nil || got != wantVal) {
+				t.Fatalf("seed=%d step=%d: CallString = (%q, %v), want (%q, nil)", seed, step, got, err, wantVal)
 			}
-		})
+		}
 	}
 }

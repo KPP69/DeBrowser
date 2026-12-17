@@ -316,40 +316,6 @@ func (s *BookmarkService) reorderLibrary(parentID *string, orderedIDs []string) 
 	})
 }
 
-// ---- instances ------------------------------------------------------
-
-type bookmarkInstanceInfo struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	BookmarkCount int    `json:"bookmarkCount"`
-}
-
-func (s *BookmarkService) listBookmarkInstances() ([]bookmarkInstanceInfo, error) {
-	c, cancel := ctx()
-	defer cancel()
-	list, err := s.store.ListInstances(c)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]bookmarkInstanceInfo, 0, len(list))
-	for _, inst := range list {
-		info := bookmarkInstanceInfo{ID: inst.ID, Name: inst.Name, BookmarkCount: -1}
-		unlockInst, _, dir, gate, gerr := s.instances.lockBookmarkAccess(inst.ID)
-		if gerr == nil && gate == BookmarkGateStopped {
-			if pdir, rerr := bookmarkProfileDir(dir); rerr == nil {
-				unlock := chromebookmarks.LockProfile(pdir)
-				if file, lerr := chromebookmarks.LoadOrEmpty(pdir); lerr == nil {
-					info.BookmarkCount = file.CountBookmarks()
-				}
-				unlock()
-			}
-			unlockInst()
-		}
-		out = append(out, info)
-	}
-	return out, nil
-}
-
 // ---- sync to instances ----------------------------------------------
 
 // SyncInstanceResult reports the outcome of syncing library bookmarks to one instance.
@@ -359,7 +325,6 @@ type SyncInstanceResult struct {
 	Status       string `json:"status"` // "success", "failed", or "skipped"
 	Added        int    `json:"added"`
 	Skipped      int    `json:"skipped"`
-	Failed       int    `json:"failed"`
 	Reason       string `json:"reason"`
 }
 
@@ -454,7 +419,6 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 		}
 		result.AddedBookmarks += one.Added
 		result.SkippedBookmarks += one.Skipped
-		result.FailedBookmarks += one.Failed
 	}
 	return result, nil
 }

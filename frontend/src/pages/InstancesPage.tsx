@@ -18,6 +18,7 @@ import {
   planBatchCreate,
   profileFolderOf,
   pruneSelection,
+  summarizeBatchSelection,
   type BatchAction,
   type BatchPlanItem,
 } from "./instancesLogic";
@@ -27,6 +28,7 @@ import InstanceTable from "../components/instances/InstanceTable";
 import InstancesToolbar from "../components/instances/InstancesToolbar";
 import ProfilePickerDialog from "../components/instances/ProfilePickerDialog";
 import InstanceFormDialog, { EMPTY_FORM, type FormState } from "../components/instances/InstanceFormDialog";
+import { Button, PageShell } from "../components/ui";
 
 type PendingDelete = { instance: Instance; withProfile: boolean } | null;
 
@@ -121,7 +123,7 @@ export default function InstancesPage() {
           profileAction,
           profileName: profileAction ? values.profileName : "",
         });
-        notifySuccess(`实例已更新：${values.name}`, { operationId: opId, important: true });
+        notifySuccess(`实例已更新：${values.name}`, { operationId: opId });
         recordOperationFeedback(opId, true, `实例已更新：${values.name}`, "浏览器实例", action);
         savedId = values.id;
       } else {
@@ -131,7 +133,7 @@ export default function InstancesPage() {
           profileMode: values.profileMode,
           profileName: values.profileMode === "default" ? "" : values.profileName,
         });
-        notifySuccess(`实例已创建：${created.name}`, { operationId: opId, important: true });
+        notifySuccess(`实例已创建：${created.name}`, { operationId: opId });
         recordOperationFeedback(opId, true, `实例已创建：${created.name}`, "浏览器实例", action);
         savedId = created.id;
       }
@@ -300,13 +302,14 @@ export default function InstancesPage() {
   };
 
   const allSelected = displayInstances.length > 0 && displayInstances.every((i) => selectedIds.has(i.id));
+  const selectionSummary = summarizeBatchSelection(displayInstances, selectedIds);
   const closeBatchCreate = () => { if (!batchCreateBusy) setBatchCreate(null); };
 
   return (
-    <div className="mx-auto flex h-full max-w-5xl flex-col px-6 py-6">
+    <PageShell variant="standard">
       <InstancesToolbar
         batchBusy={batchBusy}
-        hasSelection={selectedIds.size > 0}
+        selectionSummary={selectionSummary}
         batchProgress={batchProgress}
         pollPaused={pollPaused}
         onCreate={openCreate}
@@ -320,12 +323,12 @@ export default function InstancesPage() {
       />
 
       {browsersError && (
-        <div className="mt-4 flex shrink-0 items-start gap-2 rounded-lg border border-(--danger-border) bg-(--danger-bg) px-3 py-2 text-sm text-(--danger)">
-          <TriangleAlert size={16} className="mt-0.5 shrink-0" />
-          <span className="flex-1">内核列表加载失败：{browsersError}。保存功能已暂停，以免误清除实例的内核关联。</span>
-          <button type="button" onClick={() => void load()} className="shrink-0 font-medium underline underline-offset-2">
+        <div role="alert" className="flex shrink-0 items-center gap-2 rounded-lg border border-(--danger-border) bg-(--danger-bg) px-3 py-2 text-sm text-(--danger)">
+          <TriangleAlert size={16} className="shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1">内核列表加载失败：{browsersError}。保存功能已暂停，以免误清除实例的内核关联。</span>
+          <Button variant="secondary" size="sm" onClick={() => void load()}>
             重新加载
-          </button>
+          </Button>
         </div>
       )}
 
@@ -411,6 +414,6 @@ export default function InstancesPage() {
         onCancel={closeBatchCreate}
         onSubmit={() => { if (!batchCreateBusy) void submitBatchCreate(); }}
       />
-    </div>
+    </PageShell>
   );
 }

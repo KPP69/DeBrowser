@@ -1,5 +1,5 @@
 // Package cdp is the minimal Chrome DevTools Protocol client
-// DeBrowser's multi-instance synchronization (Stage 10) needs:
+// DeBrowser's multi-instance synchronization needs:
 // one managed WebSocket connection per browser instance,
 // command/response correlation with timeouts, session support
 // and event delivery. It implements nothing else.
@@ -26,13 +26,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
+	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
@@ -184,9 +188,10 @@ func Dial(ctx context.Context, wsURL string) (*Client, error) {
 		readDone:   make(chan struct{}),
 		drained:    make(chan struct{}),
 	}
-	go c.readLoop()
-	go c.keepaliveLoop()
-	go c.dispatchLoop()
+	interval, timeout := pingInterval, pingTimeout
+	lifecycle.SafeGo(nil, "cdp.readLoop", c.readLoop)
+	lifecycle.SafeGo(nil, "cdp.keepaliveLoop", func() { c.keepaliveLoop(interval, timeout) })
+	lifecycle.SafeGo(nil, "cdp.dispatchLoop", c.dispatchLoop)
 	return c, nil
 }
 
@@ -218,7 +223,12 @@ func (c *Client) readLoop() {
 	// dispatchLoop knows no further events can be queued once done
 	// is observed.
 	defer func() {
-		_ = recover()
+		if r := recover(); r != nil {
+			slog.Default().Warn("cdp readLoop panicked",
+				"panic", logging.ScrubErrorText(fmt.Sprint(r)),
+				"stack", logging.ScrubErrorText(string(debug.Stack())),
+			)
+		}
 		close(c.readDone)
 		c.shutdown()
 	}()
@@ -263,6 +273,10 @@ func (c *Client) dispatchLoop() {
 	// session or follower that owns it) instead of the process.
 	defer func() {
 		if r := recover(); r != nil {
+			slog.Default().Warn("cdp dispatchLoop handler panicked",
+				"panic", logging.ScrubErrorText(fmt.Sprint(r)),
+				"stack", logging.ScrubErrorText(string(debug.Stack())),
+			)
 			c.shutdown()
 			<-c.readDone
 		}
@@ -313,10 +327,12 @@ func (c *Client) deliver(ev Event) {
 
 // keepaliveLoop periodically pings the browser WebSocket so a hung or
 // half-open peer cannot leave readLoop blocked indefinitely.
-func (c *Client) keepaliveLoop() {
-	interval := pingInterval
+func (c *Client) keepaliveLoop(interval, timeout time.Duration) {
 	if interval <= 0 {
 		return
+	}
+	if timeout <= 0 {
+		timeout = 5 * time.Second
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -325,10 +341,6 @@ func (c *Client) keepaliveLoop() {
 		case <-c.connCtx.Done():
 			return
 		case <-ticker.C:
-			timeout := pingTimeout
-			if timeout <= 0 {
-				timeout = 5 * time.Second
-			}
 			pctx, cancel := context.WithTimeout(c.connCtx, timeout)
 			err := c.conn.Ping(pctx)
 			cancel()

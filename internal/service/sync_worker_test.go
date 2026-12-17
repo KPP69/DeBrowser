@@ -48,11 +48,11 @@ func TestQueueTailCoalescing(t *testing.T) {
 	if q.len() != 3 {
 		t.Fatalf("queue len = %d, want 3 after coalescing", q.len())
 	}
-	mv, _ := q.pop(0)
+	mv, _ := q.tryPop()
 	if mv.X != 2 || mv.Y != 2 {
 		t.Fatalf("move = %+v, want the LATEST position", mv)
 	}
-	wh, _ := q.pop(0)
+	wh, _ := q.tryPop()
 	if wh.DeltaY != 150 || wh.X != 6 {
 		t.Fatalf("wheel = %+v, want merged deltas at latest position", wh)
 	}
@@ -155,4 +155,18 @@ func TestTrackerAttachFailureDetachesSession(t *testing.T) {
 	if _, ok := tracker.Session("T9"); ok {
 		t.Fatal("failed attach must not retain the session")
 	}
+}
+
+func popQueueForTest(q *syncQueue, wait time.Duration) (PageEvent, bool) {
+	if ev, ok := q.tryPop(); ok {
+		return ev, true
+	}
+	if wait <= 0 {
+		return PageEvent{}, false
+	}
+	select {
+	case <-q.notifyCh():
+	case <-time.After(wait):
+	}
+	return q.tryPop()
 }

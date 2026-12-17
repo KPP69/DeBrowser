@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/cdp"
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 )
 
 // wireMaster installs the master connection's session-level
@@ -33,7 +34,7 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 		// still empty for a new tab. offerTarget below only
 		// creates follower tabs once the URL is known.
 		sess.noteTargetURL(tid, p.TargetInfo.URL)
-		go func() {
+		lifecycle.SafeGo(nil, "sync.attachMasterTarget", func() {
 			ctx, cancel := context.WithTimeout(sess.ctx, 10*time.Second)
 			defer cancel()
 			if err := sess.masterTrack.Attach(ctx, tid); err != nil {
@@ -52,7 +53,7 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 			// worker's ensure path is single-flight, shared
 			// with the visibility path.
 			sess.offerTarget(tid)
-		}()
+		})
 	})
 
 	// A target's URL typically becomes final only AFTER
@@ -129,7 +130,7 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 		}
 	})
 
-	go func() {
+	lifecycle.SafeGo(nil, "sync.masterDisconnectWatch", func() {
 		<-client.Done()
 		// Wait until the connection's dispatcher has
 		// delivered every event it received before the
@@ -150,7 +151,7 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 		if down {
 			s.teardownMasterGone(sess, "主实例的调试连接已断开")
 		}
-	}()
+	})
 }
 
 // onMasterNavigation translates a confirmed main-frame
@@ -273,10 +274,11 @@ func (s *SyncService) watchdog(sess *syncSession) {
 			// idempotent and runs off this goroutine.
 			if active := sess.activeTargetID(); active != "" {
 				if sess.viewportRefreshing.CompareAndSwap(false, true) {
-					go func(target string) {
+					target := active
+					lifecycle.SafeGo(nil, "sync.refreshViewports", func() {
 						defer sess.viewportRefreshing.Store(false)
 						sess.refreshViewports(target)
-					}(active)
+					})
 				}
 			}
 		}

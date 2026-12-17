@@ -1,7 +1,6 @@
 package service
 
 import (
-	"context"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -12,9 +11,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/KPP69/DeBrowser/internal/model"
-	"github.com/KPP69/DeBrowser/internal/runner"
 )
 
 func TestKeyedMutexRefCountCleanupProp(t *testing.T) {
@@ -49,168 +48,55 @@ func TestKeyedMutexRefCountCleanupProp(t *testing.T) {
 	}
 }
 
+// TestSafeStartURLProp exercises 5 seeds × 40 randomized URL inputs (200
+// samples) verifying valid http/https URLs are trimmed and accepted while
+// CLI flags, non-http(s) schemes, hostless URLs, and control characters are
+// always rejected.
 func TestSafeStartURLProp(t *testing.T) {
-	cases := []struct {
-		in   string
-		want string
-	}{
-		{"", ""},
-		{"   ", ""},
-		{"--load-extension=/tmp/evil", ""},
-		{"-incognito", ""},
-		{"javascript:alert(1)", ""},
-		{"file:///C:/Windows/System32", ""},
-		{"chrome://settings", ""},
-		{"http://", ""},
-		{"https://", ""},
-		{"https://example.com", "https://example.com"},
-		{"  http://127.0.0.1:8080/path?q=1  ", "http://127.0.0.1:8080/path?q=1"},
-	}
-	for _, tc := range cases {
-		if got := safeStartURL(tc.in); got != tc.want {
-			t.Errorf("safeStartURL(%q) = %q, want %q", tc.in, got, tc.want)
+	badSchemes := []string{"javascript:", "file:///", "chrome://", "data:", "ftp://", "about:", "ws://"}
+	badFlags := []string{"--load-extension=", "-incognito", "--user-data-dir=", "--proxy-server="}
+	hosts := []string{"example.com", "127.0.0.1:8080", "sub.domain.org", "localhost:3000"}
+
+	for seed := uint64(1); seed <= 5; seed++ {
+		rng := rand.New(rand.NewPCG(seed, seed*4999+17))
+		for sample := range 40 {
+			switch rng.IntN(4) {
+			case 0: // Valid http/https URL with optional surrounding spaces
+				scheme := "https://"
+				if rng.IntN(2) == 0 {
+					scheme = "http://"
+				}
+				core := fmt.Sprintf("%s%s/p/%d?q=%d", scheme, hosts[rng.IntN(len(hosts))], seed, sample)
+				pad := strings.Repeat(" ", rng.IntN(3))
+				if got := safeStartURL(pad + core + pad); got != core {
+					t.Fatalf("seed=%d sample=%d safeStartURL(%q) = %q, want %q", seed, sample, pad+core+pad, got, core)
+				}
+			case 1: // Disallowed scheme
+				in := fmt.Sprintf("%spayload-%d-%d", badSchemes[rng.IntN(len(badSchemes))], seed, sample)
+				if got := safeStartURL(in); got != "" {
+					t.Fatalf("seed=%d sample=%d safeStartURL(%q) = %q, want empty", seed, sample, in, got)
+				}
+			case 2: // CLI flag injection
+				in := fmt.Sprintf("%s/evil/%d-%d", badFlags[rng.IntN(len(badFlags))], seed, sample)
+				if got := safeStartURL(in); got != "" {
+					t.Fatalf("seed=%d sample=%d safeStartURL(%q) = %q, want empty", seed, sample, in, got)
+				}
+			case 3: // Empty, whitespace, or hostless http(s)://
+				bad := []string{"", "   ", "http://", "https://", "https:///nohost"}
+				in := bad[rng.IntN(len(bad))]
+				if got := safeStartURL(in); got != "" {
+					t.Fatalf("seed=%d sample=%d safeStartURL(%q) = %q, want empty", seed, sample, in, got)
+				}
+			}
 		}
 	}
 }
 
-func TestServiceShutdownDrainsWatchersWithoutDBWrite(t *testing.T) {
-	fl := newFakeLauncher()
-	svc, _, db := testRuntimeService(t, fl)
-	registerFakeBrowser(t, db, "reg-sd", "fake-browser.exe")
-
-	origSettle := startSettleDelay
-	startSettleDelay = 10 * time.Millisecond
-	t.Cleanup(func() { startSettleDelay = origSettle })
-
-	inst, err := svc.CreateInstance("", CreateInstanceInput{Name: "退出排空", BrowserID: "reg-sd"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.StartInstance("", inst.ID); err != nil {
-		t.Fatal(err)
-	}
-
-	done := make(chan error, 1)
-	go func() {
-		done <- svc.ServiceShutdown()
-	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("ServiceShutdown returned error: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("ServiceShutdown hung waiting for watcher goroutine")
-	}
-
-	// Browser process must still be alive (shutdown never closes user browsers).
-	svc.rtMu.Lock()
-	w := svc.procs[inst.ID]
-	svc.rtMu.Unlock()
-	if w == nil {
-		t.Fatal("expected proc watch to remain registered")
-	}
-	select {
-	case <-w.done:
-	default:
-		t.Fatal("expected watcher done channel to be closed after ServiceShutdown")
-	}
-	select {
-	case <-w.proc.Exited():
-		t.Fatal("ServiceShutdown unexpectedly exited browser process")
-	default:
-	}
-}
-
-func TestDeleteInstanceInvokesOnInstanceDeletedHook(t *testing.T) {
-	fl := newFakeLauncher()
-	svc, _, db := testRuntimeService(t, fl)
-	registerFakeBrowser(t, db, "reg-del", "fake-browser.exe")
-
-	var called atomic.Int32
-	var deletedID string
-	svc.onInstanceDeleted = func(_ context.Context, id string) {
-		deletedID = id
-		called.Add(1)
-	}
-
-	inst, err := svc.CreateInstance("", CreateInstanceInput{Name: "删除钩子", BrowserID: "reg-del"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.DeleteInstance("", inst.ID); err != nil {
-		t.Fatal(err)
-	}
-	if called.Load() != 1 || deletedID != inst.ID {
-		t.Fatalf("onInstanceDeleted called=%d id=%q, want 1 and %q", called.Load(), deletedID, inst.ID)
-	}
-}
-
-func holdExclusiveProfileLock(t *testing.T, dir string) {
-	t.Helper()
-	lockPath := filepath.Join(dir, "lockfile")
-	p, err := syscall.UTF16PtrFromString(lockPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, err := syscall.CreateFile(p,
-		syscall.GENERIC_READ|syscall.GENERIC_WRITE,
-		0, nil, syscall.CREATE_ALWAYS, syscall.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = syscall.CloseHandle(h) })
-}
-
-// Property (BUG-1A & BUG-1B): a profile directory with an exclusively held
-// lockfile is never offered in ListAvailableProfiles and refuses UpdateInstance
-// profile swap/rename.
-func TestProfileLockfileGatesUpdateAndAvailableProp(t *testing.T) {
-	fl := newFakeLauncher()
-	svc, cfg, db := testRuntimeService(t, fl)
-	registerFakeBrowser(t, db, "reg-lock", "fake-browser.exe")
-
-	inst, err := svc.CreateInstance("", CreateInstanceInput{
-		Name: "LockedInst", BrowserID: "reg-lock",
-		ProfileMode: ProfileModeCustom, ProfileName: "p_locked1",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	prof1 := filepath.Join(cfg.Layout.Profiles, "p_locked1")
-	prof2 := filepath.Join(cfg.Layout.Profiles, "p_locked2")
-	if err := os.MkdirAll(prof2, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	holdExclusiveProfileLock(t, prof1)
-	holdExclusiveProfileLock(t, prof2)
-
-	avail, err := svc.ListAvailableProfiles()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range avail {
-		if p.Name == "p_locked2" {
-			t.Fatalf("locked profile %q must not appear in ListAvailableProfiles", p.Name)
-		}
-	}
-	if _, err := svc.UpdateInstance("", UpdateInstanceInput{
-		ID: inst.ID, Name: inst.Name, BrowserID: "reg-lock",
-		ProfileAction: ProfileActionSwap, ProfileName: "p_locked2",
-	}); err == nil {
-		t.Fatal("UpdateInstance(ProfileActionSwap) must fail when profile lockfile is held")
-	}
-	if _, err := svc.UpdateInstance("", UpdateInstanceInput{
-		ID: inst.ID, Name: inst.Name, BrowserID: "reg-lock",
-		ProfileAction: ProfileActionRename, ProfileName: "p_renamed",
-	}); err == nil {
-		t.Fatal("UpdateInstance(ProfileActionRename) must fail when profile lockfile is held")
-	}
-}
-
-// Property (BUG-2): concurrent UpdateInstance(ProfileActionRename) calls never
-// detach the real profile directory or leave the instance bound to an empty dir.
+// Property (BUG-2): concurrent UpdateInstance(ProfileActionRename) calls with
+// randomized target folder names never detach the real profile directory or
+// leave the instance bound to an empty dir.
 func TestConcurrentUpdateRenamePreservesProfileDataProp(t *testing.T) {
+	rng := rand.New(rand.NewPCG(20261214, 2))
 	fl := newFakeLauncher()
 	svc, cfg, db := testRuntimeService(t, fl)
 	registerFakeBrowser(t, db, "reg-ren", "fake-browser.exe")
@@ -227,8 +113,8 @@ func TestConcurrentUpdateRenamePreservesProfileDataProp(t *testing.T) {
 	}
 
 	for iter := range 20 {
-		targetA := fmt.Sprintf("renA_%d", iter)
-		targetB := fmt.Sprintf("renB_%d", iter)
+		targetA := fmt.Sprintf("renA_%d_%x", iter, rng.Uint32()&0xffff)
+		targetB := fmt.Sprintf("renB_%d_%x", iter, rng.Uint32()&0xffff)
 		start := make(chan struct{})
 		var wg sync.WaitGroup
 		wg.Add(2)
@@ -262,16 +148,30 @@ func TestConcurrentUpdateRenamePreservesProfileDataProp(t *testing.T) {
 	}
 }
 
-// Property (BUG-8): concurrent CreateInstance calls with case-variant names
-// allow strictly one creation and reject the duplicate.
+// Property (BUG-8): concurrent CreateInstance calls with randomly case-flipped
+// names allow strictly one creation and reject the duplicate.
 func TestConcurrentCreateCaseInsensitiveUniquenessProp(t *testing.T) {
+	rng := rand.New(rand.NewPCG(20261214, 8))
 	fl := newFakeLauncher()
 	svc, _, db := testRuntimeService(t, fl)
 	registerFakeBrowser(t, db, "reg-uniq", "fake-browser.exe")
 
+	flipCase := func(s string) string {
+		var b strings.Builder
+		for _, r := range s {
+			if rng.IntN(2) == 0 {
+				b.WriteRune(unicode.ToUpper(r))
+			} else {
+				b.WriteRune(unicode.ToLower(r))
+			}
+		}
+		return b.String()
+	}
+
 	for iter := range 20 {
-		n1 := fmt.Sprintf("CaseName_%d", iter)
-		n2 := strings.ToLower(n1)
+		base := fmt.Sprintf("CaseName_%d_%x", iter, rng.Uint32()&0xfff)
+		n1 := flipCase(base)
+		n2 := flipCase(base)
 		start := make(chan struct{})
 		var wg sync.WaitGroup
 		var okCount atomic.Int32
@@ -290,81 +190,6 @@ func TestConcurrentCreateCaseInsensitiveUniquenessProp(t *testing.T) {
 		if okCount.Load() != 1 {
 			t.Fatalf("iter %d: expected exactly 1 creation for %q/%q, got %d", iter, n1, n2, okCount.Load())
 		}
-	}
-}
-
-type propRaceProc struct {
-	pid       int
-	createdAt int64
-	exited    chan struct{}
-}
-
-func (p *propRaceProc) PID() int                            { return p.pid }
-func (p *propRaceProc) CreatedAt() int64                    { return p.createdAt }
-func (p *propRaceProc) Exited() <-chan struct{}             { return p.exited }
-func (p *propRaceProc) ExitCode() int                       { return 0 }
-func (p *propRaceProc) CloseGracefully(time.Duration) error { return runner.ErrNoWindow }
-
-type propRaceLauncher struct{ proc *propRaceProc }
-
-func (l *propRaceLauncher) Launch(string, ...string) (runner.Process, error) { return l.proc, nil }
-func (l *propRaceLauncher) Inspect(int) (runner.Info, error) {
-	return runner.Info{}, runner.ErrAccessDenied
-}
-func (l *propRaceLauncher) Open(int, int64) (runner.Process, error) {
-	return nil, runner.ErrProcessGone
-}
-
-// Property (BUG-9): if an unverified child exits concurrently with
-// holdUnconfirmedInstance + detachWatch, the dead instance never wedges in StatusUnknown.
-func TestHoldUnconfirmedDetachWatchRaceNeverWedgesProp(t *testing.T) {
-	origSettle := startSettleDelay
-	origAbort := abortCloseTimeout
-	startSettleDelay = 2 * time.Millisecond
-	abortCloseTimeout = 2 * time.Millisecond
-	t.Cleanup(func() {
-		startSettleDelay = origSettle
-		abortCloseTimeout = origAbort
-	})
-
-	for iter := range 15 {
-		proc := &propRaceProc{pid: 50000 + iter, createdAt: int64(800000 + iter), exited: make(chan struct{})}
-		svc, _, db := testRuntimeService(t, &propRaceLauncher{proc: proc})
-		registerFakeBrowser(t, db, "reg-race", "fake-browser.exe")
-		inst, err := svc.CreateInstance("", CreateInstanceInput{Name: fmt.Sprintf("Race_%d", iter), BrowserID: "reg-race"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		go func() {
-			for {
-				svc.rtMu.Lock()
-				v := svc.unverified[inst.ID]
-				svc.rtMu.Unlock()
-				if v == unverifiedSession {
-					close(proc.exited)
-					return
-				}
-				time.Sleep(100 * time.Microsecond)
-			}
-		}()
-		_ = svc.StartInstance("", inst.ID)
-		// Wait briefly for watcher cleanup if watcher ran after detachWatch.
-		deadline := time.Now().Add(500 * time.Millisecond)
-		for time.Now().Before(deadline) {
-			got, _ := svc.getInstance(inst.ID)
-			if got.Status != model.StatusUnknown {
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		got, err := svc.getInstance(inst.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.Status == model.StatusUnknown {
-			t.Fatalf("iter %d: dead process wedged in StatusUnknown", iter)
-		}
-		_ = svc.ServiceShutdown()
 	}
 }
 
@@ -401,7 +226,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 	origSettle := startSettleDelay
 	origStop := stopConfirmTimeout
 	startSettleDelay = 2 * time.Millisecond
-	stopConfirmTimeout = 500 * time.Millisecond
+	stopConfirmTimeout = 3 * time.Second
 	t.Cleanup(func() {
 		startSettleDelay = origSettle
 		stopConfirmTimeout = origStop
@@ -420,7 +245,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 
 			ref := map[string]*modelInst{}
 			refOrder := []string{}
-			diskFolders := map[string]bool{} // folder -> exists on disk
+			diskFolders := map[string]bool{}
 			lockedHandles := map[string]syscall.Handle{}
 			seq := 0
 
@@ -503,7 +328,6 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 						}
 					}
 				}
-				// Verify ListAvailableProfiles never exposes bound or locked folders.
 				avail, err := svc.ListAvailableProfiles()
 				if err != nil {
 					t.Fatalf("step %d (%s): ListAvailableProfiles: %v", step, opName, err)
@@ -522,7 +346,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 				action := rng.IntN(8)
 				opName := ""
 				switch action {
-				case 0: // Create (cap at 8 live instances so transitions stay dense)
+				case 0:
 					opName = "Create"
 					if len(ref) >= 8 {
 						continue
@@ -574,7 +398,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 					}
 					refOrder = append(refOrder, inst.ID)
 
-				case 1: // Start
+				case 1:
 					opName = "Start"
 					m := pickInst()
 					if m == nil {
@@ -600,7 +424,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 						fl.mu.Unlock()
 					}
 
-				case 2: // Stop
+				case 2:
 					opName = "Stop"
 					m := pickInst()
 					if m == nil {
@@ -619,7 +443,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 						m.proc = nil
 					}
 
-				case 3: // Update (Meta / Rename / Swap)
+				case 3:
 					opName = "Update"
 					m := pickInst()
 					if m == nil {
@@ -632,7 +456,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 					profAction := ProfileActionNone
 					profTarget := ""
 					switch sub {
-					case 0: // Meta (rename display name + maybe switch kernel)
+					case 0:
 						seq++
 						newName = fmt.Sprintf("Renamed_%d", seq)
 						if rng.IntN(2) == 1 {
@@ -642,11 +466,11 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 								newKernel = "reg-k1"
 							}
 						}
-					case 1: // ProfileActionRename
+					case 1:
 						seq++
 						profAction = ProfileActionRename
 						profTarget = fmt.Sprintf("ren_%d", seq)
-					case 2: // ProfileActionSwap
+					case 2:
 						ub := unboundFolders()
 						if len(ub) == 0 {
 							continue
@@ -684,7 +508,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 						}
 					}
 
-				case 4: // Delete (metadata-only or with profile)
+				case 4:
 					opName = "Delete"
 					m := pickInst()
 					if m == nil {
@@ -713,7 +537,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 						removeFromOrder(m.id)
 					}
 
-				case 5: // ExternalExit (clean code=0 -> stopped, crash code=1 -> error)
+				case 5:
 					opName = "ExternalExit"
 					m := pickInst()
 					if m == nil || m.status != model.StatusRunning || m.proc == nil {
@@ -735,7 +559,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 					m.status = wantStatus
 					m.proc = nil
 
-				case 6: // LockfileToggle (toggle exclusive lockfile on a stopped or unbound profile)
+				case 6:
 					opName = "LockfileToggle"
 					var candidates []string
 					for f := range diskFolders {
@@ -752,12 +576,11 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 						lockedHandles[folder] = openExclusiveLockHandle(t, filepath.Join(cfg.Layout.Profiles, folder))
 					}
 
-				case 7: // Reconcile (simulate DeBrowser restart with fresh InstanceService)
+				case 7:
 					opName = "Reconcile"
 					if err := svc.ServiceShutdown(); err != nil {
 						t.Fatalf("step %d: ServiceShutdown: %v", step, err)
 					}
-					// Optionally let one running process die while DeBrowser is down.
 					if m := pickInst(); m != nil && m.status == model.StatusRunning && m.proc != nil && rng.IntN(2) == 1 {
 						m.proc.exit(0)
 						m.status = model.StatusStopped

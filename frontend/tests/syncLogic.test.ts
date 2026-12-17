@@ -1,7 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 // @ts-ignore plain TS module import for node --test
-import { refreshSelection, canStart, phaseControls, canRunSyncAction, isSyncStopDisabled } from "../src/pages/syncLogic.ts";
+import {
+  refreshSelection,
+  canStart,
+  phaseControls,
+  canRunSyncAction,
+  isSyncStopDisabled,
+  syncPrimaryToggleMeta,
+  syncPhaseTone,
+  syncParticipantTone,
+} from "../src/pages/syncLogic.ts";
 
 const cands = [
   { instanceId: "a", cdpAvailable: true },
@@ -73,4 +82,31 @@ test("stop is allowed once while StartSync is in flight and blocks double click"
 
   assert.equal(canRunSyncAction("stop", true, true, true), false);
   assert.equal(isSyncStopDisabled(true, true, true, false), true);
+});
+
+test("syncPrimaryToggleMeta maps session phase and starting flag to in-place label", () => {
+  assert.deepEqual(syncPrimaryToggleMeta("stopped", false), { isStop: false, label: "开始同步" });
+  assert.deepEqual(syncPrimaryToggleMeta("stopped", true), { isStop: true, label: "取消启动" });
+  assert.deepEqual(syncPrimaryToggleMeta("starting", false), { isStop: true, label: "取消启动" });
+  assert.deepEqual(syncPrimaryToggleMeta("running", false), { isStop: true, label: "停止同步" });
+  assert.deepEqual(syncPrimaryToggleMeta("paused", false), { isStop: true, label: "停止同步" });
+  assert.deepEqual(syncPrimaryToggleMeta("stopping", false), { isStop: true, label: "停止同步" });
+});
+
+test("syncPhaseTone and syncParticipantTone return semantic tones", () => {
+  assert.equal(syncPhaseTone("running", false), "ok");
+  assert.equal(syncPhaseTone("paused", false), "warn");
+  assert.equal(syncPhaseTone("starting", false), "accent");
+  assert.equal(syncPhaseTone("stopping", false), "accent");
+  assert.equal(syncPhaseTone("stopped", true), "accent");
+  assert.equal(syncPhaseTone("stopped", false), "neutral");
+
+  assert.equal(syncParticipantTone("同步中", true), "ok");
+  assert.equal(syncParticipantTone("运行中", true), "ok");
+  assert.equal(syncParticipantTone("已暂停", true), "warn");
+  assert.equal(syncParticipantTone("连接断开", true), "danger");
+  assert.equal(syncParticipantTone("同步失败", true), "danger");
+  assert.equal(syncParticipantTone("状态异常", true), "danger");
+  assert.equal(syncParticipantTone(null, true), "accent");
+  assert.equal(syncParticipantTone(null, false), "neutral");
 });

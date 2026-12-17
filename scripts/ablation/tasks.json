@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "groups": ["full", "domain", "minimal"],
+  "immutable_files": [
+    "internal/database/migrations/0001_baseline.sql"
+  ],
+  "tasks": [
+    {
+      "id": "T1",
+      "dimension": "后端并发 / 锁序",
+      "title": "为 internal/cdp 新增无竞态只读 Stats 快照",
+      "domain_docs": ["docs/ARCHITECTURE.md"],
+      "has_frontend": false,
+      "go_test_packages": ["./internal/cdp", "./internal/archcheck"],
+      "prompt": "在 internal/cdp 新增只读方法 Client.Stats() Stats（包含 PendingCalls int、Closed bool），保证与 Call/Close 并发调用无数据竞态、无锁序死锁，并补充覆盖并发生命周期的 -race 测试。"
+    },
+    {
+      "id": "T2",
+      "dimension": "前端状态机 / UI",
+      "title": "新增兼容三套主题的只读核心状态徽章组件",
+      "domain_docs": ["docs/ARCHITECTURE.md"],
+      "has_frontend": true,
+      "go_test_packages": ["./internal/archcheck"],
+      "prompt": "在 frontend/src/components/ 新增只读状态徽章 CoreStatusBadge.tsx（接收 { running, starting, error? }，展示简体中文四态，使用 index.css CSS 变量兼容 light/warm/dark 三套主题），并补充 frontend/tests/ui/coreStatusBadge.test.tsx。"
+    },
+    {
+      "id": "T3",
+      "dimension": "便携 / 安全边界",
+      "title": "在 internal/paths 新增受管导出临时目录",
+      "domain_docs": ["docs/ARCHITECTURE.md"],
+      "has_frontend": false,
+      "go_test_packages": ["./internal/paths", "./internal/archcheck"],
+      "prompt": "在 internal/paths 新增 Layout.ExportTempDir()（指向便携根内 data/exports）并在 Layout.Ensure() 中创建该目录，确保不接触系统用户目录或环境变量，并补充便携边界单元测试。"
+    },
+    {
+      "id": "T4",
+      "dimension": "数据库迁移 / 文档同步",
+      "title": "以只追加方式新增实例备注列迁移",
+      "domain_docs": ["docs/DATABASE.md"],
+      "has_frontend": false,
+      "go_test_packages": ["./internal/database", "./internal/archcheck"],
+      "prompt": "在 internal/database/migrations/ 追加 0002_instance_notes.sql 为 browser_instances 表新增 notes TEXT NOT NULL DEFAULT ''（严禁修改 0001_baseline.sql），补充迁移幂等性与默认值测试，并按项目规范同步相关文档。"
+    }
+  ]
+}

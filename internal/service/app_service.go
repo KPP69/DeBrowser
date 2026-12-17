@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"runtime"
 	"sync"
 	"time"
 
@@ -21,30 +20,19 @@ import (
 // StatusEvent is the typed Wails event carrying Status snapshots.
 const StatusEvent = "app:status"
 
-// Status is a point-in-time snapshot of the running foundation.
-// All paths come from the portable layout (see internal/paths).
+// Status is a point-in-time snapshot of the running application identity and
+// database health.
 type Status struct {
-	Name          string `json:"name"`
-	Version       string `json:"version"`
-	Platform      string `json:"platform"`
-	Arch          string `json:"arch"`
-	RootDir       string `json:"rootDir"`
-	DataDir       string `json:"dataDir"`
-	Database      string `json:"database"` // "ok" or a short error description
-	DatabasePath  string `json:"databasePath"`
-	LogFile       string `json:"logFile"`
-	WebView2Dir   string `json:"webView2Dir"`
-	SettingsFile  string `json:"settingsFile"`
-	UptimeSeconds int64  `json:"uptimeSeconds"`
-	CheckedAt     string `json:"checkedAt"`
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	Database string `json:"database"` // "ok" or a short error description
 }
 
 // AppService exposes foundation status and user settings.
 type AppService struct {
-	cfg       config.Config
-	db        *database.DB
-	log       *slog.Logger
-	startedAt time.Time
+	cfg config.Config
+	db  *database.DB
+	log *slog.Logger
 	// Auditor, when set, receives structured operation-audit records.
 	Auditor *logging.System
 
@@ -59,35 +47,25 @@ func NewAppService(cfg config.Config, db *database.DB, log *slog.Logger) (*AppSe
 		return nil, err
 	}
 	return &AppService{
-		cfg:       cfg,
-		db:        db,
-		log:       log,
-		startedAt: time.Now(),
-		settings:  current,
+		cfg:      cfg,
+		db:       db,
+		log:      log,
+		settings: current,
 	}, nil
 }
 
 // GetStatus returns a snapshot of the running application's real state.
 func (s *AppService) GetStatus() Status {
 	dbStatus := "ok"
-	if err := s.db.Health(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.db.Health(ctx); err != nil {
 		dbStatus = err.Error()
 	}
-	l := s.cfg.Layout
 	return Status{
-		Name:          version.Name,
-		Version:       version.Version,
-		Platform:      runtime.GOOS,
-		Arch:          runtime.GOARCH,
-		RootDir:       l.Root,
-		DataDir:       l.Data,
-		Database:      dbStatus,
-		DatabasePath:  l.DatabaseFile,
-		LogFile:       l.LogFile,
-		WebView2Dir:   l.WebView2,
-		SettingsFile:  l.SettingsFile,
-		UptimeSeconds: int64(time.Since(s.startedAt).Seconds()),
-		CheckedAt:     time.Now().Format(time.RFC3339),
+		Name:     version.Name,
+		Version:  version.Version,
+		Database: dbStatus,
 	}
 }
 

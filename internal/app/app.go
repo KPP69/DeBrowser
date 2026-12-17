@@ -40,19 +40,8 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{cancel: cancel, log: log}
 
-	// The log export asks where to save through the native
-	// save-file dialog; the picker lives here so the service layer
-	// stays free of GUI dependencies.
-	dataService.SavePathPicker = func(defaultName string) (string, error) {
-		dlg := application.Get().Dialog.SaveFile()
-		dlg.SetFilename(defaultName)
-		dlg.AddFilter("ZIP 压缩包", "*.zip")
-		dlg.CanCreateDirectories(true)
-		return dlg.PromptForSingleSelection()
-	}
-
 	// Manual browser registration picks an executable through the
-	// native open-file dialog (Stage 9A). Registration is a pure
+	// native open-file dialog. Registration is a pure
 	// path record: no verification happens anywhere — not in the
 	// picker and not in the service.
 	browserService.ExecutablePicker = func() (string, error) {

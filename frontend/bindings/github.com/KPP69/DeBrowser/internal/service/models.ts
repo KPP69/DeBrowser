@@ -61,18 +61,6 @@ export interface BrowserView {
 }
 
 /**
- * CategoryView is the live on-disk view of one log category.
- */
-export interface CategoryView {
-    "category": string;
-    "files": number;
-    "fileNames": string[] | null;
-    "bytes": number;
-    "retentionDays": number;
-    "cleanupErrors": number;
-}
-
-/**
  * ClientEventInput is one client-side record sent by the frontend.
  */
 export interface ClientEventInput {
@@ -119,72 +107,20 @@ export interface CreateLibraryNodeInput {
 }
 
 /**
- * DataView is the snapshot shown on the data-management page.
+ * DataView is the storage and logging snapshot shown on the settings page.
  */
 export interface DataView {
     "appName": string;
     "appVersion": string;
-    "schemaVersion": number;
     "databaseStatus": string;
-    "uptimeSeconds": number;
-    "dataDir": string;
     "databaseBytes": number;
+    "profilesBytes": number;
     "instanceCount": number;
-    "logDir": string;
-    "categories": CategoryView[] | null;
-    "lastExport": ExportSummary | null;
     "logCapacityLimitBytes": number;
     "logUsedBytes": number;
     "logRemainingBytes": number;
     "logWriteErrors": number;
-}
-
-/**
- * ExportResult reports the outcome of an export request.
- */
-export interface ExportResult {
-    "cancelled": boolean;
-    "path": string;
-    "files": number;
-    "bytes": number;
-}
-
-/**
- * ExportSummary describes a completed export.
- */
-export interface ExportSummary {
-    "at": string;
-    "path": string;
-    "files": number;
-    "bytes": number;
-}
-
-/**
- * LogCapacityView is the capacity state shown by the UI.
- */
-export interface LogCapacityView {
-    "limitBytes": number;
-    "usedBytes": number;
-    "remainingBytes": number;
-}
-
-/**
- * LogExportInfo is the live date range of one export category on disk.
- */
-export interface LogExportInfo {
-    "category": string;
-    "hasRecords": boolean;
-
-    /**
-     * YYYY-MM-DD, local
-     */
-    "earliestDate": string;
-
-    /**
-     * YYYY-MM-DD, local
-     */
-    "latestDate": string;
-    "recordCount": number;
+    "logHasCleanupErrors": boolean;
 }
 
 /**
@@ -201,7 +137,6 @@ export interface NodeTestResultView {
  */
 export interface NodeView {
     "id": string;
-    "sourceId": string;
     "sourceName": string;
     "name": string;
     "type": string;
@@ -220,27 +155,17 @@ export interface SourceView {
 }
 
 /**
- * Status is a point-in-time snapshot of the running foundation.
- * All paths come from the portable layout (see internal/paths).
+ * Status is a point-in-time snapshot of the running application identity and
+ * database health.
  */
 export interface Status {
     "name": string;
     "version": string;
-    "platform": string;
-    "arch": string;
-    "rootDir": string;
-    "dataDir": string;
 
     /**
      * "ok" or a short error description
      */
     "database": string;
-    "databasePath": string;
-    "logFile": string;
-    "webView2Dir": string;
-    "settingsFile": string;
-    "uptimeSeconds": number;
-    "checkedAt": string;
 }
 
 /**
@@ -264,7 +189,6 @@ export interface SyncCandidate {
     "name": string;
     "kernelName": string;
     "running": boolean;
-    "verified": boolean;
     "cdpAvailable": boolean;
     "reason": string;
 }
@@ -282,7 +206,6 @@ export interface SyncInstanceResult {
     "status": string;
     "added": number;
     "skipped": number;
-    "failed": number;
     "reason": string;
 }
 
@@ -328,14 +251,7 @@ export interface SyncStateView {
      */
     "phaseCode": string;
     "masterId": string;
-    "masterName": string;
     "participants": SyncParticipantView[] | null;
-
-    /**
-     * MirrorActive reports whether master window mirroring is
-     * running this session.
-     */
-    "mirrorActive": boolean;
 }
 
 /**

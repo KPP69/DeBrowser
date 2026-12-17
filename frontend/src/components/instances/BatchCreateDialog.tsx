@@ -57,11 +57,9 @@ export default function BatchCreateDialog({
         <div>
           <label className={labelCls}>创建数量（必填，一次最多 {maxCount} 个）</label>
           <input
-            className={inputCls}
-            type="number"
-            min={1}
-            max={maxCount}
-            step={1}
+            className={`${inputCls} font-mono tabular-nums`}
+            type="text"
+            inputMode="numeric"
             value={batchCreate.count}
             onChange={(e) => onChange({ ...batchCreate, count: e.target.value })}
           />

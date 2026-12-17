@@ -208,11 +208,12 @@ test("actions column uses 3-part layout (primary button, aria-hidden divider, se
       assert.equal(primary.tagName, "BUTTON");
       if (idx === 0) {
         assert.ok(primary.className.includes("bg-(--accent-soft)") && primary.className.includes("text-(--accent)"));
-        assert.ok(primary.className.includes("color-mix(in_srgb,var(--accent)_30%,transparent)"));
-        assert.ok(primary.className.includes("enabled:hover:border-(--accent)"));
+        assert.ok(primary.className.includes("color-mix(in_srgb,var(--accent)_28%,transparent)"));
+        assert.ok(primary.className.includes("enabled:hover:bg-[color-mix(in_srgb,var(--accent)_18%,var(--panel-bg))]"));
       } else {
         assert.ok(primary.className.includes("bg-(--danger-bg)") && primary.className.includes("text-(--danger)"));
-        assert.ok(primary.className.includes("border-(--danger-border)") && primary.className.includes("enabled:hover:border-(--danger)"));
+        assert.ok(primary.className.includes("border-(--danger-border)"));
+        assert.ok(primary.className.includes("enabled:hover:bg-[color-mix(in_srgb,var(--danger)_18%,var(--panel-bg))]"));
       }
 
       assert.equal(divider.tagName, "SPAN");
@@ -222,10 +223,11 @@ test("actions column uses 3-part layout (primary button, aria-hidden divider, se
       assert.equal(secondaryGroup.tagName, "DIV");
       assert.ok(secondaryGroup.className.includes("inline-flex") && secondaryGroup.className.includes("items-center") && secondaryGroup.className.includes("gap-3"));
       assert.equal(secondaryGroup.children.length, 2, "secondary group must wrap edit and delete buttons");
-      for (const secBtn of [...secondaryGroup.children]) {
-        assert.equal(secBtn.tagName, "BUTTON");
-        assert.ok(secBtn.className.includes("h-7") && secBtn.className.includes("w-7") && secBtn.className.includes("bg-(--input-bg)") && secBtn.className.includes("border-(--border)"));
-      }
+      const [editBtn, deleteBtn] = [...secondaryGroup.children];
+      assert.equal(editBtn.tagName, "BUTTON");
+      assert.ok(editBtn.className.includes("h-7") && editBtn.className.includes("w-7") && editBtn.className.includes("text-(--text-dim)"));
+      assert.equal(deleteBtn.tagName, "BUTTON");
+      assert.ok(deleteBtn.className.includes("h-7") && deleteBtn.className.includes("w-7") && deleteBtn.className.includes("enabled:hover:bg-(--danger-bg)"));
     }
   } finally {
     cleanup(root, container);

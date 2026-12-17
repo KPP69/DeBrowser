@@ -47,15 +47,6 @@ func (s *System) TotalBytes() int64 {
 	return total
 }
 
-// RemainingBytes returns limit - used, floored at 0.
-func (s *System) RemainingBytes() int64 {
-	rem := s.CapacityLimit() - s.TotalBytes()
-	if rem < 0 {
-		return 0
-	}
-	return rem
-}
-
 // SetCapacityLimit validates and installs a new total capacity and
 // enforces it immediately by deleting the oldest archived log files
 // when current usage exceeds the limit.
@@ -102,7 +93,7 @@ func (s *System) enforceCapacity(wait bool) error {
 	var closed []closedFile
 	for _, cat := range []Category{CategoryRun, CategoryOperation, CategoryError} {
 		w := s.writers[cat]
-		files, _, _ := w.stats()
+		files, _ := w.stats()
 		cur := w.currentName()
 		for _, f := range files {
 			if f.name == cur {
@@ -138,6 +129,10 @@ func (s *System) enforceCapacity(wait bool) error {
 	return nil
 }
 
+const cleanupErrThrottle = 60 * time.Second
+
+var removeLogFile = os.Remove
+
 // enforceThrottled is the writers' write-threshold callback: it
 // enforces capacity at most once per second and only when over
 // the limit, so steady-state writing pays one directory scan.
@@ -151,7 +146,26 @@ func (s *System) enforceThrottled() {
 	s.lastEnforce = now
 	s.capMu.Unlock()
 	if s.TotalBytes() > s.CapacityLimit() {
-		_ = s.enforceCapacity(false)
+		if err := s.enforceCapacity(false); err != nil {
+			s.reportCleanupErr(err)
+		}
+	}
+}
+
+func (s *System) reportCleanupErr(err error) {
+	now := time.Now()
+	s.capMu.Lock()
+	shouldLog := s.lastCleanupErrAt.IsZero() || now.Sub(s.lastCleanupErrAt) >= cleanupErrThrottle
+	if shouldLog {
+		s.lastCleanupErrAt = now
+	}
+	out := s.errOut
+	s.capMu.Unlock()
+	if shouldLog {
+		if out == nil {
+			out = os.Stderr
+		}
+		_, _ = fmt.Fprintf(out, "logging: background capacity cleanup failed: %v\n", err)
 	}
 }
 
@@ -171,11 +185,10 @@ func (w *categoryWriter) deleteClosed(name string) (bool, error) {
 	if w.closed || name == w.curName {
 		return false, nil
 	}
-	if err := os.Remove(filepath.Join(w.dir, name)); err != nil {
+	if err := removeLogFile(filepath.Join(w.dir, name)); err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
 		}
-		w.cleanupErr = err
 		w.cleanupErrN++
 		return false, err
 	}

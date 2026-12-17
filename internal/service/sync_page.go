@@ -10,6 +10,7 @@ import (
 
 	"github.com/KPP69/DeBrowser/internal/capture"
 	"github.com/KPP69/DeBrowser/internal/cdp"
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 )
 
 const syncWorldName = "debrowser-sync"
@@ -259,7 +260,8 @@ func (t *pageTracker) attach(ctx context.Context, targetID string) (err error) {
 		}
 	}
 	if t.onReady != nil {
-		go t.onReady(targetID)
+		onReady := t.onReady
+		lifecycle.SafeGo(nil, "sync.pageOnReady", func() { onReady(targetID) })
 	}
 	return nil
 }

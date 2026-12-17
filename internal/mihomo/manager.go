@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 )
 
 // CoreVersion is the pinned official Mihomo release.
@@ -93,6 +95,12 @@ func sha256FileHex(path string) (string, error) {
 // missing one is downloaded from the official release and
 // verified twice (artifact hash, then executable hash) before
 // it lands.
+var ensureBinaryFn = EnsureBinary
+
+// readinessPollInterval is the delay between control-API readiness probes;
+// overridden in tests for deterministic cancellation/exit timing checks.
+var readinessPollInterval = 250 * time.Millisecond
+
 func EnsureBinary(ctx context.Context, workdir string) error {
 	_, asset, ok := releaseURL()
 	if !ok {
@@ -232,7 +240,7 @@ func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client)
 		return nil
 	}
 	m.clearExited()
-	if err := EnsureBinary(ctx, m.workdir); err != nil {
+	if err := ensureBinaryFn(ctx, m.workdir); err != nil {
 		return err
 	}
 	cfg := filepath.Join(m.workdir, "config.yaml")
@@ -264,14 +272,14 @@ func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client)
 	m.err = nil
 	m.logFile = logFile
 	m.mu.Unlock()
-	go func() {
+	lifecycle.SafeGo(nil, "mihomo.waitChild", func() {
 		err := child.Wait()
 		m.mu.Lock()
 		m.err = err
 		m.mu.Unlock()
 		_ = logFile.Close()
 		close(done)
-	}()
+	})
 	// Readiness: poll the control API until it answers, the
 	// child exits, or the caller's context ends.
 	deadline := time.Now().Add(15 * time.Second)
@@ -294,7 +302,17 @@ func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client)
 			_ = m.stopLocked()
 			return fmt.Errorf("Mihomo 核心在 15 秒内没有就绪，详情见核心日志 core.log")
 		}
-		time.Sleep(250 * time.Millisecond)
+		timer := time.NewTimer(readinessPollInterval)
+		select {
+		case <-done:
+			timer.Stop()
+			return fmt.Errorf("Mihomo 核心启动后立即退出（%v），详情见核心日志 core.log", m.WaitErr())
+		case <-ctx.Done():
+			timer.Stop()
+			_ = m.stopLocked()
+			return ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
 

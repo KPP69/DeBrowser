@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/cdp"
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 	"github.com/KPP69/DeBrowser/internal/winmgr"
 )
 
@@ -295,7 +296,7 @@ func (sess *syncSession) refreshActive() {
 	sess.forEachFollower(func(w *followerWorker) {
 		w.enqueue(PageEvent{Kind: "targetactivated", Source: active})
 	})
-	go sess.refreshViewports(active)
+	lifecycle.SafeGo(nil, "sync.refreshViewports", func() { sess.refreshViewports(active) })
 }
 
 func (sess *syncSession) hasMirrorHWND() bool {

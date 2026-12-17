@@ -2,8 +2,8 @@ package service
 
 import (
 	"log/slog"
-	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/database"
@@ -36,22 +36,13 @@ func testService(t *testing.T) *AppService {
 	return svc
 }
 
-func TestGetStatusReportsPortablePaths(t *testing.T) {
+func TestGetStatusReportsIdentityAndDBHealth(t *testing.T) {
 	svc := testService(t)
 	st := svc.GetStatus()
 	if st.Database != "ok" {
 		t.Errorf("database = %q, want ok", st.Database)
 	}
-	if st.RootDir == "" || st.WebView2Dir != filepath.Join(st.RootDir, "webview2-data") {
-		t.Errorf("unexpected paths: root=%s webview2=%s", st.RootDir, st.WebView2Dir)
-	}
-	if st.DatabasePath != filepath.Join(st.RootDir, "data", "debrowser.db") {
-		t.Errorf("database path = %s", st.DatabasePath)
-	}
-	if st.DataDir != filepath.Join(st.RootDir, "data") {
-		t.Errorf("data dir = %s", st.DataDir)
-	}
-	if st.Version == "" || st.Name != "DeBrowser" || st.Platform == "" || st.Arch == "" {
+	if st.Version == "" || st.Name != "DeBrowser" {
 		t.Errorf("identity = %+v", st)
 	}
 }
@@ -79,5 +70,21 @@ func TestSettingsDefaultsAndThemePersistence(t *testing.T) {
 	}
 	if _, err := svc.SaveTheme("", "neon"); err == nil {
 		t.Error("SaveTheme accepted an unsupported theme")
+	}
+}
+
+func TestGetStatusHealthCheckReportsClosedDBAndBoundsLatency(t *testing.T) {
+	svc := testService(t)
+	if err := svc.db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
+	start := time.Now()
+	st := svc.GetStatus()
+	elapsed := time.Since(start)
+	if st.Database == "ok" || st.Database == "" {
+		t.Fatalf("database status = %q, want error description after DB close", st.Database)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("GetStatus took %v, exceeded 2s health timeout", elapsed)
 	}
 }

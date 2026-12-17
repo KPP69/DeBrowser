@@ -1,8 +1,8 @@
 /** @jsxRuntime automatic */
 import { useState } from "react";
-import { Loader2 } from "lucide-react";
 import { Modal } from "../Modal";
-import { btnPrimary, btnSecondary, inputCls, labelCls, modeButtonCls, modeGroupCls } from "../../lib/uiStyles";
+import { Button, SegmentedControl, type SegmentedOption } from "../ui";
+import { inputCls, labelCls } from "../../lib/uiStyles";
 import { errText } from "../../lib/errors";
 
 export type AddSourceTab = "subscription" | "file";
@@ -15,7 +15,10 @@ export interface AddSourceDialogProps {
   onSubmit: (tab: AddSourceTab, name: string, url: string) => Promise<void>;
 }
 
-const TABS: [AddSourceTab, string][] = [["subscription", "添加订阅"], ["file", "本地添加"]];
+const TAB_OPTIONS: readonly SegmentedOption<AddSourceTab>[] = [
+  { value: "subscription", label: "添加订阅" },
+  { value: "file", label: "本地添加" },
+];
 
 export default function AddSourceDialog({ open, busy, submitting, onClose, onSubmit }: AddSourceDialogProps) {
   const [tab, setTab] = useState<AddSourceTab>("subscription");
@@ -43,20 +46,18 @@ export default function AddSourceDialog({ open, busy, submitting, onClose, onSub
       onSubmit={() => { if (!busy) void submit(); }}
       footer={
         <>
-          <button type="button" className={btnSecondary} disabled={busy} onClick={onClose}>取消</button>
-          <button type="button" className={btnPrimary} disabled={busy} onClick={() => void submit()}>
-            {submitting ? <Loader2 size={15} className="animate-spin" /> : null} 添加
-          </button>
+          <Button variant="secondary" size="md" disabled={busy} onClick={onClose}>取消</Button>
+          <Button variant="primary" size="md" loading={submitting} disabled={busy} onClick={() => void submit()}>
+            添加
+          </Button>
         </>
       }
     >
-      <div className={modeGroupCls}>
-        {TABS.map(([t, label]) => (
-          <button key={t} type="button" className={modeButtonCls(tab === t)} onClick={() => { setTab(t); setError(null); }}>
-            {label}
-          </button>
-        ))}
-      </div>
+      <SegmentedControl
+        options={TAB_OPTIONS}
+        value={tab}
+        onChange={(t) => { setTab(t); setError(null); }}
+      />
       <div className="mt-4 space-y-3">
         <div>
           <label className={labelCls}>名称</label>

@@ -3,7 +3,7 @@
 // 只收 props 渲染，不调用任何 Service：测速与绑定切换都由
 // 页面编排；节点测速结果只用于本页显示，不保存。
 /** @jsxRuntime automatic */
-import { Gauge, Loader2 } from "lucide-react";
+import { Gauge } from "lucide-react";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import type {
   BindingView,
@@ -11,7 +11,7 @@ import type {
   NodeView,
 } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import ProxyNodePicker from "../ProxyNodePicker";
-import { btnSmall } from "../../lib/uiStyles";
+import { Button } from "../ui";
 
 export interface BindingCardProps {
   nodes: NodeView[];
@@ -42,15 +42,17 @@ export default function BindingCard({
       <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-(--border) bg-(--panel-bg)">
         <div className="flex shrink-0 items-center gap-3 border-b border-(--border) px-4 py-2.5">
           <h3 className="min-w-0 flex-1 text-[15px] font-semibold">代理节点</h3>
-          <button
-            type="button"
-            className={`${btnSmall} w-20 shrink-0 justify-center`}
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={testing}
             disabled={testing || disabled || nodes.length === 0}
             onClick={onTest}
+            className="w-20 justify-center"
           >
-            {testing ? <Loader2 size={13} className="animate-spin" /> : <Gauge size={13} />}
+            {!testing && <Gauge size={13} />}
             测速
-          </button>
+          </Button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-2">
           {nodes.length === 0 ? (
@@ -64,7 +66,7 @@ export default function BindingCard({
                     <span className="min-w-0 flex-1 truncate text-sm">{n.name}</span>
                     {result ? (
                       result.ok ? (
-                        <span className="shrink-0 text-xs text-(--accent)">{result.delayMs} ms</span>
+                        <span className="shrink-0 font-mono text-xs tabular-nums text-(--accent)">{result.delayMs} ms</span>
                       ) : (
                         <span className="shrink-0 text-xs text-(--danger)">不可用</span>
                       )
@@ -101,7 +103,7 @@ export default function BindingCard({
                         ariaLabel={`实例 ${inst.name} 的代理节点`}
                       />
                     </div>
-                    <span className="w-16 shrink-0 text-right text-xs text-(--text-faint)">
+                    <span className="w-16 shrink-0 text-right font-mono text-xs tabular-nums text-(--text-faint)">
                       {binding ? `端口 ${binding.listenPort}` : "未设置"}
                     </span>
                   </div>

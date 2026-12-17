@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/cdp"
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 )
 
 // syncQueue is one follower's bounded event queue with tail coalescing for
@@ -69,20 +70,6 @@ func (q *syncQueue) tryPop() (PageEvent, bool) {
 }
 
 func (q *syncQueue) notifyCh() <-chan struct{} { return q.notify }
-
-func (q *syncQueue) pop(wait time.Duration) (PageEvent, bool) {
-	if ev, ok := q.tryPop(); ok {
-		return ev, true
-	}
-	if wait <= 0 {
-		return PageEvent{}, false
-	}
-	select {
-	case <-q.notify:
-	case <-time.After(wait):
-	}
-	return q.tryPop()
-}
 
 func (q *syncQueue) clear() {
 	q.mu.Lock()
@@ -155,11 +142,11 @@ func newFollowerWorker(id string, client *cdp.Client, onFail func(id, reason str
 
 func (w *followerWorker) start(ctx context.Context) {
 	w.started = true
-	go w.dispatchLoop(ctx)
-	go func() {
+	lifecycle.SafeGo(nil, "sync.followerDispatchLoop", func() { w.dispatchLoop(ctx) })
+	lifecycle.SafeGo(nil, "sync.followerDisconnectWatch", func() {
 		<-w.client.Done()
 		w.markFailed("跟随实例的调试连接已断开")
-	}()
+	})
 }
 
 func (w *followerWorker) isFailed() bool {
