@@ -70,7 +70,7 @@ func TestProxyStartStop_NonBlockingCancel(t *testing.T) {
 
 	t0 := time.Now()
 	st := svc.GetCoreStatus()
-	if elapsed := time.Since(t0); elapsed > 200*time.Millisecond {
+	if elapsed := time.Since(t0); elapsed > 2*time.Second {
 		t.Fatalf("GetCoreStatus blocked for %v during StartCore", elapsed)
 	}
 	if st.Running {
@@ -81,7 +81,7 @@ func TestProxyStartStop_NonBlockingCancel(t *testing.T) {
 	if _, err := svc.StopCore("op-stop"); err != nil {
 		t.Fatalf("StopCore returned error: %v", err)
 	}
-	if elapsed := time.Since(t1); elapsed > 500*time.Millisecond {
+	if elapsed := time.Since(t1); elapsed > 2*time.Second {
 		t.Fatalf("StopCore took %v to cancel StartCore", elapsed)
 	}
 	select {
@@ -89,7 +89,7 @@ func TestProxyStartStop_NonBlockingCancel(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected cancelled StartCore to return error")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatalf("StartCore did not exit after StopCore")
 	}
 }

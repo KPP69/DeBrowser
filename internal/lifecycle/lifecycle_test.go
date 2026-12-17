@@ -101,17 +101,21 @@ func TestWaitForeverBlocksWhileCallbackInFlight(t *testing.T) {
 func TestWaitForeverMultipleLoopsAndWarn(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var warns atomic.Int64
+	var cancelled atomic.Bool
 	d1 := RunTicker(ctx, time.Hour, func() {})
 	d2 := RunTicker(ctx, time.Hour, func() {})
 	d3 := RunTicker(ctx, time.Hour, func() {})
-	time.AfterFunc(120*time.Millisecond, cancel)
-	start := time.Now()
-	WaitForever(30*time.Millisecond, func() { warns.Add(1) }, d1, d2, d3)
-	if elapsed := time.Since(start); elapsed < 120*time.Millisecond {
-		t.Errorf("WaitForever returned after %v, before cancellation took effect", elapsed)
+	WaitForever(20*time.Millisecond, func() {
+		if warns.Add(1) == 2 {
+			cancelled.Store(true)
+			cancel()
+		}
+	}, d1, d2, d3)
+	if !cancelled.Load() {
+		t.Error("WaitForever returned before cancellation took effect")
 	}
-	if warns.Load() == 0 {
-		t.Error("warn callback never fired during a 120ms drain with a 30ms interval")
+	if warns.Load() < 2 {
+		t.Errorf("warn callback fired %d times, want >= 2", warns.Load())
 	}
 }
 

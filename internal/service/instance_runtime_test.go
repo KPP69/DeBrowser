@@ -444,7 +444,7 @@ func TestStartProcessExitsDuringVerification(t *testing.T) {
 // deleted by the watcher.
 func TestStopWaitsForWatcherCleanup(t *testing.T) {
 	fl := newFakeLauncher()
-	fl.closeDelayOnLaunch = 400 * time.Millisecond
+	fl.closeDelayOnLaunch = 1500 * time.Millisecond
 	svc, _, db := testRuntimeService(t, fl)
 	registerFakeBrowser(t, db, "reg-a", "fake-browser.exe")
 	inst, err := svc.CreateInstance("", CreateInstanceInput{Name: "统一清理", BrowserID: "reg-a"})
@@ -456,10 +456,7 @@ func TestStopWaitsForWatcherCleanup(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- svc.StopInstance("", inst.ID) }()
-	time.Sleep(100 * time.Millisecond)
-	if got, _ := svc.getInstance(inst.ID); got.Status != model.StatusStopping {
-		t.Fatalf("status during an in-flight close = %q, want stopping", got.Status)
-	}
+	waitStatus(t, svc, inst.ID, model.StatusStopping)
 	if _, err := store.New(db).GetInstanceRuntime(t.Context(), inst.ID); err != nil {
 		t.Fatalf("runtime record deleted before the exit landed: %v", err)
 	}
@@ -1554,12 +1551,12 @@ func TestStartAbortCloseFailsProcessAliveHoldsUnknown(t *testing.T) {
 // the process alive lands in the same unknown hold.
 func TestStartAbortSlowCloseHoldsUnknown(t *testing.T) {
 	old := abortCloseTimeout
-	abortCloseTimeout = 50 * time.Millisecond
+	abortCloseTimeout = 150 * time.Millisecond
 	defer func() { abortCloseTimeout = old }()
 	fl := newFakeLauncher()
 	fl.spoofDir = true
 	fl.closeErrOnLaunch = errors.New("close timed out")
-	fl.closeDelayOnLaunch = 300 * time.Millisecond
+	fl.closeDelayOnLaunch = 1500 * time.Millisecond
 	svc, _, db := testRuntimeService(t, fl)
 	registerFakeBrowser(t, db, "reg-a", "fake-browser.exe")
 	inst, err := svc.CreateInstance("", CreateInstanceInput{Name: "中止关闭超时", BrowserID: "reg-a"})

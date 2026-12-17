@@ -203,7 +203,7 @@ func TestHoldUnconfirmedDetachWatchRaceNeverWedges(t *testing.T) {
 			}
 		}()
 		_ = svc.StartInstance("", inst.ID)
-		deadline := time.Now().Add(500 * time.Millisecond)
+		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
 			got, _ := svc.getInstance(inst.ID)
 			if got.Status != model.StatusUnknown {

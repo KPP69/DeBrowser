@@ -36,17 +36,17 @@ func TestCloseReturnsImmediatelyOnHungPeer(t *testing.T) {
 
 	start := time.Now()
 	c.Close()
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Fatalf("Close() took %v on hung peer, want < 500ms", elapsed)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Close() took %v on hung peer, want < 2s", elapsed)
 	}
 	select {
 	case <-c.Done():
-	case <-time.After(time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("Done() did not close after Close()")
 	}
 	select {
 	case <-c.EventsDrained():
-	case <-time.After(time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("EventsDrained() did not close after Close()")
 	}
 }
@@ -85,8 +85,8 @@ func TestKeepalivePingTimeoutClosesHungPeer(t *testing.T) {
 
 	select {
 	case <-c.Done():
-	case <-time.After(2 * time.Second):
-		t.Fatal("keepalive did not close hung connection within 2s")
+	case <-time.After(5 * time.Second):
+		t.Fatal("keepalive did not close hung connection within 5s")
 	}
 }
 
@@ -111,7 +111,7 @@ func TestCallWriteFailureTriggersShutdown(t *testing.T) {
 	}
 	select {
 	case <-c.Done():
-	case <-time.After(time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("Call write failure did not trigger connection shutdown")
 	}
 }

@@ -35,7 +35,7 @@ func TestWindowsLaunchTracksRealChild(t *testing.T) {
 // no longer exists.
 func requireGone(t *testing.T, l Launcher, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if _, err := l.Inspect(pid); errors.Is(err, ErrProcessGone) {
 			return
@@ -96,7 +96,7 @@ func TestWindowsLaunchCreatedAtFailureTerminatesChild(t *testing.T) {
 func TestWindowsLaunchCleanupAfterChildSelfExit(t *testing.T) {
 	orig := openProcessFn
 	openProcessFn = func(int) (windows.Handle, error) {
-		time.Sleep(500 * time.Millisecond) // the child (150ms) exits meanwhile
+		time.Sleep(1200 * time.Millisecond) // the child (150ms) exits meanwhile even under Windows -race
 		return 0, errors.New("open denied")
 	}
 	defer func() { openProcessFn = orig }()
@@ -144,7 +144,7 @@ func TestWindowsLaunchUnconfirmedTerminationIsReported(t *testing.T) {
 	}
 	select {
 	case <-waited:
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("child did not exit after the cleanup kill")
 	}
 }

@@ -193,7 +193,19 @@ func TestDisconnectFailsPendingAndClosesDone(t *testing.T) {
 		_, err := client.Call(ctx, "", "Slow.method", nil)
 		errCh <- err
 	}()
-	time.Sleep(100 * time.Millisecond)
+	pendingDeadline := time.Now().Add(3 * time.Second)
+	for {
+		client.mu.Lock()
+		n := len(client.pending)
+		client.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		if time.Now().After(pendingDeadline) {
+			t.Fatal("pending call was never registered before disconnect")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	f.killConn() // browser goes away mid-call
 	select {
 	case err := <-errCh:
@@ -277,8 +289,13 @@ func blastServer(t *testing.T, script func(conn *websocket.Conn, ctx context.Con
 
 func TestEventsAreDispatchedInReceiveOrder(t *testing.T) {
 	const n = 300
+	ready := make(chan struct{})
 	f := blastServer(t, func(conn *websocket.Conn, ctx context.Context) {
-		time.Sleep(50 * time.Millisecond) // let the client register its handler
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return
+		}
 		for i := 0; i < n; i++ {
 			kind := "keydown"
 			if i%2 == 1 {
@@ -316,6 +333,7 @@ func TestEventsAreDispatchedInReceiveOrder(t *testing.T) {
 		}
 		mu.Unlock()
 	})
+	close(ready)
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
@@ -335,8 +353,13 @@ func TestEventsAreDispatchedInReceiveOrder(t *testing.T) {
 // peer's tab open forever.
 func TestEventsQueuedBeforeDisconnectAreStillDelivered(t *testing.T) {
 	const n = 5
+	ready := make(chan struct{})
 	f := blastServer(t, func(conn *websocket.Conn, ctx context.Context) {
-		time.Sleep(50 * time.Millisecond) // let the client register its handler
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return
+		}
 		for i := 0; i < n; i++ {
 			_ = wsjson.Write(ctx, conn, map[string]any{
 				"method": "Seq.event",
@@ -367,6 +390,7 @@ func TestEventsQueuedBeforeDisconnectAreStillDelivered(t *testing.T) {
 		seen = append(seen, p.Seq)
 		mu.Unlock()
 	})
+	close(ready)
 	select {
 	case <-client.Done():
 	case <-time.After(5 * time.Second):
@@ -407,8 +431,13 @@ func TestEventsQueuedBeforeDisconnectAreStillDelivered(t *testing.T) {
 }
 
 func TestEventQueueOverflowClosesConnection(t *testing.T) {
+	ready := make(chan struct{})
 	f := blastServer(t, func(conn *websocket.Conn, ctx context.Context) {
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return
+		}
 		for i := 0; i < eventQueueSize*3; i++ {
 			if err := wsjson.Write(ctx, conn, map[string]any{
 				"method": "Flood.event", "params": map[string]any{"seq": i},
@@ -430,6 +459,7 @@ func TestEventQueueOverflowClosesConnection(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	client.On("Flood.event", func(Event) { <-release }) // wedged handler
+	close(ready)
 	select {
 	case <-client.Done():
 		// Overflow shut the connection down instead of
