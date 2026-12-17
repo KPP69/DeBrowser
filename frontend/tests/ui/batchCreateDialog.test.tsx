@@ -89,3 +89,21 @@ test("busy disables cancel and submit buttons", () => {
     cleanup(root, container);
   }
 });
+
+test("count input uses plain numeric text input without native spinner controls", () => {
+  const { container, root } = renderDialog({
+    prefix: "测试",
+    count: "5",
+    browserId: "k1",
+  });
+  try {
+    const inputs = Array.from(container.querySelectorAll("input"));
+    assert.equal(inputs.some((el) => el.type === "number"), false);
+    const countInput = inputs.find((el) => el.value === "5");
+    assert.ok(countInput);
+    assert.equal(countInput.type, "text");
+    assert.equal(countInput.inputMode, "numeric");
+  } finally {
+    cleanup(root, container);
+  }
+});

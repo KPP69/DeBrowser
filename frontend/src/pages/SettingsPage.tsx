@@ -366,9 +366,8 @@ export default function SettingsPage() {
               />
               自定义
               <input
-                type="number"
-                min={1}
-                step={1}
+                type="text"
+                inputMode="numeric"
                 className={`${inputCls} max-w-24 font-mono tabular-nums`}
                 value={capCustomMB}
                 onChange={(e) => {

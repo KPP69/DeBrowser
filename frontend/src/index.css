@@ -167,3 +167,13 @@ body {
 .notification-drawer {
   animation: notification-drawer-in 0.2s ease-out;
 }
+
+/* Hide browser native spin buttons on numeric inputs. */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  appearance: textfield;
+}
