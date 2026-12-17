@@ -251,7 +251,7 @@ func TestRemoveRegistrationKeepsBrowserFile(t *testing.T) {
 // file picker must not expire the DB context used to save the updated path.
 func TestUpdateBrowserPathSurvivesSlowPicker(t *testing.T) {
 	orig := browserCtxTimeout
-	browserCtxTimeout = 40 * time.Millisecond
+	browserCtxTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { browserCtxTimeout = orig })
 
 	fx := testBrowserFixture(t)
@@ -261,7 +261,7 @@ func TestUpdateBrowserPathSurvivesSlowPicker(t *testing.T) {
 		t.Fatal(err)
 	}
 	fx.svc.ExecutablePicker = func() (string, error) {
-		time.Sleep(120 * time.Millisecond) // 3x browserCtxTimeout
+		time.Sleep(600 * time.Millisecond) // 2x browserCtxTimeout
 		return fx.bravePath, nil
 	}
 	updated, err := fx.svc.UpdateBrowserPath("", added.ID)

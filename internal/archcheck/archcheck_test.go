@@ -1909,3 +1909,64 @@ func TestUIPrimitivesDocSync(t *testing.T) {
 		}
 	})
 }
+
+var tightWallClockBoundRe = regexp.MustCompile(`(?:time\.Since\([^)]*\)|\belapsed\w*)\s*(?:>|>=|<|<=)\s*(\d+)\s*\*\s*time\.Millisecond\b`)
+
+func checkTightWallClockBounds(relSlash, content string) []string {
+	var errs []string
+	for idx, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") {
+			continue
+		}
+		for _, m := range tightWallClockBoundRe.FindAllStringSubmatch(line, -1) {
+			ms, err := strconv.Atoi(m[1])
+			if err == nil && ms < 500 {
+				errs = append(errs, relSlash+":"+strconv.Itoa(idx+1)+": 禁止在单测中使用小于 500ms 的墙钟耗时断言（"+m[0]+"），Windows -race CI 高负载下易抖动；请改用 channel/条件同步或 >= 500ms 的宽松边界")
+			}
+		}
+	}
+	return errs
+}
+
+// TestGoTestsNoTightWallClockBounds prevents introducing brittle sub-500ms
+// wall-clock elapsed assertions in Go unit tests that flake under Windows -race CI.
+func TestGoTestsNoTightWallClockBounds(t *testing.T) {
+	root := repoRoot(t)
+	internalDir := filepath.Join(root, "internal")
+	err := filepath.WalkDir(internalDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, path)
+		relSlash := filepath.ToSlash(rel)
+		if relSlash == "internal/archcheck/archcheck_test.go" {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, e := range checkTightWallClockBounds(relSlash, string(data)) {
+			t.Error(e)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk internal: %v", err)
+	}
+
+	t.Run("negative_tight_wall_clock_bound", func(t *testing.T) {
+		bad := `if elapsed := time.Since(t0); elapsed > 200*time.Millisecond { t.Fatal("too slow") }`
+		if got := checkTightWallClockBounds("internal/foo/bar_test.go", bad); len(got) == 0 {
+			t.Fatal("expected tight wall-clock bound violation for 200*time.Millisecond, got none")
+		}
+		ok := `if elapsed := time.Since(t0); elapsed > 500*time.Millisecond { t.Fatal("too slow") }`
+		if got := checkTightWallClockBounds("internal/foo/bar_test.go", ok); len(got) != 0 {
+			t.Fatalf("expected >=500ms bound to pass, got %v", got)
+		}
+	})
+}

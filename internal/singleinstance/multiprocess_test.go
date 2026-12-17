@@ -119,7 +119,7 @@ func TestMultiProcessFreshLockRace(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			cmd := startHelper(t, dir, 1200, "")
+			cmd := startHelper(t, dir, 3000, "")
 			if err := cmd.Wait(); err != nil {
 				t.Errorf("helper exit: %v", err)
 			}
