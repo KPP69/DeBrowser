@@ -97,6 +97,10 @@ func sha256FileHex(path string) (string, error) {
 // it lands.
 var ensureBinaryFn = EnsureBinary
 
+// readinessPollInterval is the delay between control-API readiness probes;
+// overridden in tests for deterministic cancellation/exit timing checks.
+var readinessPollInterval = 250 * time.Millisecond
+
 func EnsureBinary(ctx context.Context, workdir string) error {
 	_, asset, ok := releaseURL()
 	if !ok {
@@ -298,7 +302,7 @@ func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client)
 			_ = m.stopLocked()
 			return fmt.Errorf("Mihomo 核心在 15 秒内没有就绪，详情见核心日志 core.log")
 		}
-		timer := time.NewTimer(250 * time.Millisecond)
+		timer := time.NewTimer(readinessPollInterval)
 		select {
 		case <-done:
 			timer.Stop()

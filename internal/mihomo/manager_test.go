@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -13,30 +15,30 @@ import (
 )
 
 type fakeChild struct {
-	waitCh   chan error
-	killOnce sync.Once
-	killed   atomic.Bool
+	exitCh chan error
+	once   sync.Once
+	killed atomic.Bool
 }
 
 func newFakeChild() *fakeChild {
-	return &fakeChild{waitCh: make(chan error, 1)}
+	return &fakeChild{exitCh: make(chan error, 1)}
 }
 
 func (f *fakeChild) Wait() error {
-	return <-f.waitCh
+	return <-f.exitCh
 }
 
 func (f *fakeChild) Kill() error {
 	f.killed.Store(true)
-	f.killOnce.Do(func() {
-		f.waitCh <- errors.New("killed")
+	f.once.Do(func() {
+		f.exitCh <- errors.New("killed")
 	})
 	return nil
 }
 
 func (f *fakeChild) exitWith(err error) {
-	f.killOnce.Do(func() {
-		f.waitCh <- err
+	f.once.Do(func() {
+		f.exitCh <- err
 	})
 }
 
@@ -44,11 +46,30 @@ func freeLocalPort(t *testing.T) int {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		t.Fatalf("listen free port: %v", err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
 	return port
+}
+
+func newNotReadyProbeServer(t *testing.T) (*httptest.Server, *Client, <-chan struct{}) {
+	t.Helper()
+	probed := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case probed <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	client := &Client{
+		base:   srv.URL,
+		secret: "test-secret",
+		http:   srv.Client(),
+	}
+	return srv, client, probed
 }
 
 func TestManagerStartReadinessCancelsPromptly(t *testing.T) {
@@ -60,38 +81,46 @@ func TestManagerStartReadinessCancelsPromptly(t *testing.T) {
 	child := newFakeChild()
 	origStart := startCoreChild
 	origEnsure := ensureBinaryFn
+	origPoll := readinessPollInterval
 	t.Cleanup(func() {
 		startCoreChild = origStart
 		ensureBinaryFn = origEnsure
+		readinessPollInterval = origPoll
 	})
+	readinessPollInterval = 2 * time.Second
 	ensureBinaryFn = func(context.Context, string) error { return nil }
 	startCoreChild = func(string, []string, string, *os.File) (childProcess, error) {
 		return child, nil
 	}
 
+	_, client, probed := newNotReadyProbeServer(t)
 	port := freeLocalPort(t)
 	mgr := NewManager(dir)
-	client := NewClient(port, "test-secret")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Let the first Version() probe fail immediately (connection refused) and
-	// enter the 250ms readiness wait, then cancel.
-	var cancelAt time.Time
-	time.AfterFunc(40*time.Millisecond, func() {
-		cancelAt = time.Now()
+	// Wait deterministically until the first Version() probe completes and Start
+	// enters the 2s readiness wait, then cancel. This avoids OS-dependent TCP
+	// connection-refused latency (especially on Windows loopback) racing with a
+	// fixed wall-clock timer.
+	cancelAtCh := make(chan time.Time, 1)
+	go func() {
+		<-probed
+		time.Sleep(15 * time.Millisecond)
+		cancelAtCh <- time.Now()
 		cancel()
-	})
+	}()
 
 	err := mgr.Start(ctx, port, client)
+	cancelAt := <-cancelAtCh
 	elapsedSinceCancel := time.Since(cancelAt)
 
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Start err = %v, want context.Canceled", err)
 	}
-	if elapsedSinceCancel >= 100*time.Millisecond {
-		t.Fatalf("Start took %v after cancel, want < 100ms (must not sleep full 250ms)", elapsedSinceCancel)
+	if elapsedSinceCancel >= 500*time.Millisecond {
+		t.Fatalf("Start took %v after cancel, want < 500ms (must not sleep full %v)", elapsedSinceCancel, readinessPollInterval)
 	}
 	if !child.killed.Load() {
 		t.Fatal("expected fake child to be killed on context cancellation")
@@ -107,32 +136,38 @@ func TestManagerStartReadinessExitsPromptlyOnChildExit(t *testing.T) {
 	child := newFakeChild()
 	origStart := startCoreChild
 	origEnsure := ensureBinaryFn
+	origPoll := readinessPollInterval
 	t.Cleanup(func() {
 		startCoreChild = origStart
 		ensureBinaryFn = origEnsure
+		readinessPollInterval = origPoll
 	})
+	readinessPollInterval = 2 * time.Second
 	ensureBinaryFn = func(context.Context, string) error { return nil }
 	startCoreChild = func(string, []string, string, *os.File) (childProcess, error) {
 		return child, nil
 	}
 
+	_, client, probed := newNotReadyProbeServer(t)
 	port := freeLocalPort(t)
 	mgr := NewManager(dir)
-	client := NewClient(port, "test-secret")
 
-	var exitAt time.Time
-	time.AfterFunc(40*time.Millisecond, func() {
-		exitAt = time.Now()
+	exitAtCh := make(chan time.Time, 1)
+	go func() {
+		<-probed
+		time.Sleep(15 * time.Millisecond)
+		exitAtCh <- time.Now()
 		child.exitWith(errors.New("crash exit"))
-	})
+	}()
 
 	err := mgr.Start(context.Background(), port, client)
+	exitAt := <-exitAtCh
 	elapsedSinceExit := time.Since(exitAt)
 
 	if err == nil {
 		t.Fatal("expected error when child exits during readiness wait")
 	}
-	if elapsedSinceExit >= 100*time.Millisecond {
-		t.Fatalf("Start took %v after child exit, want < 100ms", elapsedSinceExit)
+	if elapsedSinceExit >= 500*time.Millisecond {
+		t.Fatalf("Start took %v after child exit, want < 500ms (must not sleep full %v)", elapsedSinceExit, readinessPollInterval)
 	}
 }
