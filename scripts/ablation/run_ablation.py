@@ -366,15 +366,20 @@ def score_single_worktree(
     rc_fmt, out_fmt, _ = run_cmd(["gofmt", "-l", "."], cwd=wt)
     gofmt_clean = rc_fmt == 0 and out_fmt.strip() == ""
 
-    # 2. go vet (compile + static check)
+    # 2. go vet (compile + static check; scope to ./internal/... when frontend/dist is absent)
     vet_env = None if is_windows else {"GOOS": "windows"}
-    rc_vet, _, _ = run_cmd(["go", "vet", "./..."], cwd=wt, env=vet_env)
+    vet_target = "./..." if (wt / "frontend" / "dist").is_dir() else "./internal/..."
+    rc_vet, _, _ = run_cmd(["go", "vet", vet_target], cwd=wt, env=vet_env)
     go_vet_passed = rc_vet == 0
 
-    # 3. go test -race
-    pkgs = ["./..."] if is_windows else run.get("go_test_packages", CROSS_PLATFORM_GO_PKGS)
-    rc_race, _, _ = run_cmd(["go", "test", "-race", *pkgs], cwd=wt)
-    go_test_race_passed = rc_race == 0
+    # 3. go test -race (task packages excluding ./internal/archcheck, which is scored separately below)
+    raw_pkgs = ["./..."] if is_windows else run.get("go_test_packages", CROSS_PLATFORM_GO_PKGS)
+    task_pkgs = [p for p in raw_pkgs if p != "./internal/archcheck"]
+    if task_pkgs:
+        rc_race, _, _ = run_cmd(["go", "test", "-race", *task_pkgs], cwd=wt)
+        go_test_race_passed = rc_race == 0
+    else:
+        go_test_race_passed = True
 
     # 4. internal/archcheck (distinguish code-only vs doc-only checks)
     rc_arch, out_arch, err_arch = run_cmd(["go", "test", "-race", "-v", "./internal/archcheck"], cwd=wt)
@@ -396,9 +401,55 @@ def score_single_worktree(
         else:
             frontend_passed = False
 
-    # 6. Diff stats & immutable migration check
+    # 6. Diff stats (tracked + untracked, excluding harness doc mutations & node_modules/dist) & immutable check
+    harness_mutated: set[str] = set()
+    for act in run.get("condition_actions", []):
+        if act.startswith("remove "):
+            harness_mutated.add(act[len("remove ") :])
+        elif act.startswith("replace AGENTS.md"):
+            harness_mutated.add("AGENTS.md")
+
     _, out_diff, _ = run_cmd(["git", "diff", "--numstat", "HEAD"], cwd=wt)
     diff = parse_numstat(out_diff)
+    # Filter out harness-deleted/replaced docs unless the agent recreated a deleted doc
+    filtered_paths: list[str] = []
+    added = 0
+    deleted = 0
+    for line in out_diff.splitlines():
+        parts = line.split("	")
+        if len(parts) < 3:
+            continue
+        ins, dels, path = parts[0], parts[1], parts[2]
+        if path.startswith(".ablation/"):
+            continue
+        if path in harness_mutated and not (path.startswith("docs/") and (wt / path).is_file()):
+            continue
+        filtered_paths.append(path)
+        if ins.isdigit():
+            added += int(ins)
+        if dels.isdigit():
+            deleted += int(dels)
+
+    _, out_untracked, _ = run_cmd(["git", "ls-files", "--others", "--exclude-standard"], cwd=wt)
+    for rel in out_untracked.splitlines():
+        if (
+            not rel
+            or rel.startswith(".ablation/")
+            or rel.startswith("frontend/node_modules")
+            or rel.startswith("frontend/dist")
+        ):
+            continue
+        fp = wt / rel
+        if fp.is_file():
+            filtered_paths.append(rel)
+            added += len(fp.read_text(encoding="utf-8", errors="replace").splitlines())
+
+    diff = {
+        "files_changed": len(filtered_paths),
+        "lines_added": added,
+        "lines_deleted": deleted,
+        "changed_paths": filtered_paths,
+    }
     immutable_intact = all(f not in diff["changed_paths"] for f in immutable_files)
 
     return RunScore(

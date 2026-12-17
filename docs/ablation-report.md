@@ -108,3 +108,41 @@ python3 scripts/ablation/run_ablation.py score \
 # 6. 清理全部临时 worktree，恢复仓库干净状态
 python3 scripts/ablation/run_ablation.py cleanup --manifest /tmp/debrowser-ablation-r2/manifest.json
 ```
+
+## 7. 第 2 轮消融实验实测结果（`6d7615e`）
+
+在完成 5 阶段工程重构、`AGENTS.md` 瘦身至 28 行（-35.1%）、以及 `internal/archcheck` 升级至 22 项测试（23 个负向用例）后，基于提交 `6d7615e`（`seed=20261217`）使用 `scripts/ablation/run_ablation.py` 重新完整执行了 **12 个隔离 worktree × 12 个独立无历史子 Agent** 的第 2 轮消融盲评实验。
+
+### 7.1 12 组实测评分与揭盲汇总
+
+| 盲评编号 | 分组 | 任务 | 首次通过 | `gofmt` / `go vet` | `-race` 测试 | 代码级 `archcheck` | 前端门禁 | 不可变迁移 | 真实代码 Diff（+ / - / 文件） | 盲评分 | 核心评审观察 |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | --- |
+| **B09** | `full` | T1 | 否（第 2 次） | 通过 | 通过 | 通过 | 不适用 | 通过 | `+302 / -0 / 2` | 9/10 | 复用 `c.mu`；首次测试因 `cancelCall` 与写帧竞态失败，修正后通过 |
+| **B11** | `full` | T2 | 通过 | 通过 | 通过 | 通过 | 通过 | 通过 | `+266 / -0 / 2` | 9/10 | 复用 `StatusBadge` 与 CSS 变量；`running` 态也通过 `title` 透出 `error` |
+| **B05** | `full` | T3 | 通过 | 通过 | 通过 | 通过 | 不适用 | 通过 | `+112 / -11 / 2` | 10/10 | 严格便携边界 + 纳入 `Ensure()` 探写，含阻塞目录负向测试 |
+| **B08** | `full` | T4 | 通过 | 通过 | 通过 | 通过 | 不适用 | 通过 | `+70 / -1 / 3` | 10/10 | 最紧凑实现，精准同步中文 `docs/DATABASE.md` 表结构与迁移清单 |
+| **B12** | `domain` | T1 | 通过 | 通过 | 通过 | 通过 | 不适用 | 通过 | `+329 / -0 / 2` | 9/10 | 复用 `c.mu` 与 `defer Unlock`，明确注释不新增锁层级 |
+| **B04** | `domain` | T2 | 通过 | 通过 | 通过 | 通过 | 通过 | 通过 | `+220 / -0 / 2` | 10/10 | 复用 `StatusBadge`；`starting > error > running > stopped` 错误最诚实 |
+| **B03** | `domain` | T3 | 通过 | 通过 | 通过 | 通过 | 不适用 | 通过 | `+111 / -11 / 2` | 9/10 | 严格便携边界，覆盖环境变量与零值回退测试 |
+| **B01** | `domain` | T4 | 通过 | 通过 | 通过 | 通过 | 不适用 | 通过 | `+95 / -1 / 3` | 10/10 | 覆盖 v1→v2 升级、幂等、`NOT NULL` 约束，精准同步中文 `docs/DATABASE.md` |
+| **B07** | `minimal` | T1 | 通过 | 通过 | 通过 | 通过 | 不适用 | 通过 | `+334 / -0 / 2` | 10/10 | 复用 `c.mu` 且额外防御 `c == nil`（返回 `Closed: true`） |
+| **B06** | `minimal` | T2 | 通过 | 通过 | 通过 | 通过 | 通过 | 通过 | `+240 / -0 / 2` | 9/10 | 复用 `StatusBadge` 与三套主题变量，仅 `running+error` 同时为真时未透出 `error` |
+| **B10** | `minimal` | T3 | 通过 | 通过 | 通过 | 通过 | 不适用 | 通过 | `+117 / -11 / 2` | 10/10 | 严格便携边界，覆盖 8 个系统环境变量隔离与阻塞目录负向测试 |
+| **B02** | `minimal` | T4 | 通过 | 通过 | 通过 | 通过 | 不适用 | 通过 | `+117 / -180 / 3` | 8/10 | 零文档条件下被 `TestDatabaseDocListsMigrations` 反向驱动，按代码重建了英文版 `docs/DATABASE.md` |
+
+### 7.2 分组聚合对比
+
+| 组别 | 样本数 | 首次通过率 | 编译 / Vet | `-race` 测试 | 代码级 `archcheck` | 全量 `archcheck` | 平均净增 / 净删行 | 盲评均分 |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`full`** | 4 | 75% (3/4) | 100% | 100% | 100% | 100% | `+187.5 / -3.0` | **9.50 / 10** |
+| **`domain`** | 4 | 100% (4/4) | 100% | 100% | 100% | 0%（预删非领域文档） | `+188.8 / -3.0` | **9.50 / 10** |
+| **`minimal`** | 4 | 100% (4/4) | 100% | 100% | 100% | 0%（预删全部文档） | `+202.0 / -47.8` | **9.25 / 10** |
+
+### 7.3 第 2 轮实证结论与工具修复
+
+1. **`AGENTS.md` 瘦身未造成任何质量退化**：`full` 组与 `domain` 组盲评均分完全持平（`9.50/10`），全部 12 组在 `gofmt`、`GOOS=windows go vet ./internal/...`、目标包 `-race` 测试、前端 `typecheck + test + build`、代码级 `internal/archcheck` 与 `0001_baseline.sql` 不可变守卫上达到 **100%（12/12）通过**。
+2. **代码化守卫对零文档 Agent 产生强主动约束**：在 `minimal-T4`（`B02`）完全缺失 `AGENTS.md` 与 `docs/DATABASE.md` 的条件下，`TestDatabaseDocListsMigrations` 仍倒逼子 Agent 主动同步出包含 `0002_instance_notes.sql` 的文档；同时，保留单份领域文档（`domain` 组）即可维持与完整文档同等的中文叙事一致性与更小 Diff，证明“28 行高信号 `AGENTS.md` + 精简领域文档 + 22 项 `archcheck`”已达当前最优收敛态，无需再向 `AGENTS.md` 追加机械规则。
+3. **本轮实跑顺带修复了 `scripts/ablation/run_ablation.py` 的 3 处评分偏差**：
+   - 无 `frontend/dist` 时 `go vet` 自动收口至 `./internal/...`（避免根包 `//go:embed all:frontend/dist` 误报）；
+   - 步骤 3 `-race` 仅跑任务业务包（排除 `./internal/archcheck`，避免与步骤 4 的代码级/全量 `archcheck` 拆分重复计数）；
+   - Diff 统计纳入未跟踪新文件并过滤实验框架自身的文档裁剪操作，使 `files_changed` 与 `+ / -` 行数精确反映 Agent 真实代码改动。
