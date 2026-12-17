@@ -416,3 +416,17 @@ func TestStartupReconcilesRunningToStopped(t *testing.T) {
 		t.Errorf("status after startup reconciliation = %q, want stopped", got.Status)
 	}
 }
+
+// getInstance is a test-only helper backed by the public ListInstances API.
+func (s *InstanceService) getInstance(id string) (model.Instance, error) {
+	list, err := s.ListInstances()
+	if err != nil {
+		return model.Instance{}, err
+	}
+	for _, in := range list {
+		if in.ID == id {
+			return in, nil
+		}
+	}
+	return model.Instance{}, store.ErrNotFound
+}

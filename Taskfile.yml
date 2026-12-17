@@ -1,7 +1,8 @@
 version: '3'
 
 # DeBrowser tasks (Wails v3). Primary target: Windows x64.
-# Run `wails3 dev` for development mode, `task build` for a production build.
+# Run `wails3 dev` for development mode, `task build` for a production build,
+# and `task verify` to execute architecture, Go, and frontend verification suites.
 
 vars:
   APP_NAME: "debrowser"
@@ -9,6 +10,21 @@ vars:
   PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "npm"}}'
   VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
   GOOS: '{{.GOOS | default OS}}'
+  CROSS_PLATFORM_GO_PKGS: >-
+    ./internal/archcheck
+    ./internal/capture
+    ./internal/cdp
+    ./internal/chromebookmarks
+    ./internal/config
+    ./internal/database
+    ./internal/lifecycle
+    ./internal/logging
+    ./internal/mihomo
+    ./internal/model
+    ./internal/paths
+    ./internal/settings
+    ./internal/store
+    ./internal/version
 
 includes:
   common: ./build/Taskfile.yml
@@ -34,3 +50,40 @@ tasks:
     summary: Runs the application in development mode
     cmds:
       - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
+
+  verify:arch:
+    desc: Runs architectural, security, frontend, and documentation guard tests
+    cmds:
+      - go test -race -v ./internal/archcheck/...
+
+  verify:go:
+    desc: Runs Go formatting check, go vet, and race-enabled Go tests (full on Windows, cross-platform packages on non-Windows)
+    cmds:
+      - |
+        {{if eq OS "windows"}}
+        pwsh -NoProfile -Command "$u = gofmt -l .; if ($u) { Write-Error \"Unformatted Go files: $u\"; exit 1 }"
+        {{else}}
+        test -z "$(gofmt -l .)" || (echo "Unformatted Go files:" && gofmt -l . && exit 1)
+        {{end}}
+      - '{{if eq OS "windows"}}go vet ./...{{else}}go vet {{.CROSS_PLATFORM_GO_PKGS}}{{end}}'
+      - '{{if eq OS "windows"}}go test -race ./...{{else}}go test -race {{.CROSS_PLATFORM_GO_PKGS}}{{end}}'
+
+  verify:frontend:
+    desc: Runs frontend TypeScript typecheck, unit/UI tests, and production build
+    dir: frontend
+    cmds:
+      - '{{.PACKAGE_MANAGER}} run typecheck'
+      - '{{.PACKAGE_MANAGER}} test'
+      - '{{.PACKAGE_MANAGER}} run build'
+
+  verify:bench:
+    desc: Runs short Go benchmark smoke checks (full on Windows, cross-platform packages on non-Windows)
+    cmds:
+      - '{{if eq OS "windows"}}go test -run=^$ -bench=. -benchmem -benchtime=50ms ./...{{else}}go test -run=^$ -bench=. -benchmem -benchtime=50ms {{.CROSS_PLATFORM_GO_PKGS}}{{end}}'
+
+  verify:
+    desc: Runs full local verification (archcheck, Go, and frontend)
+    cmds:
+      - task: verify:arch
+      - task: verify:go
+      - task: verify:frontend

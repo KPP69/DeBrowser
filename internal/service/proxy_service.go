@@ -143,7 +143,6 @@ type SourceView struct {
 // NodeView is the UI-safe summary of a proxy node (raw ConfigJSON is never exposed).
 type NodeView struct {
 	ID         string `json:"id"`
-	SourceID   string `json:"sourceId"`
 	SourceName string `json:"sourceName"`
 	Name       string `json:"name"`
 	Type       string `json:"type"`

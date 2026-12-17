@@ -112,6 +112,11 @@ func writeYAMLFlowMap(b *strings.Builder, m map[string]any, coreName string, key
 		if i > 0 {
 			b.WriteString(", ")
 		}
+		// YAML 1.2 limits implicit flow-mapping keys to 1024 characters;
+		// emit explicit key syntax (? "...") when the key could exceed that.
+		if len(k) > 160 {
+			b.WriteString("? ")
+		}
 		writeYAMLScalar(b, k)
 		b.WriteString(": ")
 		if k == "name" {

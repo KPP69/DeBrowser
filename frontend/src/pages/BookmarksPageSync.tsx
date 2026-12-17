@@ -9,9 +9,11 @@ import {
 import type { BookmarkNode, Instance } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import { newOperationId, runOperation, type OperationOutcome } from "../lib/operations";
 import { errText } from "../lib/errors";
+import { isImeComposing } from "../lib/ime";
 import { createSeqGuard, toggleSet } from "../lib/seqGuard";
-import { btnModalDanger, btnModalPrimary, inputCls, segTabCls } from "../lib/uiStyles";
-import { DialogLayer } from "../components/Modal";
+import { inputCls } from "../lib/uiStyles";
+import { ConfirmDialog, DialogLayer } from "../components/Modal";
+import { Button, ErrorState, SegmentedControl, type SegmentedOption } from "../components/ui";
 import SyncGateDialog from "../components/bookmarks/SyncGateDialog";
 import { notify, notifyError, notifyWarning } from "../stores/useNotificationStore";
 import { classifyApplyResult, classifySyncResult } from "../lib/operationResult";
@@ -19,10 +21,18 @@ import type { NotificationItem } from "../lib/notifications";
 import { buildTree, checkSelectedSyncInstances, visibleRows, type InstanceStatusLike } from "./bookmarksLogic";
 
 type SyncTab = "bookmarks" | "edit" | "delete";
+type SearchKind = "bookmark" | "folder";
 type RunFn = (action: string, fn: (opId: string) => Promise<OperationOutcome | void>) => Promise<boolean>;
 
-const SYNC_TABS: [SyncTab, string][] = [["bookmarks", "书签"], ["edit", "编辑"], ["delete", "删除"]];
-const SEARCH_KINDS: [string, string][] = [["bookmark", "书签"], ["folder", "文件夹"]];
+const SYNC_TABS: readonly SegmentedOption<SyncTab>[] = [
+  { value: "bookmarks", label: "书签" },
+  { value: "edit", label: "编辑" },
+  { value: "delete", label: "删除" },
+];
+const SEARCH_KINDS: readonly SegmentedOption<SearchKind>[] = [
+  { value: "bookmark", label: "书签" },
+  { value: "folder", label: "文件夹" },
+];
 const SYNC_SUMMARY: Record<string, string> = {
   success: "书签同步完成",
   warning: "书签同步部分完成",
@@ -68,19 +78,18 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
 
   return (
     <DialogLayer open onClose={onClose}>
-      <div role="dialog" aria-modal="true" aria-label="同步" className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-lg bg-(--panel-bg) p-4 shadow-xl">
+      <div role="dialog" aria-modal="true" aria-label="同步" className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl">
         <div className="flex items-center gap-2">
           <h3 className="text-base font-semibold">同步</h3>
-          <div className="ml-2 flex rounded-md bg-(--hover-bg) p-0.5">
-            {SYNC_TABS.map(([t, label]) => (
-              <button key={t} type="button" className={segTabCls(tab === t)} onClick={() => setTab(t)}>
-                {label}
-              </button>
-            ))}
-          </div>
-          <button type="button" className="ml-auto text-(--text-faint)" onClick={onClose}>
-            <X size={17} />
-          </button>
+          <SegmentedControl
+            className="ml-2"
+            options={SYNC_TABS}
+            value={tab}
+            onChange={setTab}
+          />
+          <Button variant="ghost-icon" size="icon" className="ml-auto" aria-label="关闭同步窗口" onClick={onClose}>
+            <X size={16} />
+          </Button>
         </div>
         <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
           {tab === "bookmarks" ? (
@@ -226,9 +235,9 @@ function SyncBookmarksTab(props: {
         <div className="w-64 shrink-0 rounded-md border border-(--border)">
           <p className="flex items-center gap-1 border-b border-(--border) px-2 py-1.5 text-xs font-semibold">
             选择实例
-            <label className="ml-auto flex items-center gap-1 rounded bg-(--hover-bg) px-1.5 py-0.5 font-normal">
-              <Search size={12} className="text-(--text-faint)" />
-              <input className="w-20 bg-transparent text-xs outline-none" placeholder="搜索" value={instQuery} onChange={(e) => setInstQuery(e.target.value)} />
+            <label className="ml-auto flex items-center gap-1 rounded-md border border-(--border) bg-(--input-bg) px-1.5 py-0.5 font-normal">
+              <Search size={12} className="shrink-0 text-(--text-faint)" />
+              <input className="w-20 bg-transparent text-xs text-(--text-main) outline-none placeholder:text-(--text-faint)" placeholder="搜索" value={instQuery} onChange={(e) => setInstQuery(e.target.value)} />
             </label>
           </p>
           <label className="flex items-center gap-2 border-b border-(--border) px-2 py-1 text-xs text-(--text-faint)">
@@ -254,12 +263,12 @@ function SyncBookmarksTab(props: {
                 <Loader2 size={13} className="animate-spin" /> 正在加载实例…
               </p>
             ) : props.instancesError && props.instances.length === 0 ? (
-              <div className="px-2 py-3 text-xs">
-                <p className="text-(--danger)">加载失败：{props.instancesError}</p>
-                <button type="button" className="mt-1.5 rounded border border-(--border-strong) px-2 py-0.5 text-(--text-main) hover:bg-(--hover-bg)" onClick={props.onReloadInstances}>
-                  重试
-                </button>
-              </div>
+              <ErrorState
+                message={`加载失败：${props.instancesError}`}
+                onRetry={props.onReloadInstances}
+                retryLabel="重试"
+                className="px-2 py-3"
+              />
             ) : shownInstances.length === 0 ? (
               <p className="px-2 py-3 text-xs text-(--text-faint)">
                 {props.instances.length === 0 ? "暂无浏览器实例。" : "没有匹配的实例。"}
@@ -279,9 +288,15 @@ function SyncBookmarksTab(props: {
         同步到所选实例的书签栏；同文件夹内网址相同的书签会跳过，同名文件夹会复用。开始同步时仅检查所选目标实例的运行状态。
       </p>
       <div className="flex items-center gap-2">
-        <button type="button" className={btnModalPrimary} disabled={props.busy || checking || selected.size === 0 || instSelected.size === 0} onClick={() => void handleStartSync()}>
-          {props.busy || checking ? <Loader2 size={14} className="animate-spin" /> : "开始同步"}
-        </button>
+        <Button
+          variant="primary"
+          size="md"
+          loading={props.busy || checking}
+          disabled={selected.size === 0 || instSelected.size === 0}
+          onClick={() => void handleStartSync()}
+        >
+          开始同步
+        </Button>
       </div>
       {syncGate && (
         <SyncGateDialog
@@ -296,7 +311,7 @@ function SyncBookmarksTab(props: {
 }
 
 function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean; run: RunFn }) {
-  const [kind, setKind] = useState("bookmark");
+  const [kind, setKind] = useState<SearchKind>("bookmark");
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState<BookmarkSearchResult | null>(null);
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
@@ -305,7 +320,7 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
   const [armDelete, setArmDelete] = useState(false);
   const searchGuard = useRef(createSeqGuard()).current;
   const lastQueryRef = useRef("");
-  const lastKindRef = useRef("bookmark");
+  const lastKindRef = useRef<SearchKind>("bookmark");
 
   const doSearch = () => {
     if (busy) return;
@@ -355,39 +370,32 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
-        <div className="flex rounded-md bg-(--hover-bg) p-0.5">
-          {SEARCH_KINDS.map(([k, label]) => (
-            <button
-              key={k}
-              type="button"
-              disabled={busy}
-              className={segTabCls(kind === k)}
-              onClick={() => {
-                if (busy) return;
-                searchGuard.invalidate();
-                setKind(k);
-                setSearch(null);
-                setPicked(new Set());
-                setArmDelete(false);
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <label className="flex flex-1 items-center gap-1 rounded-md bg-(--hover-bg) px-2 py-1.5">
-          <Search size={14} className="text-(--text-faint)" />
+        <SegmentedControl
+          disabled={busy}
+          options={SEARCH_KINDS}
+          value={kind}
+          onChange={(k) => {
+            if (busy) return;
+            searchGuard.invalidate();
+            setKind(k);
+            setSearch(null);
+            setPicked(new Set());
+            setArmDelete(false);
+          }}
+        />
+        <label className="flex flex-1 items-center gap-1.5 rounded-md border border-(--border) bg-(--input-bg) px-2.5 py-1.5">
+          <Search size={14} className="shrink-0 text-(--text-faint)" />
           <input
-            className="w-full bg-transparent text-sm outline-none"
+            className="w-full bg-transparent text-sm text-(--text-main) outline-none placeholder:text-(--text-faint)"
             placeholder={kind === "bookmark" ? "输入书签名称或网址" : "输入文件夹名称"}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && !busy) doSearch(); }}
+            onKeyDown={(e) => { if (e.key === "Enter" && !isImeComposing(e) && !busy) doSearch(); }}
           />
         </label>
-        <button type="button" className={btnModalPrimary} disabled={busy} onClick={doSearch}>
+        <Button variant="primary" size="md" disabled={busy} onClick={doSearch}>
           搜索
-        </button>
+        </Button>
       </div>
       <p className="text-xs text-(--text-faint)">
         搜索范围仅包括已确认停止且书签可读取的实例。
@@ -435,9 +443,9 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
             )}
           </div>
           <div>
-            <button
-              type="button"
-              className={btnModalPrimary}
+            <Button
+              variant="primary"
+              size="md"
               disabled={busy || (newName.trim() === "" && (kind === "folder" || newUrl.trim() === ""))}
               onClick={() =>
                 void run("同步编辑", (opId) =>
@@ -448,40 +456,38 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
               }
             >
               确认修改所选 {picked.size} 项
-            </button>
+            </Button>
           </div>
         </div>
       )}
       {search && picked.size > 0 && mode === "delete" && (
         <div className="flex items-center gap-2">
-          {!armDelete ? (
-            <button type="button" className={btnModalDanger} disabled={busy} onClick={() => setArmDelete(true)}>
-              删除所选
-            </button>
-          ) : (
-            <>
-              <span className="text-sm text-(--danger)">
-                将从最多 {impactedInstances} 个实例中删除所选{kind === "bookmark" ? "书签" : "文件夹及其全部内容"}，资源库不受影响。
-              </span>
-              <button
-                type="button"
-                className={btnModalDanger}
-                disabled={busy}
-                onClick={() =>
-                  void run("同步删除", (opId) =>
-                    applyAndRefresh(opId, () => BookmarkService.ApplySearchDelete(opId, search.token, [...picked])),
-                  )
-                }
-              >
-                确认删除
-              </button>
-              <button type="button" className="rounded-md bg-(--hover-bg) px-3 py-1.5 text-sm" onClick={() => setArmDelete(false)}>
-                取消
-              </button>
-            </>
-          )}
+          <Button variant="soft-danger" size="md" disabled={busy} onClick={() => setArmDelete(true)}>
+            删除所选
+          </Button>
         </div>
       )}
+      <ConfirmDialog
+        open={armDelete && Boolean(search) && picked.size > 0}
+        zIndex={20}
+        title="确认同步删除"
+        impact={`将从最多 ${impactedInstances} 个实例中删除所选${kind === "bookmark" ? "书签" : "文件夹及其全部内容"}。`}
+        count={picked.size}
+        countLabel="项"
+        note="资源库中的书签不受影响。"
+        confirmLabel="确认删除"
+        danger
+        busy={busy}
+        onCancel={() => {
+          if (!busy) setArmDelete(false);
+        }}
+        onConfirm={() => {
+          if (!search) return;
+          void run("同步删除", (opId) =>
+            applyAndRefresh(opId, () => BookmarkService.ApplySearchDelete(opId, search.token, [...picked])),
+          ).finally(() => setArmDelete(false));
+        }}
+      />
     </div>
   );
 }

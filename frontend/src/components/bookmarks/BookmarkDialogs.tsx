@@ -1,14 +1,20 @@
 /** @jsxRuntime automatic */
 import { useEffect, useState, type ReactNode } from "react";
 import { Modal, ModalFooter } from "../Modal";
+import { SegmentedControl, type SegmentedOption } from "../ui";
 import { errText } from "../../lib/errors";
-import { inputCls, segTabCls } from "../../lib/uiStyles";
+import { inputCls } from "../../lib/uiStyles";
 
 export type BookmarkDialogTab = "bookmark" | "folder";
 export interface FolderOption { id: string; name: string; depth: number }
 export interface CreateBookmarkInput { kind: string; name: string; url: string; parentId: string | null }
 export interface UpdateBookmarkInput { id: string; name: string; url: string; parentId: string | null }
 export interface BookmarkNodeLike { id: string; kind: string; name: string; url: string; parentId?: string | null }
+
+const CREATE_TAB_OPTIONS: readonly SegmentedOption<BookmarkDialogTab>[] = [
+  { value: "bookmark", label: "书签" },
+  { value: "folder", label: "文件夹" },
+];
 
 function BookmarkFormModal(props: {
   header: ReactNode;
@@ -93,13 +99,12 @@ export function CreateBookmarkDialog(props: {
       header={
         <div className="flex items-center gap-2">
           <h3 className="text-base font-semibold">新建</h3>
-          <div className="ml-auto flex rounded-md bg-(--hover-bg) p-0.5">
-            {(["bookmark", "folder"] as BookmarkDialogTab[]).map((t) => (
-              <button key={t} type="button" className={segTabCls(tab === t)} onClick={() => setTab(t)}>
-                {t === "bookmark" ? "书签" : "文件夹"}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            className="ml-auto"
+            options={CREATE_TAB_OPTIONS}
+            value={tab}
+            onChange={setTab}
+          />
         </div>
       }
       isBookmark={isBookmark}

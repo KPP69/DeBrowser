@@ -13,7 +13,7 @@
 | Wails CLI | v3.0.0 | `go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0` |
 | Git | 近期任意版本 | |
 | WebView2 运行时 | — | Windows 11 已预装 |
-| Task（可选） | 近期任意版本 | Taskfile 工作流 |
+| Task（可选） | 近期任意版本 | Taskfile 工作流（含 `task verify` 一键验证） |
 
 用 `wails3 doctor` 检查本地环境。
 
@@ -62,10 +62,10 @@ npm run build        # tsc + vite build
 
 `npm test` 实际包含两组：
 
-1. `node --test`：`tests/instancesLogic.test.ts`、`tests/bookmarksLogic.test.ts`、`tests/bookmarksLogic.prop.test.ts`、`tests/stateMachines.prop.test.ts`、`tests/syncLogic.test.ts`、`tests/proxyLogic.test.ts`、`tests/notifications.test.ts`、`tests/operationResult.test.ts`、`tests/syncCaptureScript.test.mjs`。
-2. `tsx --test tests/ui/*.test.tsx`：弹窗焦点、IME 组合输入、Esc/Enter、表格、删除确认、异步竞态与前端不变量等组件测试。
+1. `node --test`：`tests/instancesLogic.test.ts`、`tests/bookmarksLogic.test.ts`、`tests/bookmarksLogic.prop.test.ts`、`tests/stateMachines.prop.test.ts`、`tests/syncLogic.test.ts`、`tests/proxyLogic.test.ts`、`tests/notifications.test.ts`、`tests/operationResult.test.ts`、`tests/syncCaptureScript.test.mjs`、`tests/ime.test.ts`。
+2. `tsx --test tests/ui/*.test.tsx`：弹窗焦点、IME 组合输入、Esc/Enter、表格、删除确认、顶栏反馈槽、工具栏联动、异步竞态与前端不变量等组件测试。
 
-新增前端测试文件时，必须同步加入 `frontend/package.json` 的 `test` 脚本清单，否则不会被执行。
+新增前端测试文件时，必须同步加入 `frontend/package.json` 的 `test` 脚本清单，否则不会被执行（并由 `internal/archcheck` 拦截）。
 
 ## 5. Bindings
 
@@ -79,12 +79,18 @@ wails3 generate bindings -clean=true -ts -i
 
 ## 6. 测试与质量检查
 
-提交前运行：
+已安装 `task` 时，可直接运行一键本地验证：
+
+```powershell
+task verify
+```
+
+无 `task` 环境时，提交前手动运行全套校验：
 
 ```powershell
 gofmt -l .            # 必须无输出
 go vet ./...
-go test ./...
+go test -race ./...
 cd frontend
 npm test
 npm run typecheck
@@ -94,13 +100,19 @@ cd ..
 
 约定：
 
-- Go 测试必须使用 `t.TempDir()` 的数据库和目录，永不指向真实用户数据；`go test ./...` 自动包含 `internal/archcheck`（9 项架构分层、敏感字段 `json:"-"`、便携路径、迁移编号、前端 token/中文/测试清单、文档链接与 CI 一致性校验）及各包属性/状态机测试（`*_prop_test.go`）；热点性能基线可用 `go test -run=^$ -bench=. -benchmem ./...` 运行。
-- 前端测试文件必须加入 `package.json` 的 test 脚本。
+- Go 测试必须使用 `t.TempDir()`，永不指向真实用户数据；`go test -race ./...` 自动包含 `internal/archcheck` 全部机械守卫（清单以 `internal/archcheck/archcheck_test.go` 为准）及各包属性/状态机测试（`*_prop_test.go`）。
+- **性能基准与平台说明**：[benchmarks-baseline.txt](benchmarks-baseline.txt) 采集自 **Linux x86_64（2 vCPU）**，仅覆盖 4 个跨平台包（`chromebookmarks`、`logging`、`mihomo`、`store`，共 7 个基准测试），不包含依赖 Windows API / WebView2 的包（`internal/app`、`internal/runner`、`internal/service`、`internal/singleinstance`、`internal/winmgr` 等）。**严禁将 Windows 实测结果直接与该 Linux 基线做 `benchstat` 对比**；跨改动对比必须在同一操作系统与宿主机上重新采集前后两份数据：
+  ```powershell
+  go test -run=^$ -bench=. -benchmem -count=5 ./... | Tee-Object -FilePath bench-new.txt
+  go install golang.org/x/perf/cmd/benchstat@latest
+  benchstat bench-before.txt bench-new.txt
+  ```
+- 前端测试文件必须加入 `package.json` 的 `test` 脚本。
 - 非 Windows 环境无法构建 GUI 包时，用 `GOOS=windows go vet ./...` 和 `GOOS=windows go build ./...` 做交叉校验；Windows 构建需要先生成 `frontend/dist`，完整构建以 CI 为准。
 
 ## 7. CI
 
-CI 在 GitHub Actions 的 `windows-latest` 上运行，共 17 个步骤：
+CI 在 GitHub Actions 的 `windows-latest` 上运行（job `build-windows`），包含 18 个步骤：
 
 1. Check out repository
 2. Set up Go 1.26.10
@@ -110,17 +122,18 @@ CI 在 GitHub Actions 的 `windows-latest` 上运行，共 17 个步骤：
 6. `npm ci`
 7. 生成 bindings
 8. 校验 bindings 与已提交版本一致
-9. 界面语言检查（仅简体中文）
-10. 前端类型检查
-11. 前端单元测试
-12. 前端生产构建
-13. `go vet`
-14. `go test`
-15. 从 `build/appicon.png` 生成 `build/windows/icon.ico`
-16. `wails3 build`（Windows x64）
-17. 上传产物 `DeBrowser-windows-amd64`
+9. 前端类型检查
+10. 前端单元测试
+11. 前端生产构建
+12. `go vet`
+13. `go test -race ./...`（含 `internal/archcheck` 架构与前端守卫）
+14. Go 短时 Fuzz 检查（5 个 `Fuzz*` 目标，均以 `-fuzztime=3000x -parallel=1` 运行）
+15. Go Benchmark 冒烟检查（`-benchtime=50ms`）
+16. 从 `build/appicon.png` 生成 `build/windows/icon.ico`
+17. `wails3 build`（Windows x64）
+18. 上传产物 `DeBrowser-windows-amd64`
 
-触发条件：`main`、`dev`、`test` 分支的推送，以及所有 Pull Request。
+触发条件：全部分支推送（`branches: ["**"]`）、所有 Pull Request，以及手动触发（`workflow_dispatch`）；非 `main` 分支按分支自动取消旧排队运行。
 
 任何内容都不会自动发布；发布是人工批准的步骤。CI 全绿只说明自动化检查通过，不等于 Windows 11 实机验收通过。
 

@@ -108,7 +108,7 @@ function LibraryRow(props: {
       {props.editMode && (
         <button
           type="button"
-          className="shrink-0 rounded px-1.5 py-0.5 text-xs text-(--accent) hover:bg-(--panel-bg)"
+          className="shrink-0 rounded px-1.5 py-0.5 text-xs text-(--accent) enabled:hover:bg-(--panel-bg) disabled:opacity-40 disabled:cursor-not-allowed"
           disabled={props.busy}
           onClick={props.onEdit}
         >

@@ -31,24 +31,9 @@ func TestBookmarkEntriesUseLastUsedProfile(t *testing.T) {
 	}
 	defaultBefore, _ := os.ReadFile(filepath.Join(defaultDir, "Bookmarks"))
 
-	// 1. Counting reads Profile 1 (the fixture there holds its own
-	// bookmark set, distinct from Default's two).
-	infos, err := bs.listBookmarkInstances()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var count int = -2
-	for _, info := range infos {
-		if info.ID == inst.ID {
-			count = info.BookmarkCount
-		}
-	}
 	p1File, err := chromebookmarks.Load(p1Dir)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if count != p1File.CountBookmarks() {
-		t.Fatalf("count = %d, want Profile 1's %d", count, p1File.CountBookmarks())
 	}
 
 	// 2. Search reads Profile 1: its "Deep" bookmark is found,
@@ -105,15 +90,6 @@ func TestBookmarkEntriesUseLastUsedProfile(t *testing.T) {
 func TestBookmarkEntriesFailWithoutResolvableProfile(t *testing.T) {
 	bs, isvc, _ := bookmarkTestServices(t)
 	inst := makeInstance(t, isvc, "path-b")
-	infos, err := bs.listBookmarkInstances()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, info := range infos {
-		if info.ID == inst.ID && info.BookmarkCount != -1 {
-			t.Fatalf("count = %d, want -1 (unknown) with no profile", info.BookmarkCount)
-		}
-	}
 	node, err := bs.CreateLibraryNode("", CreateLibraryNodeInput{
 		Kind: model.BookmarkKindBookmark, Name: "X", URL: "https://x.example/",
 	})

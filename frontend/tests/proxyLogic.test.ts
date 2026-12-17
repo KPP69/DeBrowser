@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 // @ts-ignore plain TS module import for node --test
 import {
+  coreStatusTone,
   coreToggleMeta,
   describeCoreStatus,
   isCoreToggleDisabled,
@@ -57,4 +58,25 @@ test("describeCoreStatus never renders starting notice as an error", () => {
   );
   assert.equal(errView.summary, "代理核心未启动");
   assert.equal(errView.errorMessage, "端口被占用");
+});
+
+test("coreStatusTone maps core states to semantic StatusTone", () => {
+  assert.equal(coreStatusTone(null, false), "neutral");
+  assert.equal(coreStatusTone(null, true), "accent");
+  assert.equal(
+    coreStatusTone({ running: false, starting: true, version: "v1", message: "代理核心正在启动中" }, false),
+    "accent",
+  );
+  assert.equal(
+    coreStatusTone({ running: true, starting: false, version: "v1", message: "" }, false),
+    "ok",
+  );
+  assert.equal(
+    coreStatusTone({ running: false, starting: false, version: "v1", message: "端口被占用" }, false),
+    "danger",
+  );
+  assert.equal(
+    coreStatusTone({ running: false, starting: false, version: "v1", message: "" }, false),
+    "neutral",
+  );
 });

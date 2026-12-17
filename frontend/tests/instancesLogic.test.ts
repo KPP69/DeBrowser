@@ -7,6 +7,7 @@ import {
   compareInstances,
   sortInstancesByName,
   planBatch,
+  summarizeBatchSelection,
   pruneSelection,
   planBatchCreate,
   kernelOptionLabels,
@@ -121,6 +122,59 @@ test("planBatch delete: running and unknown protected, stopped/error run", () =>
   );
   assert.match(plan[0].reason, /不能删除/);
   assert.match(plan[3].reason, /安全限制/);
+});
+
+test("summarizeBatchSelection reflects executable counts across selection states", () => {
+  const list = [
+    cand("s1", "stopped"),
+    cand("s2", "stopped"),
+    cand("r1", "running"),
+    cand("r2", "running"),
+    cand("e1", "error"),
+    cand("t1", "starting"),
+    cand("t2", "stopping"),
+    cand("u1", "unknown"),
+  ];
+
+  // 未选中
+  assert.deepEqual(summarizeBatchSelection(list, new Set()), {
+    selectedCount: 0,
+    canStartCount: 0,
+    canStopCount: 0,
+    canDeleteCount: 0,
+  });
+
+  // 全选已停止
+  assert.deepEqual(summarizeBatchSelection(list, new Set(["s1", "s2"])), {
+    selectedCount: 2,
+    canStartCount: 2,
+    canStopCount: 0,
+    canDeleteCount: 2,
+  });
+
+  // 全选运行中
+  assert.deepEqual(summarizeBatchSelection(list, new Set(["r1", "r2"])), {
+    selectedCount: 2,
+    canStartCount: 0,
+    canStopCount: 2,
+    canDeleteCount: 0,
+  });
+
+  // 混合选中（已停止 + 运行中 + 异常）
+  assert.deepEqual(summarizeBatchSelection(list, new Set(["s1", "r1", "e1"])), {
+    selectedCount: 3,
+    canStartCount: 2,
+    canStopCount: 1,
+    canDeleteCount: 2,
+  });
+
+  // 仅选中中间态 / unknown
+  assert.deepEqual(summarizeBatchSelection(list, new Set(["t1", "t2", "u1"])), {
+    selectedCount: 3,
+    canStartCount: 0,
+    canStopCount: 0,
+    canDeleteCount: 0,
+  });
 });
 
 test("pruneSelection keeps only visible ids", () => {

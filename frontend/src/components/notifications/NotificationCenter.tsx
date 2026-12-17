@@ -1,11 +1,17 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, Trash2, X } from "lucide-react";
-import { formatNotificationTime, type AppNotification } from "../../lib/notifications";
+import {
+  formatNotificationTime,
+  type AppNotification,
+  type NotificationItem,
+} from "../../lib/notifications";
+import { isImeComposing } from "../../lib/ime";
 import { useNotificationStore } from "../../stores/useNotificationStore";
 import { useTopLayer } from "../Modal";
+import { Button } from "../ui";
 import { NotificationKindIcon } from "./NotificationToasts";
 
-const ITEM_STATUS: Record<string, { label: string; cls: string }> = {
+const ITEM_STATUS: Record<NotificationItem["status"], { label: string; cls: string }> = {
   success: { label: "成功", cls: "text-(--ok)" },
   failed: { label: "失败", cls: "text-(--danger)" },
   skipped: { label: "跳过", cls: "text-(--text-faint)" },
@@ -19,14 +25,7 @@ function RecordRow({ record }: { record: AppNotification }) {
       <div className="flex items-start gap-2">
         <span className="mt-0.5"><NotificationKindIcon kind={record.kind} size={15} /></span>
         <div className="min-w-0 flex-1">
-          <p className="text-sm leading-snug text-(--text-main)">
-            {record.summary}
-            {record.important && (
-              <span className="ml-2 inline-block rounded border border-(--border) bg-(--hover-bg) px-1 py-px align-middle text-[10px] leading-tight text-(--accent)">
-                重点
-              </span>
-            )}
-          </p>
+          <p className="text-sm leading-snug text-(--text-main)">{record.summary}</p>
           <p className="mt-0.5 text-xs text-(--text-faint)">{formatNotificationTime(record.createdAt, Date.now())}</p>
           {record.detail && <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-(--text-dim)">{record.detail}</p>}
           {items.length > 0 && (
@@ -40,7 +39,7 @@ function RecordRow({ record }: { record: AppNotification }) {
       {items.length > 0 && expanded && (
         <ul className="mt-2 space-y-1 pl-6">
           {items.map((item, idx) => {
-            const st = ITEM_STATUS[item.status] ?? ITEM_STATUS.success;
+            const st = ITEM_STATUS[item.status];
             return (
               <li key={idx} className="text-xs leading-relaxed text-(--text-dim)">
                 <span className="text-(--text-main)">{item.name}</span>：
@@ -66,7 +65,7 @@ export default function NotificationCenter() {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || !isTopLayer()) return;
+      if (e.key !== "Escape" || isImeComposing(e) || !isTopLayer()) return;
       e.preventDefault();
       setCenterOpen(false);
     };
@@ -81,16 +80,26 @@ export default function NotificationCenter() {
     <div className="fixed inset-0 z-50">
       <div className="absolute inset-0 bg-(--overlay)" onClick={() => setCenterOpen(false)} />
       <aside className="notification-drawer absolute right-0 top-0 flex h-full w-[380px] max-w-[92vw] flex-col border-l border-(--border) bg-(--panel-bg) shadow-xl">
-        <div className="flex shrink-0 items-center gap-2 border-b border-(--border) px-4 py-3">
-          <h2 className="text-[15px] font-semibold">通知台</h2>
-          <div className="ml-auto flex items-center gap-1">
-            <button type="button" disabled={notifications.length === 0} onClick={clearAll} className="flex items-center gap-1 rounded-md px-2 py-1.5 text-xs text-(--text-dim) hover:bg-(--hover-bg) disabled:opacity-40">
-              <Trash2 size={13} /> 清空
-            </button>
-            <button type="button" aria-label="关闭通知台" onClick={() => setCenterOpen(false)} className="rounded-md p-1.5 text-(--text-dim) hover:bg-(--hover-bg)">
-              <X size={16} />
-            </button>
-          </div>
+        <div className="grid shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-(--border) px-4 py-3">
+          <Button
+            variant="ghost-icon"
+            size="sm"
+            className="justify-self-start"
+            disabled={notifications.length === 0}
+            onClick={clearAll}
+          >
+            <Trash2 size={13} /> 清空
+          </Button>
+          <h2 className="text-center text-[15px] font-semibold">通知台</h2>
+          <Button
+            variant="ghost-icon"
+            size="icon"
+            className="justify-self-end"
+            aria-label="关闭通知台"
+            onClick={() => setCenterOpen(false)}
+          >
+            <X size={16} />
+          </Button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {ordered.length === 0 ? (

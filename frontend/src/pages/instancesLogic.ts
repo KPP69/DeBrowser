@@ -93,6 +93,29 @@ export function planBatch(action: BatchAction, selected: readonly BatchCandidate
   });
 }
 
+export interface BatchSelectionSummary {
+  selectedCount: number;
+  canStartCount: number;
+  canStopCount: number;
+  canDeleteCount: number;
+}
+
+// summarizeBatchSelection aggregates executable counts for each batch action
+// based on planBatch so the toolbar dynamically enables/highlights only actions
+// that actually have runnable targets.
+export function summarizeBatchSelection(
+  instances: readonly BatchCandidate[],
+  selectedIds: ReadonlySet<string>,
+): BatchSelectionSummary {
+  const selected = instances.filter((i) => selectedIds.has(i.id));
+  return {
+    selectedCount: selected.length,
+    canStartCount: planBatch("start", selected).filter((p) => p.run).length,
+    canStopCount: planBatch("stop", selected).filter((p) => p.run).length,
+    canDeleteCount: planBatch("delete", selected).filter((p) => p.run).length,
+  };
+}
+
 // pruneSelection drops selected ids that are no longer displayed
 // (deleted, or the list reloaded), so the selection count always
 // reflects visible instances only.

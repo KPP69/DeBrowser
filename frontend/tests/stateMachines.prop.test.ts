@@ -6,7 +6,13 @@ import {
   MAX_VISIBLE_TOASTS,
   type NotificationKind,
 } from "../src/lib/notifications.ts";
-import { useNotificationStore } from "../src/stores/useNotificationStore.ts";
+import { useNotificationStore, type UnreadSeverity } from "../src/stores/useNotificationStore.ts";
+import { phaseControls, syncPrimaryToggleMeta } from "../src/pages/syncLogic.ts";
+import {
+  planBatch,
+  summarizeBatchSelection,
+  type BatchCandidate,
+} from "../src/pages/instancesLogic.ts";
 
 function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -175,7 +181,7 @@ test("Out-of-order async sequence guard state machine: stale responses never ove
         const idx = Math.floor(rand() * inFlight.length);
         const [req] = inFlight.splice(idx, 1);
         const accepted = guard.isCurrent(req.seq);
-        const shouldAccept = !invalidated && req.seq === latestIssuedSeq;
+        const shouldAccept: boolean = !invalidated && req.seq === latestIssuedSeq;
         assert.equal(accepted, shouldAccept, `seed=${seed} step=${step}: stale/current decision mismatch`);
         if (accepted) {
           assert.ok(req.seq > committedSeq, "accepted response must never regress committed sequence");
@@ -285,6 +291,190 @@ test("useInstancesData 4-domain guard state machine: loading never sticks true a
     assert.equal(loading, false, `seed=${seed}: loading must ALWAYS be false once all requests settle`);
     if (latestBrowsersOkAfterInitial) {
       assert.equal(browsersLoaded, true, `seed=${seed}: browsersLoaded must be true when latest ListBrowsers succeeded`);
+    }
+  }
+});
+
+test("Notification unreadCount / unreadSeverity monotonic consistency across arbitrary op sequences", () => {
+  const kinds: NotificationKind[] = ["info", "success", "warning", "error"];
+  const rank = (s: UnreadSeverity | null): number =>
+    s === "error" ? 3 : s === "warning" ? 2 : s === "info" ? 1 : 0;
+  const toSeverity = (k: NotificationKind): UnreadSeverity =>
+    k === "error" ? "error" : k === "warning" ? "warning" : "info";
+
+  for (const seed of SEEDS) {
+    const rand = mulberry32(seed);
+    useNotificationStore.getState().clearAll();
+    useNotificationStore.getState().setCenterOpen(false);
+
+    let refOpen = false;
+    let refUnread = 0;
+    let refSeverity: UnreadSeverity | null = null;
+
+    for (let step = 0; step < 300; step++) {
+      const r = rand();
+      const store = useNotificationStore.getState();
+
+      if (r < 0.55) {
+        const kind = kinds[Math.floor(rand() * kinds.length)];
+        const important = rand() < 0.5;
+        const prevUnread = store.unreadCount;
+        const prevSeverity = store.unreadSeverity;
+
+        store.notify({ kind, summary: `unread-${seed}-${step}`, important });
+
+        if (!refOpen) {
+          refUnread = Math.min(refUnread + 1, MAX_NOTIFICATIONS);
+          const inc = toSeverity(kind);
+          if (rank(inc) > rank(refSeverity)) refSeverity = inc;
+        }
+        const after = useNotificationStore.getState();
+        // Monotonic while center remains closed
+        if (!refOpen) {
+          assert.ok(after.unreadCount >= prevUnread, `seed=${seed} step=${step}: unreadCount must be monotonic`);
+          assert.ok(rank(after.unreadSeverity) >= rank(prevSeverity), `seed=${seed} step=${step}: unreadSeverity must be monotonic`);
+        }
+      } else if (r < 0.72 && store.toasts.length > 0) {
+        // Dismissing a top-bar toast must NEVER clear unreadCount or unreadSeverity
+        const target = store.toasts[Math.floor(rand() * store.toasts.length)];
+        store.dismissToast(target.id);
+      } else if (r < 0.86) {
+        // Toggle notification center open/closed
+        refOpen = !refOpen;
+        store.setCenterOpen(refOpen);
+        if (refOpen) {
+          refUnread = 0;
+          refSeverity = null;
+        }
+      } else {
+        // Clear all notifications resets unread state to zero
+        store.clearAll();
+        refUnread = 0;
+        refSeverity = null;
+      }
+
+      const cur = useNotificationStore.getState();
+      assert.equal(cur.unreadCount, refUnread, `seed=${seed} step=${step}: unreadCount mismatch`);
+      assert.equal(cur.unreadSeverity, refSeverity, `seed=${seed} step=${step}: unreadSeverity mismatch`);
+      if (cur.unreadCount === 0) {
+        assert.equal(cur.unreadSeverity, null, `seed=${seed} step=${step}: zero unread must have null severity`);
+      } else {
+        assert.notEqual(cur.unreadSeverity, null, `seed=${seed} step=${step}: non-zero unread must have severity`);
+      }
+    }
+
+    useNotificationStore.getState().clearAll();
+    useNotificationStore.getState().setCenterOpen(false);
+  }
+});
+
+test("Sync page primary/secondary controls are strictly mutually exclusive across all phaseCodes", () => {
+  const phaseCodes = ["stopped", "starting", "running", "paused", "stopping", "", "unknown", "error"];
+
+  for (const seed of SEEDS) {
+    const rand = mulberry32(seed);
+    for (let step = 0; step < 200; step++) {
+      const phaseCode =
+        step < phaseCodes.length * 2
+          ? phaseCodes[Math.floor(step / 2)]
+          : phaseCodes[Math.floor(rand() * phaseCodes.length)];
+      const starting = step < phaseCodes.length * 2 ? step % 2 === 1 : rand() < 0.5;
+
+      const controls = phaseControls(phaseCode);
+      const primary = syncPrimaryToggleMeta(phaseCode, starting);
+
+      // 1. Primary toggle strictly chooses between 开始同步 vs 停止同步/取消启动
+      if (primary.isStop) {
+        assert.ok(
+          primary.label === "停止同步" || primary.label === "取消启动",
+          `seed=${seed} phase=${phaseCode} starting=${starting}: unexpected stop label ${primary.label}`,
+        );
+      } else {
+        assert.equal(primary.label, "开始同步");
+      }
+
+      // 2. start and stop controls can NEVER both be enabled
+      assert.equal(
+        controls.start && controls.stop,
+        false,
+        `seed=${seed} phase=${phaseCode}: start and stop must be mutually exclusive`,
+      );
+
+      // 3. pause and resume controls can NEVER both be enabled
+      assert.equal(
+        controls.pause && controls.resume,
+        false,
+        `seed=${seed} phase=${phaseCode}: pause and resume must be mutually exclusive`,
+      );
+
+      // 4. When start is enabled, neither pause nor resume may be enabled
+      if (controls.start) {
+        assert.equal(controls.pause, false);
+        assert.equal(controls.resume, false);
+      }
+
+      // 5. Whenever controls.start is true and not locally starting, primary must be start (not stop)
+      if (controls.start && !starting) {
+        assert.equal(primary.isStop, false);
+      }
+      // 6. Whenever controls.stop is true or starting is true, primary must be stop
+      if (controls.stop || starting) {
+        assert.equal(primary.isStop, true);
+      }
+    }
+  }
+});
+
+test("summarizeBatchSelection is strictly equivalent to planBatch across random instances and subsets", () => {
+  const statuses = ["stopped", "running", "starting", "stopping", "error", "unknown", "custom_invalid"];
+
+  for (const seed of SEEDS) {
+    const rand = mulberry32(seed);
+    for (let trial = 0; trial < 200; trial++) {
+      const count = Math.floor(rand() * 25);
+      const instances: BatchCandidate[] = [];
+      for (let i = 0; i < count; i++) {
+        instances.push({
+          id: `inst-${i}`,
+          name: `实例-${i}`,
+          status: statuses[Math.floor(rand() * statuses.length)],
+        });
+      }
+
+      const selectedIds = new Set<string>();
+      for (const inst of instances) {
+        if (rand() < 0.5) selectedIds.add(inst.id);
+      }
+      // Also inject phantom/stale IDs not present in instances to verify they are ignored
+      if (rand() < 0.4) selectedIds.add("phantom-id-1");
+      if (rand() < 0.2) selectedIds.add("phantom-id-2");
+
+      const summary = summarizeBatchSelection(instances, selectedIds);
+      const selected = instances.filter((i) => selectedIds.has(i.id));
+
+      const startPlan = planBatch("start", selected);
+      const stopPlan = planBatch("stop", selected);
+      const deletePlan = planBatch("delete", selected);
+
+      assert.equal(summary.selectedCount, selected.length, `seed=${seed} trial=${trial}: selectedCount`);
+      assert.equal(
+        summary.canStartCount,
+        startPlan.filter((p) => p.run).length,
+        `seed=${seed} trial=${trial}: canStartCount`,
+      );
+      assert.equal(
+        summary.canStopCount,
+        stopPlan.filter((p) => p.run).length,
+        `seed=${seed} trial=${trial}: canStopCount`,
+      );
+      assert.equal(
+        summary.canDeleteCount,
+        deletePlan.filter((p) => p.run).length,
+        `seed=${seed} trial=${trial}: canDeleteCount`,
+      );
+      // Sanity: running instances cannot be started or deleted; stopped/error cannot be stopped
+      assert.ok(summary.canStartCount + summary.canStopCount <= summary.selectedCount);
+      assert.ok(summary.canDeleteCount + summary.canStopCount <= summary.selectedCount);
     }
   }
 });

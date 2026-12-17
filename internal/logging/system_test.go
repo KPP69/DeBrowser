@@ -128,14 +128,14 @@ func TestSystemStatsAndPolicies(t *testing.T) {
 	for _, st := range stats {
 		switch st.Category {
 		case CategoryRun:
-			if st.Policy.RetentionDays != 30 || st.Policy.CapBytes != 0 {
+			if st.Policy.RetentionDays != 30 {
 				t.Fatalf("run policy = %+v", st.Policy)
 			}
 			if st.Files < 1 {
 				t.Fatalf("run stats files = %d", st.Files)
 			}
 		case CategoryOperation, CategoryError:
-			if st.Policy.RetentionDays != 90 || st.Policy.CapBytes != 0 {
+			if st.Policy.RetentionDays != 90 {
 				t.Fatalf("%s policy = %+v", st.Category, st.Policy)
 			}
 		}

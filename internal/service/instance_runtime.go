@@ -319,11 +319,17 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	return fmt.Errorf("关闭未完成：浏览器未能正常退出，实例仍在运行")
 }
 
-// safeStartURL rejects CLI flag injection (leading '-') and non-HTTP(S) schemes.
+// safeStartURL rejects CLI flag injection (leading '-'), ASCII control bytes
+// (including inside #fragment where net/url.Parse allows them), and non-HTTP(S) schemes.
 func safeStartURL(raw string) string {
 	u := strings.TrimSpace(raw)
 	if u == "" || strings.HasPrefix(u, "-") {
 		return ""
+	}
+	for i := 0; i < len(u); i++ {
+		if u[i] < 0x20 || u[i] == 0x7f {
+			return ""
+		}
 	}
 	parsed, err := url.Parse(u)
 	if err != nil || parsed.Host == "" {

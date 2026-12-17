@@ -75,7 +75,7 @@ type Instance struct {
 	UpdatedAt            string         `json:"updatedAt"`
 }
 
-// ExternalBrowser is a browser the user added by hand (Stage 9A):
+// ExternalBrowser is a browser the user added by hand:
 // a PURE PATH REGISTRATION. The user picks a program executable
 // in the file picker and DeBrowser stores only the chosen path
 // and a display name derived from the file name. DeBrowser

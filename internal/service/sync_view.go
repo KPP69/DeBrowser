@@ -14,11 +14,7 @@ type SyncStateView struct {
 	Phase        string                `json:"phase"`     // 已停止 / 启动中 / 同步中 / 已暂停 / 停止中
 	PhaseCode    string                `json:"phaseCode"` // stopped / starting / running / paused / stopping
 	MasterID     string                `json:"masterId"`
-	MasterName   string                `json:"masterName"`
 	Participants []SyncParticipantView `json:"participants"`
-	// MirrorActive reports whether master window mirroring is
-	// running this session.
-	MirrorActive bool `json:"mirrorActive"`
 }
 
 // SyncCandidate is one instance's synchronization capability.
@@ -27,7 +23,6 @@ type SyncCandidate struct {
 	Name         string `json:"name"`
 	KernelName   string `json:"kernelName"`
 	Running      bool   `json:"running"`
-	Verified     bool   `json:"verified"`
 	CDPAvailable bool   `json:"cdpAvailable"`
 	Reason       string `json:"reason"`
 }
@@ -53,7 +48,7 @@ func (s *SyncService) GetSyncCandidates() ([]SyncCandidate, error) {
 		case info.CDPPort == 0:
 			c.Reason = "实例没有可用的调试端口，请重新启动该实例"
 		default:
-			c.Running, c.Verified, c.CDPAvailable = true, true, true
+			c.Running, c.CDPAvailable = true, true
 		}
 		out = append(out, c)
 	}

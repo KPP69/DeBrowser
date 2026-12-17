@@ -4,12 +4,31 @@ import { SyncService, type SyncCandidate, type SyncMonitor, type SyncStateView }
 import { runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
-import { btnPrimary, btnSecondary } from "../lib/uiStyles";
 import { notifyError } from "../stores/useNotificationStore";
 import { useAppStore } from "../stores/useAppStore";
 import { AppEvents, subscribeEvent } from "../lib/events";
 import { usePageRefresh } from "../hooks/usePageRefresh";
-import { canRunSyncAction, canStart, isSyncStopDisabled, phaseControls, refreshSelection, type SyncSelection } from "./syncLogic";
+import {
+  canRunSyncAction,
+  canStart,
+  isSyncStopDisabled,
+  phaseControls,
+  refreshSelection,
+  syncParticipantTone,
+  syncPhaseTone,
+  syncPrimaryToggleMeta,
+  type SyncSelection,
+} from "./syncLogic";
+import {
+  Button,
+  ErrorState,
+  LoadingState,
+  PageShell,
+  StatusBadge,
+  StatusDot,
+  SurfaceCard,
+  TONE_TEXT_CLS,
+} from "../components/ui";
 
 // 多开同步：主控/跟随实例选择、窗口排列/恢复与同步会话控制。
 export default function SyncPage() {
@@ -21,6 +40,7 @@ export default function SyncPage() {
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [windowsArranged, setWindowsArranged] = useState(false);
   const inFlightRef = useRef(0);
   const refreshFailedRef = useRef(false);
   const refreshGuard = useRef(createSeqGuard()).current;
@@ -37,8 +57,10 @@ export default function SyncPage() {
     setSelectionState(next);
   };
 
-  const sessionActive = state !== null && state.phaseCode !== "stopped";
-  const controls = phaseControls(state?.phaseCode ?? "stopped");
+  const phaseCode = state?.phaseCode ?? "stopped";
+  const sessionActive = state !== null && phaseCode !== "stopped";
+  const controls = phaseControls(phaseCode);
+  const primaryMeta = syncPrimaryToggleMeta(phaseCode, starting);
 
   const refresh = useCallback(async () => {
     const seq = refreshGuard.next();
@@ -125,6 +147,10 @@ export default function SyncPage() {
           if (action === "start") setStarting(true);
           if (action === "stop") setStopping(true);
         },
+        onSuccess: () => {
+          if (action === "arrange") setWindowsArranged(true);
+          if (action === "restore") setWindowsArranged(false);
+        },
         onFinally: () => {
           inFlightRef.current = Math.max(0, inFlightRef.current - 1);
           if (action === "start") setStarting(false);
@@ -145,41 +171,66 @@ export default function SyncPage() {
   const arrangeIds = [...(selection.masterId ? [selection.masterId] : []), ...selection.followerIds];
 
   return (
-    <div className="mx-auto flex h-full w-full max-w-5xl flex-col px-6 py-5">
+    <PageShell variant="standard">
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex shrink-0 flex-nowrap items-center gap-2">
-          <button
-            className={btnPrimary}
-            disabled={busy || !controls.start || !canStart(selection)}
-            onClick={() => void run("start", (op) => SyncService.StartSync(op, selection.masterId, selection.followerIds), "同步已开始")}
-          >
-            <Play size={14} /> 开始
-          </button>
-          <button className={btnSecondary} disabled={busy || !controls.pause} onClick={() => void run("pause", (op) => SyncService.PauseSync(op), "同步已暂停")}>
-            <Pause size={14} /> 暂停
-          </button>
-          <button className={btnSecondary} disabled={busy || !controls.resume} onClick={() => void run("resume", (op) => SyncService.ResumeSync(op), "同步已恢复")}>
-            <RotateCcw size={14} /> 恢复
-          </button>
-          <button
-            className={btnSecondary}
-            disabled={isSyncStopDisabled(busy, starting, stopping, controls.stop)}
-            onClick={() => void run("stop", (op) => SyncService.StopSync(op), "同步已停止")}
-          >
-            <Square size={14} /> 停止
-          </button>
+          {!primaryMeta.isStop ? (
+            <Button
+              variant="primary"
+              size="md"
+              disabled={busy || !controls.start || !canStart(selection)}
+              onClick={() => void run("start", (op) => SyncService.StartSync(op, selection.masterId, selection.followerIds), "同步已开始")}
+            >
+              <Play size={14} /> {primaryMeta.label}
+            </Button>
+          ) : (
+            <Button
+              variant="soft-danger"
+              size="md"
+              disabled={isSyncStopDisabled(busy, starting, stopping, controls.stop)}
+              onClick={() => void run("stop", (op) => SyncService.StopSync(op), "同步已停止")}
+            >
+              <Square size={14} /> {primaryMeta.label}
+            </Button>
+          )}
+          {phaseCode === "running" && (
+            <Button
+              variant="secondary"
+              size="md"
+              disabled={busy || !controls.pause}
+              onClick={() => void run("pause", (op) => SyncService.PauseSync(op), "同步已暂停")}
+            >
+              <Pause size={14} /> 暂停
+            </Button>
+          )}
+          {phaseCode === "paused" && (
+            <Button
+              variant="soft-accent"
+              size="md"
+              disabled={busy || !controls.resume}
+              onClick={() => void run("resume", (op) => SyncService.ResumeSync(op), "同步已恢复")}
+            >
+              <Play size={14} /> 恢复
+            </Button>
+          )}
         </div>
         <div className="flex shrink-0 flex-nowrap items-center gap-2">
-          <button
-            className={btnSecondary}
+          <Button
+            variant="secondary"
+            size="md"
             disabled={busy || arrangeIds.length === 0}
             onClick={() => void run("arrange", (op) => SyncService.ArrangeSyncWindows(op, arrangeIds, monitorId), "窗口已排列")}
           >
             <AppWindow size={14} /> 排列窗口
-          </button>
-          <button className={btnSecondary} disabled={busy} onClick={() => void run("restore", (op) => SyncService.RestoreSyncWindows(op), "窗口已恢复")}>
+          </Button>
+          <Button
+            variant="secondary"
+            size="md"
+            disabled={busy || !windowsArranged}
+            onClick={() => void run("restore", (op) => SyncService.RestoreSyncWindows(op), "窗口已恢复")}
+          >
             <RotateCcw size={14} /> 恢复窗口
-          </button>
+          </Button>
         </div>
         <div className="flex shrink-0 flex-nowrap items-center gap-2">
           <select
@@ -192,23 +243,25 @@ export default function SyncPage() {
           {monitorsError && monitors.length === 0 && (
             <>
               <span className="text-sm text-(--danger)">显示器列表读取失败：{monitorsError}</span>
-              <button type="button" onClick={loadMonitors} className={btnSecondary}>重新加载</button>
+              <Button variant="secondary" size="md" onClick={loadMonitors}>重新加载</Button>
             </>
           )}
         </div>
       </div>
 
-      <div className="mt-5 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
         {state === null && statusError && (
-          <div className="flex items-center gap-2 rounded-xl border border-(--border) bg-(--panel-bg) px-4 py-3">
-            <p className="flex-1 text-sm text-(--danger)">同步状态读取失败：{statusError}</p>
-            <button type="button" onClick={() => void refresh()} className={`${btnSecondary} shrink-0`}>重新加载</button>
-          </div>
+          <SurfaceCard>
+            <ErrorState message={`同步状态读取失败：${statusError}`} onRetry={() => void refresh()} />
+          </SurfaceCard>
         )}
-        {state === null && !statusError && <p className="text-sm text-(--text-faint)">正在加载同步状态…</p>}
+        {state === null && !statusError && <LoadingState label="正在加载同步状态…" />}
 
-        <section className="rounded-xl border border-(--border) bg-(--panel-bg) p-4">
-          <h2 className="mb-3 text-sm font-medium text-(--text-main)">同步控制</h2>
+        <SurfaceCard>
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h2 className="text-sm font-medium text-(--text-main)">同步控制</h2>
+            <StatusBadge live tone={syncPhaseTone(phaseCode, starting)} label={starting ? "启动中" : (state?.phase ?? "已停止")} />
+          </div>
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-(--text-faint)">
@@ -222,6 +275,10 @@ export default function SyncPage() {
             <tbody>
               {candidates.map((c) => {
                 const participant = state?.participants?.find((p) => p.instanceId === c.instanceId);
+                const statusText = participant
+                  ? participant.status + (participant.reason ? `（${participant.reason}）` : "")
+                  : c.cdpAvailable ? "可同步" : c.reason;
+                const tone = syncParticipantTone(participant?.status ?? null, c.cdpAvailable);
                 return (
                   <tr key={c.instanceId} className="border-t border-(--border)">
                     <td className="py-1.5 pr-2 text-(--text-main)">{c.name}</td>
@@ -243,10 +300,11 @@ export default function SyncPage() {
                         onChange={(e) => toggleFollower(c.instanceId, e.target.checked)}
                       />
                     </td>
-                    <td className="py-1.5 text-(--text-dim)">
-                      {participant
-                        ? participant.status + (participant.reason ? `（${participant.reason}）` : "")
-                        : c.cdpAvailable ? "可同步" : c.reason}
+                    <td className="py-1.5">
+                      <span className={`inline-flex items-center gap-1.5 text-xs ${TONE_TEXT_CLS[tone]}`}>
+                        <StatusDot tone={tone} />
+                        {statusText}
+                      </span>
                     </td>
                   </tr>
                 );
@@ -258,17 +316,17 @@ export default function SyncPage() {
               )}
             </tbody>
           </table>
-        </section>
+        </SurfaceCard>
 
-        <section className="rounded-xl border border-(--border) bg-(--panel-bg) p-4 text-sm leading-relaxed text-(--text-dim)">
+        <SurfaceCard className="text-sm leading-relaxed text-(--text-dim)">
           <h2 className="mb-2 text-sm font-medium text-(--text-main)">使用说明</h2>
           <ul className="list-disc space-y-1 pl-5">
             <li>选一个主控，勾选跟随实例</li>
             <li>先点「排列窗口」，后点「开始同步」</li>
             <li>同步期间窗口重叠，同步暂停，再点「排列窗口」即可恢复</li>
           </ul>
-        </section>
+        </SurfaceCard>
       </div>
-    </div>
+    </PageShell>
   );
 }

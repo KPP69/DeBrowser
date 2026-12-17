@@ -1,5 +1,6 @@
 // Pure control/display logic for ProxyConfigPage, kept apart from the
 // React component so it is unit-testable without DOM dependencies.
+import type { StatusTone } from "../components/ui/StatusBadge";
 
 export interface CoreStatusLike {
   running: boolean;
@@ -90,4 +91,14 @@ export function describeCoreStatus(
     summary: "代理核心未启动",
     errorMessage: status.message,
   };
+}
+
+export function coreStatusTone(
+  status: CoreStatusLike | null,
+  localStarting: boolean,
+): StatusTone {
+  if (isCoreStarting(status, localStarting)) return "accent";
+  if (status?.running) return "ok";
+  if (status && status.message) return "danger";
+  return "neutral";
 }

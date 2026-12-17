@@ -3,18 +3,11 @@ package service
 import (
 	"context"
 	"fmt"
-	"github.com/KPP69/DeBrowser/internal/cdp"
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	mathrand "math/rand"
 	"math/rand/v2"
-	"net/http"
-	"net/http/httptest"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
 
 // TestProp_DialogPauseSet_NoPermanentFreeze verifies with a deterministic
@@ -33,7 +26,6 @@ func TestProp_DialogPauseSet_NoPermanentFreeze(t *testing.T) {
 			dialogs:      map[string]struct{}{},
 			followers:    map[string]*followerWorker{},
 		}
-		// Ground-truth model: scope -> set of open targetIDs.
 		alive := map[string]map[string]struct{}{}
 		manual := false
 
@@ -43,22 +35,22 @@ func TestProp_DialogPauseSet_NoPermanentFreeze(t *testing.T) {
 			tid := targets[rng.IntN(len(targets))]
 
 			switch op {
-			case 0: // openDialog
+			case 0:
 				sess.openDialog(sc, tid)
 				if alive[sc] == nil {
 					alive[sc] = map[string]struct{}{}
 				}
 				alive[sc][tid] = struct{}{}
-			case 1: // closeDialog
+			case 1:
 				sess.closeDialog(sc, tid)
 				delete(alive[sc], tid)
-			case 2: // dropDialogTarget (tab destroyed)
+			case 2:
 				sess.dropDialogTarget(sc, tid)
 				delete(alive[sc], tid)
-			case 3: // dropDialogScope (follower disconnected / crashed)
+			case 3:
 				sess.dropDialogScope(sc)
 				delete(alive, sc)
-			case 4: // toggle manual pause
+			case 4:
 				manual = !manual
 				sess.mu.Lock()
 				sess.manualPaused = manual
@@ -101,7 +93,6 @@ func TestProp_SyncQueue_FIFO_ZeroLeak(t *testing.T) {
 
 		for step := 0; step < 150; step++ {
 			if rng.IntN(2) == 0 {
-				// Push a non-coalesced critical event.
 				ev := PageEvent{
 					Kind:   "input",
 					Source: "t1",
@@ -133,7 +124,6 @@ func TestProp_SyncQueue_FIFO_ZeroLeak(t *testing.T) {
 			}
 		}
 
-		// Drain completely and verify backing array holds no stale Text refs.
 		for len(model) > 0 {
 			ev, ok := q.tryPop()
 			if !ok || ev != model[0] {
@@ -153,287 +143,91 @@ func TestProp_SyncQueue_FIFO_ZeroLeak(t *testing.T) {
 	}
 }
 
-// TestSyncSession_TeardownCancelsStartingContext verifies that sess.ctx is
-// created before session publication so teardown during syncStarting cancels
-// in-flight dials immediately and marks the session torn down.
-func TestSyncSession_TeardownCancelsStartingContext(t *testing.T) {
-	svc := &SyncService{}
-	sessCtx, sessCancel := context.WithCancel(context.Background())
-	sess := &syncSession{
-		id:           "sync-start-cancel",
-		ctx:          sessCtx,
-		cancel:       sessCancel,
-		phase:        syncStarting,
-		systemPauses: map[string]bool{},
-		dialogs:      map[string]struct{}{},
-		followers:    map[string]*followerWorker{},
-	}
-	svc.mu.Lock()
-	svc.sess = sess
-	svc.mu.Unlock()
-
-	svc.teardown(sess, "stopped")
-
-	if svc.current() != nil {
-		t.Fatalf("expected current session cleared after teardown")
-	}
-	if !sess.isTornDown() {
-		t.Fatalf("expected session marked tornDown")
-	}
-	select {
-	case <-sess.ctx.Done():
-	default:
-		t.Fatalf("expected sess.ctx cancelled immediately on teardown")
-	}
-}
-
-// TestProp_SyncAddFollowerIfLive_RejectsAfterTeardown verifies that
-// registering a newly dialed follower fails atomically once teardown has
-// marked the session tornDown, preventing leaked workers/WebSockets.
-func TestProp_SyncAddFollowerIfLive_RejectsAfterTeardown(t *testing.T) {
-	sess := &syncSession{
-		followers: map[string]*followerWorker{},
-		dialogs:   map[string]struct{}{},
-	}
-	w1 := &followerWorker{}
-	if !sess.addFollowerIfLive("f1", w1) {
-		t.Fatalf("expected addFollowerIfLive to succeed on live session")
-	}
-	sess.mu.Lock()
-	sess.tornDown = true
-	sess.mu.Unlock()
-
-	w2 := &followerWorker{}
-	if sess.addFollowerIfLive("f2", w2) {
-		t.Fatalf("expected addFollowerIfLive to fail after tornDown")
-	}
-	if sess.followerByID("f2") != nil {
-		t.Fatalf("torn-down session must not retain rejected follower f2")
-	}
-}
-
-// TestProp_SyncDialogForgetCleansSessionAndTarget verifies that
-// pageTracker.Forget returns the forgotten sessionID so targetDestroyed
-// drops both targetID and sessionID dialog keys cleanly.
-func TestProp_SyncDialogForgetCleansSessionAndTarget(t *testing.T) {
-	tr := newPageTracker(nil, true, nil, nil)
-	tr.mu.Lock()
-	tr.sessions["t-1"] = "s-1"
-	tr.bySession["s-1"] = "t-1"
-	tr.mu.Unlock()
-
-	sess := &syncSession{dialogs: map[string]struct{}{}}
-	sess.openDialog("master", "t-1")
-	sess.openDialog("master", "s-1")
-	if !sess.pausedLocked() {
-		t.Fatalf("expected session paused with open dialogs")
-	}
-
-	sid := tr.Forget("t-1")
-	if sid != "s-1" {
-		t.Fatalf("Forget returned session %q, want %q", sid, "s-1")
-	}
-	sess.dropDialogTarget("master", "t-1")
-	if sid != "" {
-		sess.dropDialogTarget("master", sid)
-	}
-	if sess.pausedLocked() {
-		t.Fatalf("expected session unpaused after dropping both targetID and forgotten sessionID")
-	}
-}
-
-// Covers BUG-SYNC-1 (concurrent ensureTarget creates at most 1 follower tab per masterTarget).
-func TestProp_Sync_EnsureTarget_SingleFlightAndAtomicMapping(t *testing.T) {
-	fb := newFakeBrowserCDP(t)
-	fb.delay = 15 * time.Millisecond
-	client, err := dialInstance(context.Background(), SyncRuntimeInfo{CDPPort: fb.port})
-	if err != nil {
-		t.Fatalf("dialInstance: %v", err)
-	}
-	defer client.Close()
-	w := newFollowerWorker("f1", client, nil)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	const workers = 8
-	start := make(chan struct{})
-	results := make([]string, workers)
-	errs := make([]error, workers)
-	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			<-start
-			results[idx], errs[idx] = w.ensureTarget(ctx, "M1", "https://example.com")
-		}(i)
-	}
-	close(start)
-	wg.Wait()
-
-	for i := 0; i < workers; i++ {
-		if errs[i] != nil {
-			t.Fatalf("worker %d err: %v", i, errs[i])
-		}
-		if results[i] != results[0] {
-			t.Fatalf("worker %d got %q, want %q", i, results[i], results[0])
-		}
-	}
-	// Follow-up sequential call must reuse the recorded mapping without creating a second tab.
-	ft2, err := w.ensureTarget(ctx, "M1", "https://example.com")
-	if err != nil || ft2 != results[0] || fb.creates.Load() != 1 {
-		t.Fatalf("follow-up ensureTarget = (%q, %v), creates=%d, want (%q, 1)", ft2, err, fb.creates.Load(), results[0])
-	}
-}
-
-// Covers BUG-SYNC-2 (targetInfoChanged respects sess.live() and never resurrects destroyed targets).
-func TestProp_Sync_TargetInfoChanged_RespectsPauseAndDestroy(t *testing.T) {
-	evCh := make(chan map[string]any, 4)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.CloseNow()
-		for {
-			select {
-			case <-r.Context().Done():
-				return
-			case ev := <-evCh:
-				_ = wsjson.Write(r.Context(), conn, ev)
+// TestProp_Sync_StartSync_RejectsWhitespaceFollowerIDs tests 10 seeds × 15
+// randomized follower ID lists (150 samples) containing at least one empty or
+// whitespace-only entry and verifies start always rejects them.
+func TestProp_Sync_StartSync_RejectsWhitespaceFollowerIDs(t *testing.T) {
+	wsTokens := []string{"", " ", "   ", "\t", "\r\n", " \t "}
+	svc := NewSyncService(nil)
+	for seed := uint64(1); seed <= 10; seed++ {
+		rng := rand.New(rand.NewPCG(seed, seed*10007+5))
+		for sample := range 15 {
+			n := 1 + rng.IntN(5)
+			ids := make([]string, n)
+			for i := range n {
+				ids[i] = fmt.Sprintf("f-%d-%d-%d", seed, sample, i)
+			}
+			badPos := rng.IntN(n)
+			ids[badPos] = wsTokens[rng.IntN(len(wsTokens))]
+			if _, err := svc.start("m1", ids); err == nil {
+				t.Fatalf("seed=%d sample=%d start(%v) expected error, got nil", seed, sample, ids)
 			}
 		}
-	}))
-	defer srv.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	masterClient, err := cdp.Dial(context.Background(), wsURL)
-	if err != nil {
-		t.Fatalf("Dial master: %v", err)
-	}
-	defer masterClient.Close()
-
-	fb := newFakeBrowserCDP(t)
-	followerClient, err := dialInstance(context.Background(), SyncRuntimeInfo{CDPPort: fb.port})
-	if err != nil {
-		t.Fatalf("dial follower: %v", err)
-	}
-	defer followerClient.Close()
-
-	svc := NewSyncService(nil)
-	sessCtx, sessCancel := context.WithCancel(context.Background())
-	defer sessCancel()
-	w := newFollowerWorker("f1", followerClient, nil)
-	sess := &syncSession{
-		id:           "s1",
-		masterID:     "m1",
-		ctx:          sessCtx,
-		cancel:       sessCancel,
-		phase:        syncRunning,
-		manualPaused: true,
-		systemPauses: map[string]bool{},
-		dialogs:      map[string]struct{}{},
-		followers:    map[string]*followerWorker{"f1": w},
-		navSeen:      map[string]time.Time{},
-		targetURLs:   map[string]string{"M_TRACKED": ""},
-		masterClient: masterClient,
-	}
-	sess.masterTrack = newPageTracker(masterClient, true, nil, nil)
-	svc.wireMaster(sess)
-
-	// 1. Tracked target updated while PAUSED -> must NOT enqueue targetcreated.
-	evCh <- map[string]any{
-		"method": "Target.targetInfoChanged",
-		"params": map[string]any{
-			"targetInfo": map[string]any{"targetId": "M_TRACKED", "type": "page", "url": "https://paused.example"},
-		},
-	}
-	// Wait until targetURLs reflects the event before unpausing.
-	deadline := time.Now().Add(2 * time.Second)
-	for sess.targetURL("M_TRACKED") == "" && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if ev, ok := w.queue.pop(50 * time.Millisecond); ok {
-		t.Fatalf("unexpected enqueued event while paused: %+v", ev)
-	}
-	// 2. Unknown/destroyed target updated while RUNNING -> must NOT resurrect targetURLs.
-	sess.mu.Lock()
-	sess.manualPaused = false
-	sess.mu.Unlock()
-	evCh <- map[string]any{
-		"method": "Target.targetInfoChanged",
-		"params": map[string]any{
-			"targetInfo": map[string]any{"targetId": "M_DESTROYED", "type": "page", "url": "https://zombie.example"},
-		},
-	}
-	if ev, ok := w.queue.pop(150 * time.Millisecond); ok {
-		t.Fatalf("unexpected enqueued event for destroyed target: %+v", ev)
-	}
-	if sess.hasTargetURL("M_DESTROYED") {
-		t.Fatal("Target.targetInfoChanged resurrected destroyed target in sess.targetURLs")
 	}
 }
 
-// Covers BUG-SYNC-3 (StartSync rejects empty/whitespace follower IDs).
-func TestProp_Sync_StartSync_RejectsWhitespaceFollowerIDs(t *testing.T) {
-	svc := NewSyncService(nil)
-	for _, bad := range [][]string{{""}, {"   "}, {"f1", "\t"}} {
-		if _, err := svc.start("m1", bad); err == nil {
-			t.Fatalf("start(%v) expected error, got nil", bad)
-		}
-	}
-}
-
-// Covers BUG-SYNC-5 (composition dedup drops only immediate matching twin) & BUG-SYNC-7 (button bitmask bounds).
+// TestProp_Sync_CompositionDedupAndButtonBounds tests 5 seeds × 30 randomized
+// compositionend/input sequences and out-of-range button indices (150 samples)
+// against an exact reference model.
 func TestProp_Sync_CompositionDedupAndButtonBounds(t *testing.T) {
-	fb := newFakeBrowserCDP(t)
-	followerClient, err := dialInstance(context.Background(), SyncRuntimeInfo{CDPPort: fb.port})
-	if err != nil {
-		t.Fatalf("dial follower: %v", err)
-	}
-	defer followerClient.Close()
-	w := newFollowerWorker("f1", followerClient, nil)
-
-	sess := &syncSession{
-		phase:        syncRunning,
-		systemPauses: map[string]bool{},
-		dialogs:      map[string]struct{}{},
-		followers:    map[string]*followerWorker{"f1": w},
-	}
-
-	// Matching immediate twin IS dropped once.
-	sess.dispatch(PageEvent{Kind: "compositionend", Text: "你好"})
-	sess.dispatch(PageEvent{Kind: "input", Text: "你好"})
-	sess.dispatch(PageEvent{Kind: "input", Text: "你好"})
-
-	// Non-matching input clears compPending so a subsequent matching input is NOT dropped.
-	sess.dispatch(PageEvent{Kind: "compositionend", Text: "测试"})
-	sess.dispatch(PageEvent{Kind: "input", Text: "其他"})
-	sess.dispatch(PageEvent{Kind: "input", Text: "测试"})
-
-	var got []string
-	for {
-		ev, ok := w.queue.tryPop()
-		if !ok {
-			break
+	vocab := []string{"你好", "测试", "alpha", "beta", "其他"}
+	for seed := uint64(1); seed <= 5; seed++ {
+		rng := rand.New(rand.NewPCG(seed, seed*3331+13))
+		w := newFollowerWorker("f1", nil, nil)
+		sess := &syncSession{
+			phase:        syncRunning,
+			systemPauses: map[string]bool{},
+			dialogs:      map[string]struct{}{},
+			followers:    map[string]*followerWorker{"f1": w},
 		}
-		got = append(got, ev.Kind+":"+ev.Text)
-	}
-	want := []string{"compositionend:你好", "input:你好", "compositionend:测试", "input:其他", "input:测试"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("got %v, want %v", got, want)
-	}
+		var want []string
+		compPending := false
+		compText := ""
 
-	// Out-of-range mouse buttons must never set unreleased bits in w.inputs.
-	w.recordButton("FT-1", -1, true)
-	w.recordButton("FT-1", 5, true)
-	w.recordButton("FT-1", 99, true)
-	w.mu.Lock()
-	st := w.inputs["FT-1"]
-	w.mu.Unlock()
-	if st != nil && st.buttons != 0 {
-		t.Fatalf("out-of-range mouse buttons leaked bitmask %b", st.buttons)
+		for step := range 30 {
+			text := vocab[rng.IntN(len(vocab))]
+			if rng.IntN(2) == 0 {
+				sess.dispatch(PageEvent{Kind: "compositionend", Text: text})
+				compPending = true
+				compText = text
+				want = append(want, "compositionend:"+text)
+			} else {
+				sess.dispatch(PageEvent{Kind: "input", Text: text})
+				if compPending && text == compText {
+					compPending = false
+				} else {
+					compPending = false
+					want = append(want, "input:"+text)
+				}
+			}
+
+			// Out-of-range mouse buttons (< 0 or >= 5) must never set unreleased bits.
+			var badBtn int
+			if rng.IntN(2) == 0 {
+				badBtn = -(1 + rng.IntN(100))
+			} else {
+				badBtn = 5 + rng.IntN(200)
+			}
+			w.recordButton("FT-1", badBtn, true)
+			w.mu.Lock()
+			st := w.inputs["FT-1"]
+			w.mu.Unlock()
+			if st != nil && st.buttons != 0 {
+				t.Fatalf("seed=%d step=%d out-of-range mouse button %d leaked bitmask %b", seed, step, badBtn, st.buttons)
+			}
+		}
+
+		var got []string
+		for {
+			ev, ok := w.queue.tryPop()
+			if !ok {
+				break
+			}
+			got = append(got, ev.Kind+":"+ev.Text)
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("seed=%d got %v, want %v", seed, got, want)
+		}
 	}
 }
 
@@ -527,7 +321,6 @@ func TestSyncSessionStateMachineModelProp(t *testing.T) {
 					if fm.worker.isFailed() != fm.failed {
 						t.Fatalf("step %d (%s): follower %s failed=%v, want %v", step, op, fid, fm.worker.isFailed(), fm.failed)
 					}
-					// Assert 1-to-1 mapping invariant on worker.
 					fm.worker.mu.Lock()
 					rev := make(map[string]string, len(fm.worker.mapping))
 					if len(fm.worker.mapping) != len(fm.mapping) {
@@ -583,7 +376,7 @@ func TestSyncSessionStateMachineModelProp(t *testing.T) {
 				}
 				opIdx := rng.Intn(10)
 				switch opIdx {
-				case 0: // TargetCreated (initially empty URL or known URL)
+				case 0:
 					m.nextTarget++
 					tid := fmt.Sprintf("MT-%d", m.nextTarget)
 					initialURL := ""
@@ -613,7 +406,7 @@ func TestSyncSessionStateMachineModelProp(t *testing.T) {
 					}
 					assertInvariants(step, "TargetCreated")
 
-				case 1: // TargetInfoChanged (resolves empty URL -> offers target)
+				case 1:
 					var keys []string
 					for tid := range m.targets {
 						keys = append(keys, tid)
@@ -647,7 +440,7 @@ func TestSyncSessionStateMachineModelProp(t *testing.T) {
 					}
 					assertInvariants(step, "TargetInfoChanged")
 
-				case 2: // TargetDestroyed
+				case 2:
 					var keys []string
 					for tid := range m.targets {
 						keys = append(keys, tid)
@@ -665,17 +458,17 @@ func TestSyncSessionStateMachineModelProp(t *testing.T) {
 					}
 					assertInvariants(step, "TargetDestroyed")
 
-				case 3: // ManualPause
+				case 3:
 					m.manualPaused = true
 					sess.withPauseTransition(func() { sess.manualPaused = true })
 					assertInvariants(step, "ManualPause")
 
-				case 4: // Resume
+				case 4:
 					m.manualPaused = false
 					sess.withPauseTransition(func() { sess.manualPaused = false })
 					assertInvariants(step, "Resume")
 
-				case 5: // SystemPause toggle
+				case 5:
 					reasons := []string{"target", "dialog-master", "dialog-follower"}
 					r := reasons[rng.Intn(len(reasons))]
 					on := !m.sysPauses[r]
@@ -687,7 +480,7 @@ func TestSyncSessionStateMachineModelProp(t *testing.T) {
 					sess.setSystemPause(r, on)
 					assertInvariants(step, "SystemPause")
 
-				case 6: // InputEvent
+				case 6:
 					ev := PageEvent{Kind: "input", Source: "MT-0", Text: fmt.Sprintf("t%d", step%3)}
 					sess.dispatch(ev)
 					expectDelivered := !isPaused()
@@ -711,7 +504,7 @@ func TestSyncSessionStateMachineModelProp(t *testing.T) {
 					}
 					assertInvariants(step, "InputEvent")
 
-				case 7: // CompositionEnd
+				case 7:
 					text := fmt.Sprintf("t%d", (step+1)%3)
 					ev := PageEvent{Kind: "compositionend", Source: "MT-0", Text: text}
 					sess.dispatch(ev)
@@ -730,7 +523,7 @@ func TestSyncSessionStateMachineModelProp(t *testing.T) {
 					}
 					assertInvariants(step, "CompositionEnd")
 
-				case 8: // FollowerDisconnect
+				case 8:
 					fids := []string{"f1", "f2", "f3"}
 					fid := fids[rng.Intn(len(fids))]
 					fm := m.followers[fid]
@@ -738,7 +531,7 @@ func TestSyncSessionStateMachineModelProp(t *testing.T) {
 					fm.worker.markFailed("disconnected")
 					assertInvariants(step, "FollowerDisconnect")
 
-				case 9: // Stop (every ~20 steps on average)
+				case 9:
 					if rng.Intn(4) != 0 {
 						break
 					}

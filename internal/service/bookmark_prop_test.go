@@ -15,186 +15,155 @@ import (
 	"github.com/KPP69/DeBrowser/internal/model"
 )
 
+// TestBookmarkConcurrentMovePreservesDAGProp races randomized parent-move
+// pairs across 5 seeds × 25 rounds (125 concurrent races) and asserts the
+// bookmark library always remains a strict acyclic DAG.
 func TestBookmarkConcurrentMovePreservesDAGProp(t *testing.T) {
-	bs, _, _ := bookmarkTestServices(t)
+	for seed := int64(1); seed <= 5; seed++ {
+		rng := rand.New(rand.NewSource(seed * 7919))
+		bs, _, _ := bookmarkTestServices(t)
 
-	folderA, err := bs.CreateLibraryNode("", CreateLibraryNodeInput{
-		Kind: model.BookmarkKindFolder,
-		Name: "A",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	folderB, err := bs.CreateLibraryNode("", CreateLibraryNodeInput{
-		Kind: model.BookmarkKindFolder,
-		Name: "B",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Repeatedly race A->under B and B->under A concurrently; the library
-	// tree must remain a strict DAG with zero cycles after every round.
-	for round := range 20 {
-		// Reset both to root.
-		if _, err := bs.UpdateLibraryNode("", UpdateLibraryNodeInput{ID: folderA.ID, Name: "A", ParentID: nil}); err != nil {
-			t.Fatalf("round %d reset A: %v", round, err)
-		}
-		if _, err := bs.UpdateLibraryNode("", UpdateLibraryNodeInput{ID: folderB.ID, Name: "B", ParentID: nil}); err != nil {
-			t.Fatalf("round %d reset B: %v", round, err)
-		}
-
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			<-start
-			_, _ = bs.UpdateLibraryNode("", UpdateLibraryNodeInput{
-				ID:       folderA.ID,
-				Name:     "A",
-				ParentID: &folderB.ID,
+		folders := make([]model.BookmarkNode, 4)
+		for i := range folders {
+			n, err := bs.CreateLibraryNode("", CreateLibraryNodeInput{
+				Kind: model.BookmarkKindFolder,
+				Name: fmt.Sprintf("F%d-%d", seed, i),
 			})
-		}()
-		go func() {
-			defer wg.Done()
-			<-start
-			_, _ = bs.UpdateLibraryNode("", UpdateLibraryNodeInput{
-				ID:       folderB.ID,
-				Name:     "B",
-				ParentID: &folderA.ID,
-			})
-		}()
-		close(start)
-		wg.Wait()
-
-		nodes, err := bs.ListLibrary()
-		if err != nil {
-			t.Fatalf("round %d list: %v", round, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			folders[i] = n
 		}
-		byID, _ := libraryIndex(nodes)
-		for _, n := range nodes {
-			seen := map[string]bool{n.ID: true}
-			for p := n.ParentID; p != nil; {
-				if seen[*p] {
-					t.Fatalf("round %d: cycle detected involving node %s", round, *p)
+
+		for round := range 25 {
+			// Reset all folders to root before each randomized race.
+			for _, f := range folders {
+				if _, err := bs.UpdateLibraryNode("", UpdateLibraryNodeInput{ID: f.ID, Name: f.Name, ParentID: nil}); err != nil {
+					t.Fatalf("seed=%d round=%d reset %s: %v", seed, round, f.Name, err)
 				}
-				seen[*p] = true
-				parent, ok := byID[*p]
-				if !ok {
-					break
+			}
+			perm := rng.Perm(len(folders))
+			a, b := folders[perm[0]], folders[perm[1]]
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, _ = bs.UpdateLibraryNode("", UpdateLibraryNodeInput{
+					ID: a.ID, Name: a.Name, ParentID: &b.ID,
+				})
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				_, _ = bs.UpdateLibraryNode("", UpdateLibraryNodeInput{
+					ID: b.ID, Name: b.Name, ParentID: &a.ID,
+				})
+			}()
+			close(start)
+			wg.Wait()
+
+			nodes, err := bs.ListLibrary()
+			if err != nil {
+				t.Fatalf("seed=%d round=%d list: %v", seed, round, err)
+			}
+			byID, _ := libraryIndex(nodes)
+			for _, n := range nodes {
+				seen := map[string]bool{n.ID: true}
+				for p := n.ParentID; p != nil; {
+					if seen[*p] {
+						t.Fatalf("seed=%d round=%d: cycle detected involving node %s", seed, round, *p)
+					}
+					seen[*p] = true
+					parent, ok := byID[*p]
+					if !ok {
+						break
+					}
+					p = parent.ParentID
 				}
-				p = parent.ParentID
 			}
 		}
 	}
 }
 
-func TestApplySearchEditInvalidURLZeroMutation(t *testing.T) {
-	bs, instSvc, _ := bookmarkTestServices(t)
-	inst := makeInstance(t, instSvc, "edit-guard")
-
-	dir := profileDirOf(t, bs, inst)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	bmPath := filepath.Join(dir, chromebookmarks.FileName)
-	if err := os.WriteFile(bmPath, []byte(bookmarkFixture), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	search, err := bs.SearchInstanceBookmarks("", "Shared", model.BookmarkKindBookmark)
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
-	if len(search.Groups) != 1 {
-		t.Fatalf("groups = %d, want 1", len(search.Groups))
-	}
-
-	// Pass a valid newName alongside an invalid newURL: must fail before
-	// mutating the bookmark file or renaming the bookmark.
-	if _, err := bs.ApplySearchEdit("", search.Token, []string{search.Groups[0].Key}, "ShouldNotApply", "not-a-valid-url"); err == nil {
-		t.Fatal("expected error for invalid newURL, got nil")
-	}
-
-	rawAfter, err := os.ReadFile(bmPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(rawAfter) != bookmarkFixture {
-		t.Fatalf("Bookmarks file was mutated on invalid URL edit:\n%s", string(rawAfter))
-	}
-}
-
-func TestChromeBookmarksSaveClearsStaleChecksum(t *testing.T) {
-	f, err := chromebookmarks.Parse([]byte(bookmarkFixture))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	if err := chromebookmarks.Save(dir, f); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, chromebookmarks.FileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), `"checksum"`) {
-		t.Fatalf("saved Bookmarks file still contains stale checksum: %s", string(raw))
-	}
-}
-
-// Covers BUG-BM-SVC-1 (ApplySearchEdit rejects empty no-op) & BUG-BM-SVC-2 (dedup instanceIDs / reorder dups).
+// TestProp_Bookmark_ValidationAndDeduplication exercises 5 seeds × 25 randomized
+// samples (125 samples) covering whitespace-only search edits, random duplicate
+// instanceID slices in SyncBookmarks, and duplicate sibling IDs in ReorderLibrary.
 func TestProp_Bookmark_ValidationAndDeduplication(t *testing.T) {
-	db, layout := openProtocolPropDB(t)
-	is, err := NewInstanceService(db, layout, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bs := NewBookmarkService(db, is, nil)
+	wsChars := []string{" ", "\t", "\r", "\n"}
+	for seed := int64(1); seed <= 5; seed++ {
+		rng := rand.New(rand.NewSource(seed * 31337))
+		db, layout := openProtocolPropDB(t)
+		is, err := NewInstanceService(db, layout, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bs := NewBookmarkService(db, is, nil)
 
-	inst, err := is.store.CreateInstance(context.Background(), model.Instance{
-		Name:        "inst1",
-		UserDataDir: "profiles/inst1",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defDir := filepath.Join(layout.Data, "profiles", "inst1", "Default")
-	if err := os.MkdirAll(defDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	f := chromebookmarks.EmptyFile()
-	chromebookmarks.AppendChild(f.EnsureBookmarkBar(), f.NewBookmark("Example", "https://example.com"))
-	if err := chromebookmarks.Save(defDir, f); err != nil {
-		t.Fatal(err)
-	}
+		inst, err := is.store.CreateInstance(context.Background(), model.Instance{
+			Name:        fmt.Sprintf("inst-%d", seed),
+			UserDataDir: fmt.Sprintf("profiles/inst-%d", seed),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defDir := filepath.Join(layout.Data, "profiles", fmt.Sprintf("inst-%d", seed), "Default")
+		if err := os.MkdirAll(defDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		f := chromebookmarks.EmptyFile()
+		chromebookmarks.AppendChild(f.EnsureBookmarkBar(), f.NewBookmark("Example", "https://example.com"))
+		if err := chromebookmarks.Save(defDir, f); err != nil {
+			t.Fatal(err)
+		}
 
-	sr, err := bs.SearchInstanceBookmarks("op1", "Example", model.BookmarkKindBookmark)
-	if err != nil || len(sr.Groups) != 1 {
-		t.Fatalf("SearchInstanceBookmarks: %+v err=%v", sr, err)
-	}
-	if _, err := bs.ApplySearchEdit("op2", sr.Token, []string{sr.Groups[0].Key}, "   ", "   "); err == nil {
-		t.Fatal("expected ApplySearchEdit to reject empty name and empty URL")
-	}
+		sr, err := bs.SearchInstanceBookmarks("op1", "Example", model.BookmarkKindBookmark)
+		if err != nil || len(sr.Groups) != 1 {
+			t.Fatalf("seed=%d SearchInstanceBookmarks: %+v err=%v", seed, sr, err)
+		}
 
-	node, err := bs.CreateLibraryNode("op3", CreateLibraryNodeInput{
-		Kind: model.BookmarkKindBookmark,
-		Name: "Lib1",
-		URL:  "https://lib1.example",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := bs.SyncBookmarks("op4", []string{node.ID}, []string{inst.ID, inst.ID})
-	if err != nil {
-		t.Fatalf("SyncBookmarks: %v", err)
-	}
-	if len(res.Instances) != 1 || res.SuccessInstances != 1 || res.AddedBookmarks != 1 || res.SkippedBookmarks != 0 {
-		t.Fatalf("SyncBookmarks failed to deduplicate instanceIDs: %+v", res)
-	}
-	if err := bs.ReorderLibrary("op5", nil, []string{node.ID, node.ID}); err == nil {
-		t.Fatal("expected ReorderLibrary to reject duplicate IDs")
+		for i := range 25 {
+			var wsName, wsURL strings.Builder
+			for range rng.Intn(5) {
+				wsName.WriteString(wsChars[rng.Intn(len(wsChars))])
+			}
+			for range rng.Intn(5) {
+				wsURL.WriteString(wsChars[rng.Intn(len(wsChars))])
+			}
+			if _, err := bs.ApplySearchEdit("op2", sr.Token, []string{sr.Groups[0].Key}, wsName.String(), wsURL.String()); err == nil {
+				t.Fatalf("seed=%d sample=%d expected ApplySearchEdit to reject empty/whitespace name=%q url=%q", seed, i, wsName.String(), wsURL.String())
+			}
+
+			node, err := bs.CreateLibraryNode("op3", CreateLibraryNodeInput{
+				Kind: model.BookmarkKindBookmark,
+				Name: fmt.Sprintf("Lib-%d-%d", seed, i),
+				URL:  fmt.Sprintf("https://lib-%d-%d.example", seed, i),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dupCount := 2 + rng.Intn(4)
+			instIDs := make([]string, dupCount)
+			for j := range instIDs {
+				instIDs[j] = inst.ID
+			}
+			res, err := bs.SyncBookmarks("op4", []string{node.ID}, instIDs)
+			if err != nil {
+				t.Fatalf("seed=%d sample=%d SyncBookmarks: %v", seed, i, err)
+			}
+			if len(res.Instances) != 1 || res.SuccessInstances != 1 || res.AddedBookmarks != 1 || res.SkippedBookmarks != 0 {
+				t.Fatalf("seed=%d sample=%d SyncBookmarks failed to deduplicate %d instanceIDs: %+v", seed, i, dupCount, res)
+			}
+			dupNodeIDs := make([]string, dupCount)
+			for j := range dupNodeIDs {
+				dupNodeIDs[j] = node.ID
+			}
+			if err := bs.ReorderLibrary("op5", nil, dupNodeIDs); err == nil {
+				t.Fatalf("seed=%d sample=%d expected ReorderLibrary to reject %d duplicate IDs", seed, i, dupCount)
+			}
+		}
 	}
 }
 

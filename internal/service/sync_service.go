@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/winmgr"
 )
@@ -234,7 +235,7 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	sess.phase = syncRunning
 	sess.mu.Unlock()
 
-	go s.watchdog(sess)
+	lifecycle.SafeGo(nil, "sync.watchdog", func() { s.watchdog(sess) })
 	s.startMirror(sess)
 	s.notifyStateChange()
 	return s.state(), nil
@@ -396,11 +397,9 @@ func (s *SyncService) state() SyncStateView {
 	}
 	code, label := sess.phaseStatus()
 	view := SyncStateView{
-		Phase:        label,
-		PhaseCode:    code,
-		MasterID:     sess.masterID,
-		MasterName:   names[sess.masterID],
-		MirrorActive: sess.hasMirrorHWND(),
+		Phase:     label,
+		PhaseCode: code,
+		MasterID:  sess.masterID,
 		Participants: []SyncParticipantView{{
 			InstanceID: sess.masterID, Name: names[sess.masterID], Role: "master", Status: label,
 		}},

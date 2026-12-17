@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 	"github.com/KPP69/DeBrowser/internal/winmgr"
 )
 
@@ -220,7 +221,7 @@ func (s *SyncService) startMirror(sess *syncSession) {
 			sess.followerHWNDs[id] = hwnd
 		}
 	}
-	go func() {
+	lifecycle.SafeGo(nil, "sync.mirrorLoop", func() {
 		tick := time.NewTicker(300 * time.Millisecond)
 		defer tick.Stop()
 		for {
@@ -231,7 +232,7 @@ func (s *SyncService) startMirror(sess *syncSession) {
 				s.mirrorOnce(sess)
 			}
 		}
-	}()
+	})
 }
 
 func (sess *syncSession) noteMasterGeometry(pl winmgr.Placement, scr winmgr.Rect) bool {

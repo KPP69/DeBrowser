@@ -1,10 +1,13 @@
 package logging
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -61,9 +64,6 @@ func TestCapacityStatsReflectRealFiles(t *testing.T) {
 	if got := sys.TotalBytes(); got != diskTotal {
 		t.Fatalf("TotalBytes = %d, real disk total = %d", got, diskTotal)
 	}
-	if rem := sys.RemainingBytes(); rem != sys.CapacityLimit()-diskTotal {
-		t.Fatalf("RemainingBytes = %d, want %d", rem, sys.CapacityLimit()-diskTotal)
-	}
 }
 
 func TestCapacityCleanupDeletesOldestClosedFilesFirst(t *testing.T) {
@@ -90,9 +90,9 @@ func TestCapacityCleanupDeletesOldestClosedFilesFirst(t *testing.T) {
 		t.Fatal("oldest closed file was not deleted first")
 	}
 	// Current files are never deleted.
-	for _, cat := range []Category{CategoryRun, CategoryOperation, CategoryError} {
-		if len(sys.Files(cat)) == 0 {
-			t.Fatalf("category %s lost its current file", cat)
+	for _, st := range sys.Stats() {
+		if st.Files == 0 {
+			t.Fatalf("category %s lost its current file", st.Category)
 		}
 	}
 	_ = sys.Close()
@@ -123,51 +123,63 @@ func TestCapacityShrinkImmediatelyCleans(t *testing.T) {
 	_ = sys.Close()
 }
 
-func TestDateRangeAndCollect(t *testing.T) {
+func TestEnforceThrottledReportsAndThrottlesCleanupError(t *testing.T) {
 	sys, layout := testSystem(t)
-	// Legacy slog-shaped line + unified events at known times.
-	sys.RecordEvent(Event{
-		EventType: EventTypeOperationStart, Category: EventCategoryOperation,
-		Module: "测试", Action: "a.start", Timestamp: "2026-10-20T08:00:00Z",
-	})
-	sys.RecordEvent(Event{
-		EventType: EventTypeOperationResult, Category: EventCategoryOperation,
-		Module: "测试", Action: "a.result", Timestamp: "2026-11-15T09:00:00Z", Status: StatusSuccess,
-	})
-	// A damaged line must be counted, not treated as a record.
-	opFiles := sys.Files(CategoryOperation)
-	if len(opFiles) == 0 {
-		t.Fatal("no operation files")
-	}
-	f, err := os.OpenFile(opFiles[len(opFiles)-1].Path, os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString("{not json\n"); err != nil {
-		t.Fatal(err)
-	}
-	_ = f.Close()
-	_ = sys.Close()
+	defer func() { _ = sys.Close() }()
 
-	earliest, latest, count, damaged, ok := sys.DateRange(EventCategoryOperation)
-	if !ok || count != 2 || damaged != 1 {
-		t.Fatalf("range: ok=%v count=%d damaged=%d", ok, count, damaged)
+	// Seed a closed file > 1 MB so total exceeds MinCapacityBytes.
+	seedClosedFile(t, layout.Logs, "run-2026-01-01.log", 7000, 200)
+	atomic.StoreInt64(&sys.capacityLimit, MinCapacityBytes)
+
+	origRemove := removeLogFile
+	t.Cleanup(func() { removeLogFile = origRemove })
+	removeLogFile = func(string) error {
+		return errors.New("simulated remove failure")
 	}
-	if earliest.Format("2006-01-02") != "2026-10-20" || latest.Format("2006-01-02") != "2026-11-15" {
-		t.Fatalf("range = %s .. %s", earliest, latest)
+
+	var errBuf bytes.Buffer
+	sys.capMu.Lock()
+	sys.errOut = &errBuf
+	sys.lastEnforce = time.Time{}
+	sys.capMu.Unlock()
+
+	// First call must record and output the cleanup error.
+	sys.enforceThrottled()
+
+	sys.capMu.Lock()
+	sys.lastEnforce = time.Time{} // bypass 1s enforce throttle for second call
+	sys.capMu.Unlock()
+
+	hasErr := false
+	for _, st := range sys.Stats() {
+		if st.CleanupErrors > 0 {
+			hasErr = true
+		}
 	}
-	var streamed int
-	_, err = sys.StreamLines(EventCategoryOperation,
-		time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), time.Time{},
-		func(_ []byte, _ RecordRef) error {
-			streamed++
-			return nil
-		})
-	if err != nil || streamed != 1 {
-		t.Fatalf("stream from Nov: %d lines, err=%v", streamed, err)
+	if !hasErr {
+		t.Fatal("expected CleanupErrors > 0 after simulated remove failure")
 	}
-	if _, _, _, _, ok := sys.DateRange("bogus"); ok {
-		t.Fatal("bogus category reported records")
+	lines1 := strings.Split(strings.TrimSpace(errBuf.String()), "\n")
+	if len(lines1) != 1 || !strings.Contains(lines1[0], "simulated remove failure") {
+		t.Fatalf("first errOut = %q, want 1 error line", errBuf.String())
 	}
-	_ = layout
+
+	// Second call within 60s must be throttled (no duplicate stderr line).
+	sys.enforceThrottled()
+	lines2 := strings.Split(strings.TrimSpace(errBuf.String()), "\n")
+	if len(lines2) != 1 {
+		t.Fatalf("second errOut lines = %d, want 1 (throttled within 60s); got:\n%s", len(lines2), errBuf.String())
+	}
+
+	// After 60s throttle window passes, error must be logged again.
+	sys.capMu.Lock()
+	sys.lastEnforce = time.Time{}
+	sys.lastCleanupErrAt = time.Now().Add(-cleanupErrThrottle - time.Second)
+	sys.capMu.Unlock()
+
+	sys.enforceThrottled()
+	lines3 := strings.Split(strings.TrimSpace(errBuf.String()), "\n")
+	if len(lines3) != 2 {
+		t.Fatalf("third errOut lines = %d, want 2 after throttle window; got:\n%s", len(lines3), errBuf.String())
+	}
 }

@@ -50,7 +50,7 @@ export default function DeleteDialogs({
               type="button"
               disabled={busy}
               onClick={onToggleWithProfile}
-              className="mt-3 text-sm text-(--danger) underline underline-offset-2"
+              className="mt-3 text-sm text-(--danger) underline underline-offset-2 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               改为同时删除实例文件
             </button>

@@ -26,7 +26,7 @@ func TestLoadOrEmptyMissingFileReturnsEmptyDocument(t *testing.T) {
 		if root == nil {
 			t.Fatalf("empty document lacks root %q", key)
 		}
-		if nodeType(root) != "folder" || len(Children(root)) != 0 {
+		if TypeOf(root) != "folder" || len(Children(root)) != 0 {
 			t.Fatalf("root %q is not an empty folder", key)
 		}
 	}

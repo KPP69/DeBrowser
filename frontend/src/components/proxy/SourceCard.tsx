@@ -4,7 +4,7 @@
 /** @jsxRuntime automatic */
 import { RefreshCw, Trash2 } from "lucide-react";
 import type { SourceView } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
-import { btnSmall } from "../../lib/uiStyles";
+import { Button } from "../ui";
 
 export interface SourceCardProps {
   sources: SourceView[];
@@ -43,14 +43,14 @@ export default function SourceCard({ sources, disabled, onRefresh, onRequestDele
                 <span className="text-sm">{src.kind === "subscription" ? "订阅" : "本地文件"}</span>
                 <span className="text-sm">{src.nodeCount > 0 ? "正常" : "无节点"}</span>
                 <span className="flex items-center justify-center gap-1.5">
-                  <button type="button" className={btnSmall} disabled={disabled} onClick={() => onRefresh(src)}>
-                    <RefreshCw size={12} />
+                  <Button variant="secondary" size="sm" disabled={disabled} onClick={() => onRefresh(src)}>
+                    <RefreshCw size={13} />
                     更新
-                  </button>
-                  <button type="button" className={btnSmall} disabled={disabled} onClick={() => onRequestDelete(src)}>
-                    <Trash2 size={12} />
+                  </Button>
+                  <Button variant="soft-danger" size="sm" disabled={disabled} onClick={() => onRequestDelete(src)}>
+                    <Trash2 size={13} />
                     删除
-                  </button>
+                  </Button>
                 </span>
               </div>
             ))}
