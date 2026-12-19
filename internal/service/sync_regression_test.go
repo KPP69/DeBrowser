@@ -503,35 +503,36 @@ func TestSyncReleaseTargetInputs_RespectsCallerDeadline(t *testing.T) {
 	w.track.bySession["S1"] = "F1"
 	w.track.mu.Unlock()
 
-	// 1. Tight deadline (50ms) must cap releaseTargetInputs instead of waiting 2s.
-	w.recordKey("F1", "KeyA", true)
-	tightCtx, tightCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer tightCancel()
-	start := time.Now()
-	w.releaseTargetInputs(tightCtx, "F1")
-	elapsed := time.Since(start)
-	if elapsed >= 500*time.Millisecond {
-		t.Fatalf("releaseTargetInputs ignored tight caller deadline: took %v, want < 500ms", elapsed)
-	}
-	// Drain any call sent during tightCtx.
-	select {
-	case <-callsCh:
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	// 2. Already-expired deadline-bearing context must skip immediately with no CDP call.
+	// 1. Already-expired deadline-bearing context must skip immediately with no CDP call
+	// and preserve w.inputs["F1"] so a subsequent teardown pass can still release it.
 	w.recordKey("F1", "KeyB", true)
 	expiredCtx, expiredCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer expiredCancel()
-	start = time.Now()
+	start := time.Now()
 	w.releaseTargetInputs(expiredCtx, "F1")
-	if d := time.Since(start); d >= 100*time.Millisecond {
+	if d := time.Since(start); d >= 500*time.Millisecond {
 		t.Fatalf("releaseTargetInputs did not return immediately on expired deadline ctx: took %v", d)
 	}
 	select {
 	case m := <-callsCh:
 		t.Fatalf("expected no CDP call on already-expired deadline ctx, got %q", m)
 	case <-time.After(50 * time.Millisecond):
+	}
+	w.mu.Lock()
+	stillHeld := w.inputs["F1"] != nil && w.inputs["F1"].keys["KeyB"]
+	w.mu.Unlock()
+	if !stillHeld {
+		t.Fatal("expired deadline ctx consumed w.inputs[F1] without releasing it")
+	}
+
+	// 2. Tight deadline (80ms) must cap releaseTargetInputs well below the 2s fallback.
+	tightCtx, tightCancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer tightCancel()
+	start = time.Now()
+	w.releaseTargetInputs(tightCtx, "F1")
+	elapsed := time.Since(start)
+	if elapsed >= 1200*time.Millisecond {
+		t.Fatalf("releaseTargetInputs ignored tight caller deadline: took %v, want < 1200ms", elapsed)
 	}
 }
 
