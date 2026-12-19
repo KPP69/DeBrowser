@@ -547,7 +547,7 @@ func TestCreateAndUpdateInstanceRejectDeletedKernel(t *testing.T) {
 	fl := newFakeLauncher()
 	svc, _, db := testRuntimeService(t, fl)
 	registerFakeBrowser(t, db, "reg-k-keep", "fake-browser.exe")
-	registerFakeBrowser(t, db, "reg-k-del", "fake-browser.exe")
+	registerFakeBrowser(t, db, "reg-k-del", "fake-browser-del.exe")
 
 	inst, err := svc.CreateInstance("", CreateInstanceInput{Name: "KernelKeep", BrowserID: "reg-k-keep"})
 	if err != nil {
