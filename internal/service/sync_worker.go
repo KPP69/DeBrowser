@@ -201,7 +201,7 @@ func (w *followerWorker) requestRelease() {
 }
 
 func (w *followerWorker) requestPurgeAndRelease() {
-	w.queue.clear()
+	w.queue.clearNonClose()
 	w.requestRelease()
 }
 
@@ -645,20 +645,9 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 }
 
 func (w *followerWorker) releaseTargetInputs(ctx context.Context, ft string) {
-	w.mu.Lock()
-	st := w.inputs[ft]
-	delete(w.inputs, ft)
-	w.mu.Unlock()
-	if st == nil || (len(st.keys) == 0 && st.buttons == 0) {
-		return
-	}
-	sid, ok := w.track.Session(ft)
-	if !ok {
-		return
-	}
-	// Respect a caller-supplied deadline (e.g. drainPendingCloses' 1500ms/6s
-	// teardown budget). Only fall back to an independent context when ctx is nil
-	// or has no deadline and may already be canceled by session stop.
+	// Check an already-expired deadline-bearing context BEFORE consuming
+	// w.inputs[ft], so a subsequent drainPendingCloses releaseAllInputs call
+	// with a fresh teardown budget still finds and releases held keys/buttons.
 	var (
 		cctx   context.Context
 		cancel context.CancelFunc
@@ -676,6 +665,17 @@ func (w *followerWorker) releaseTargetInputs(ctx context.Context, ft string) {
 		cctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
 	}
 	defer cancel()
+	w.mu.Lock()
+	st := w.inputs[ft]
+	delete(w.inputs, ft)
+	w.mu.Unlock()
+	if st == nil || (len(st.keys) == 0 && st.buttons == 0) {
+		return
+	}
+	sid, ok := w.track.Session(ft)
+	if !ok {
+		return
+	}
 	for code := range st.keys {
 		_, _ = w.client.Call(cctx, sid, "Input.dispatchKeyEvent", keyEventParam{
 			Type: "keyUp", Code: code, WindowsVirtualKeyCode: vkForCode(code),
