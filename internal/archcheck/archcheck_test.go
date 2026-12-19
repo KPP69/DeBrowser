@@ -310,6 +310,8 @@ func checkPortableBoundaryFile(relSlash string, file *ast.File) []string {
 	return errs
 }
 
+var allowLANTrueRe = regexp.MustCompile(`allow-lan:\s*true`)
+
 func checkLoopbackOnlyFile(relSlash string, file *ast.File) []string {
 	var errs []string
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -340,7 +342,7 @@ func checkLoopbackOnlyFile(relSlash string, file *ast.File) []string {
 					val = strings.Trim(node.Value, "`\"")
 				}
 				lower := strings.ToLower(val)
-				if strings.Contains(lower, "allow-lan: true") || strings.Contains(lower, "0.0.0.0") {
+				if allowLANTrueRe.MatchString(lower) || strings.Contains(lower, "0.0.0.0") || strings.Contains(lower, "[::]:") {
 					errs = append(errs, relSlash+": non-loopback bind literal "+strconv.Quote(val)+" is forbidden")
 				}
 				for _, line := range strings.Split(val, "\n") {
@@ -542,6 +544,21 @@ func f() {
 		got := checkLoopbackOnlyFile("internal/mihomo/bad.go", f)
 		if len(got) < 2 {
 			t.Fatalf("expected >=2 loopback violations, got %v", got)
+		}
+		for _, tc := range []struct {
+			name string
+			src  string
+		}{
+			{"allow_lan_no_space", `package mihomo; var _ = "allow-lan:true"`},
+			{"ipv6_wildcard", `package mihomo; var _ = "external-controller: [::]:9090"`},
+		} {
+			tf, err := parser.ParseFile(token.NewFileSet(), "internal/mihomo/"+tc.name+".go", tc.src, 0)
+			if err != nil {
+				t.Fatalf("parse %s: %v", tc.name, err)
+			}
+			if errs := checkLoopbackOnlyFile("internal/mihomo/"+tc.name+".go", tf); len(errs) == 0 {
+				t.Fatalf("expected loopback violation for %s, got none", tc.name)
+			}
 		}
 	})
 }
@@ -1874,7 +1891,7 @@ func checkUIPrimitivesDocumented(root string) []string {
 			continue
 		}
 		if !strings.Contains(archText, e.Name()) {
-			errs = append(errs, "docs/ARCHITECTURE.md 缺少基础 UI 原语 "+e.Name()+" 的说明，请同步更新第 5.4 节原语清单")
+			errs = append(errs, "docs/ARCHITECTURE.md 缺少基础 UI 原语 "+e.Name()+" 的说明，请同步更新第 5.3 节原语清单")
 		}
 	}
 	return errs
@@ -1910,7 +1927,7 @@ func TestUIPrimitivesDocSync(t *testing.T) {
 	})
 }
 
-var tightWallClockBoundRe = regexp.MustCompile(`(?:time\.Since\([^)]*\)|\belapsed\w*)\s*(?:>|>=|<|<=)\s*(\d+)\s*\*\s*time\.Millisecond\b`)
+var tightWallClockBoundRe = regexp.MustCompile(`(?:time\.Since\([^)]*\)|\belapsed\w*)\s*(?:>|>=|<|<=)\s*(?:(\d+)\s*\*\s*time\.Millisecond|time\.Millisecond\s*\*\s*(\d+))\b`)
 
 func checkTightWallClockBounds(relSlash, content string) []string {
 	var errs []string
@@ -1920,7 +1937,11 @@ func checkTightWallClockBounds(relSlash, content string) []string {
 			continue
 		}
 		for _, m := range tightWallClockBoundRe.FindAllStringSubmatch(line, -1) {
-			ms, err := strconv.Atoi(m[1])
+			numStr := m[1]
+			if numStr == "" {
+				numStr = m[2]
+			}
+			ms, err := strconv.Atoi(numStr)
 			if err == nil && ms < 500 {
 				errs = append(errs, relSlash+":"+strconv.Itoa(idx+1)+": 禁止在单测中使用小于 500ms 的墙钟耗时断言（"+m[0]+"），Windows -race CI 高负载下易抖动；请改用 channel/条件同步或 >= 500ms 的宽松边界")
 			}
@@ -1963,6 +1984,10 @@ func TestGoTestsNoTightWallClockBounds(t *testing.T) {
 		bad := `if elapsed := time.Since(t0); elapsed > 200*time.Millisecond { t.Fatal("too slow") }`
 		if got := checkTightWallClockBounds("internal/foo/bar_test.go", bad); len(got) == 0 {
 			t.Fatal("expected tight wall-clock bound violation for 200*time.Millisecond, got none")
+		}
+		badReversed := `if elapsed := time.Since(t0); elapsed > time.Millisecond * 200 { t.Fatal("too slow") }`
+		if got := checkTightWallClockBounds("internal/foo/bar_test.go", badReversed); len(got) == 0 {
+			t.Fatal("expected tight wall-clock bound violation for time.Millisecond * 200, got none")
 		}
 		ok := `if elapsed := time.Since(t0); elapsed > 500*time.Millisecond { t.Fatal("too slow") }`
 		if got := checkTightWallClockBounds("internal/foo/bar_test.go", ok); len(got) != 0 {

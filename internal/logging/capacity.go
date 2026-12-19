@@ -40,6 +40,9 @@ func (s *System) CapacityLimit() int64 {
 // TotalBytes returns the actual on-disk size of all log files in
 // all categories, measured from the filesystem (never estimated).
 func (s *System) TotalBytes() int64 {
+	if s == nil {
+		return 0
+	}
 	var total int64
 	for _, st := range s.Stats() {
 		total += st.Bytes
@@ -51,6 +54,9 @@ func (s *System) TotalBytes() int64 {
 // enforces it immediately by deleting the oldest archived log files
 // when current usage exceeds the limit.
 func (s *System) SetCapacityLimit(bytes int64) (int64, error) {
+	if s == nil {
+		return 0, nil
+	}
 	if bytes < MinCapacityBytes || bytes > MaxCapacityBytes {
 		return s.TotalBytes(), fmt.Errorf("日志容量必须在 %d MB 到 %d GB 之间", MinCapacityBytes>>20, MaxCapacityBytes>>30)
 	}

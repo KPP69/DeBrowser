@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -220,4 +221,142 @@ func TestHoldUnconfirmedDetachWatchRaceNeverWedges(t *testing.T) {
 		}
 		_ = svc.ServiceShutdown()
 	}
+}
+
+// Regression: when holdUnconfirmedInstance fails to persist UpsertInstanceRuntime
+// during launch abort, closing proc.exited later must clear unverifiedSession
+// instead of leaving the instance permanently wedged in StatusUnknown.
+func TestHoldUnconfirmedPersistFailureClearsOnExit(t *testing.T) {
+	origSettle := startSettleDelay
+	origAbort := abortCloseTimeout
+	startSettleDelay = 2 * time.Millisecond
+	abortCloseTimeout = 2 * time.Millisecond
+	t.Cleanup(func() {
+		startSettleDelay = origSettle
+		abortCloseTimeout = origAbort
+	})
+
+	proc := &propRaceProc{pid: 61001, createdAt: 910001, exited: make(chan struct{})}
+	svc, _, db := testRuntimeService(t, &propRaceLauncher{proc: proc})
+	registerFakeBrowser(t, db, "reg-persist-fail", "fake-browser.exe")
+	inst, err := svc.CreateInstance("", CreateInstanceInput{Name: "PersistFail", BrowserID: "reg-persist-fail"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL().ExecContext(context.Background(), `
+		CREATE TRIGGER fail_runtime_insert BEFORE INSERT ON instance_runtime
+		BEGIN
+			SELECT RAISE(ABORT, 'injected upsert failure');
+		END;`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	if err := svc.StartInstance("", inst.ID); err == nil {
+		t.Fatal("expected StartInstance to fail when Inspect and UpsertInstanceRuntime fail")
+	}
+	got, err := svc.getInstance(inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != model.StatusUnknown {
+		t.Fatalf("expected StatusUnknown while process is still alive, got %s", got.Status)
+	}
+
+	close(proc.exited)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		got, _ = svc.getInstance(inst.ID)
+		if got.Status != model.StatusUnknown {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got.Status == model.StatusUnknown {
+		t.Fatal("instance stayed wedged in StatusUnknown after proc.exited closed")
+	}
+	_ = svc.ServiceShutdown()
+}
+
+type reconcileRaceLauncher struct {
+	info  runner.Info
+	err   error
+	opens atomic.Int32
+}
+
+func (l *reconcileRaceLauncher) Launch(string, ...string) (runner.Process, error) {
+	return nil, runner.ErrAccessDenied
+}
+func (l *reconcileRaceLauncher) Inspect(int) (runner.Info, error) {
+	return l.info, l.err
+}
+func (l *reconcileRaceLauncher) Open(pid int, createdAt int64) (runner.Process, error) {
+	l.opens.Add(1)
+	return &propRaceProc{pid: pid, createdAt: createdAt, exited: make(chan struct{})}, nil
+}
+
+// Regression: concurrent reconcileOne / tryRecoverUnverified calls must not
+// overwrite an already-installed watcher or clear its runtime state.
+func TestReconcileOneConcurrentDoesNotOverwriteActiveWatcher(t *testing.T) {
+	fl := &reconcileRaceLauncher{}
+	svc, cfg, db := testRuntimeService(t, fl)
+	registerFakeBrowser(t, db, "reg-rec", "fake-browser.exe")
+
+	inst, err := svc.CreateInstance("", CreateInstanceInput{Name: "ReconcileRace", BrowserID: "reg-rec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	absDir := filepath.Join(cfg.Layout.Data, filepath.FromSlash(inst.UserDataDir))
+	rt := model.InstanceRuntime{
+		InstanceID:       inst.ID,
+		PID:              72001,
+		ProcessCreatedAt: 920001,
+		Platform:         "windows",
+		ExecutablePath:   "fake-browser.exe",
+		UserDataDir:      inst.UserDataDir,
+		StartedAt:        time.Now().Format(time.RFC3339),
+	}
+	if err := svc.store.UpsertInstanceRuntime(context.Background(), rt); err != nil {
+		t.Fatal(err)
+	}
+	fl.info = runner.Info{
+		PID:            rt.PID,
+		CreatedAt:      rt.ProcessCreatedAt,
+		ExecutablePath: rt.ExecutablePath,
+		CommandLine:    `fake-browser.exe --user-data-dir="` + absDir + `"`,
+		HasCommandLine: true,
+	}
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			svc.reconcileOne(context.Background(), rt)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	svc.rtMu.Lock()
+	active := svc.procs[inst.ID]
+	svc.rtMu.Unlock()
+	if active == nil {
+		t.Fatal("expected an active watcher after concurrent reconcileOne")
+	}
+
+	// Now simulate verifyGone while active watcher is still installed: must not clear it.
+	fl.err = runner.ErrProcessGone
+	svc.reconcileOne(context.Background(), rt)
+	svc.rtMu.Lock()
+	afterGone := svc.procs[inst.ID]
+	svc.rtMu.Unlock()
+	if afterGone != active {
+		t.Fatal("verifyGone modified or cleared an active watcher")
+	}
+	if _, err := svc.store.GetInstanceRuntime(context.Background(), inst.ID); err != nil {
+		t.Fatalf("expected runtime record to remain while watcher is active, got err=%v", err)
+	}
+	_ = svc.ServiceShutdown()
 }

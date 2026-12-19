@@ -124,6 +124,7 @@ export default function SyncPage() {
   }, [monitorsGuard]);
 
   useEffect(() => { loadMonitors(); }, [loadMonitors]);
+  useEffect(() => () => { refreshGuard.invalidate(); monitorsGuard.invalidate(); }, [refreshGuard, monitorsGuard]);
   usePageRefresh("sync", loadMonitors);
 
   useEffect(() => {

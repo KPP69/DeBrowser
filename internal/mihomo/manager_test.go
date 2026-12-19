@@ -171,3 +171,34 @@ func TestManagerStartReadinessExitsPromptlyOnChildExit(t *testing.T) {
 		t.Fatalf("Start took %v after child exit, want < 500ms (must not sleep full %v)", elapsedSinceExit, readinessPollInterval)
 	}
 }
+
+func TestManagerStartNilStartCoreChildReturnsError(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("mixed-port: 0\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	origStart := startCoreChild
+	origEnsure := ensureBinaryFn
+	t.Cleanup(func() {
+		startCoreChild = origStart
+		ensureBinaryFn = origEnsure
+	})
+	ensureBinaryFn = func(context.Context, string) error { return nil }
+	startCoreChild = nil
+
+	mgr := NewManager(dir)
+	port := freeLocalPort(t)
+	client := NewClient(port, "test-secret")
+
+	err := mgr.Start(context.Background(), port, client)
+	if err == nil {
+		t.Fatal("expected error when startCoreChild is nil")
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "core.log")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected core.log not to be created when startCoreChild is nil, stat err=%v", statErr)
+	}
+	if mgr.logFile != nil {
+		t.Fatal("expected no leaked logFile handle on Manager")
+	}
+}

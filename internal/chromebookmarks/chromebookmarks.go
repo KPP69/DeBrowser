@@ -592,5 +592,11 @@ func Save(profileDir string, f *File) error {
 	if err := os.Rename(staged, target); err != nil {
 		return fmt.Errorf("chromebookmarks: replace bookmarks file: %w", err)
 	}
+	// Best-effort directory fsync for crash durability; ignore errors on
+	// platforms/filesystems that do not support syncing a directory handle.
+	if dir, err := os.Open(profileDir); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
 	return nil
 }

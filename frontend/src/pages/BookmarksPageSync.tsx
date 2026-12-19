@@ -86,6 +86,7 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
             options={SYNC_TABS}
             value={tab}
             onChange={setTab}
+            disabled={busy}
           />
           <Button variant="ghost-icon" size="icon" className="ml-auto" aria-label="关闭同步窗口" onClick={onClose}>
             <X size={16} />

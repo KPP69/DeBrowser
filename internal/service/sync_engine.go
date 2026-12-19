@@ -42,7 +42,11 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 			}
 			if !sess.hasTargetURL(tid) {
 				// Target was destroyed while Attach was in flight.
-				sess.masterTrack.Forget(tid)
+				if sid := sess.masterTrack.Forget(tid); sid != "" {
+					dctx, dcancel := context.WithTimeout(context.Background(), 3*time.Second)
+					_, _ = client.Call(dctx, "", "Target.detachFromTarget", map[string]any{"sessionId": sid})
+					dcancel()
+				}
 				return
 			}
 			if !sess.live() {
@@ -233,6 +237,10 @@ func (s *SyncService) onMasterEvent(sess *syncSession, targetID string, ev PageE
 	sess.mu.Unlock()
 	if targetID != active {
 		return // only the confirmed active page is a source
+	}
+	if ev.Kind == "blur" {
+		sess.forEachFollower(func(w *followerWorker) { w.requestRelease() })
+		return
 	}
 	sess.dispatch(ev)
 }

@@ -152,6 +152,10 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 	case verifyConfirmed:
 		w := &procWatch{proc: proc, done: make(chan struct{}), cdpPort: cdpPort, persisted: true}
 		s.rtMu.Lock()
+		if s.procs[inst.ID] != nil || s.transient[inst.ID] != "" {
+			s.rtMu.Unlock()
+			return
+		}
 		delete(s.unverified, inst.ID)
 		s.procs[inst.ID] = w
 		s.rtMu.Unlock()
@@ -160,6 +164,12 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		s.noteReconcile(inst.ID, "启动时重新识别运行中的实例", logging.StatusSuccess, "")
 		s.log.Info("re-attached to running browser instance", "id", inst.ID, "pid", rt.PID, "cdpPort", cdpPort)
 	case verifyGone, verifyNotOurs:
+		s.rtMu.Lock()
+		if s.procs[inst.ID] != nil || s.transient[inst.ID] != "" {
+			s.rtMu.Unlock()
+			return
+		}
+		s.rtMu.Unlock()
 		_ = s.store.DeleteInstanceRuntime(c, rt.InstanceID)
 		_ = s.store.SetInstanceStatus(c, inst.ID, model.StatusStopped)
 		s.clearUnverifiedMark(inst.ID)

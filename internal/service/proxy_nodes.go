@@ -17,6 +17,7 @@ import (
 const (
 	proxyMaxNodes       = 2000
 	nodeTestConcurrency = 8
+	maxYAMLDepth        = 64
 )
 
 type parsedNode struct {
@@ -46,8 +47,9 @@ func parseProxyNodes(data []byte) ([]parsedNode, error) {
 	for _, raw := range doc.Proxies {
 		name, _ := raw["name"].(string)
 		typ, _ := raw["type"].(string)
-		if strings.TrimSpace(name) == "" || strings.TrimSpace(typ) == "" {
-			return nil, fmt.Errorf("配置中存在缺少名称或类型的节点，无法导入")
+		server, _ := raw["server"].(string)
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(typ) == "" || strings.TrimSpace(server) == "" {
+			return nil, fmt.Errorf("配置中存在缺少名称、类型或服务器地址的节点，无法导入")
 		}
 		if _, dup := seen[name]; dup {
 			return nil, fmt.Errorf("配置中存在同名节点「%s」，同一配置内的节点名称必须唯一", name)
@@ -65,8 +67,15 @@ func parseProxyNodes(data []byte) ([]parsedNode, error) {
 // normalizeYAMLMap validates/normalizes YAML values in place, allocating only
 // when converting legacy map[any]any maps.
 func normalizeYAMLMap(m map[string]any) (map[string]any, error) {
+	return normalizeYAMLMapDepth(m, 0)
+}
+
+func normalizeYAMLMapDepth(m map[string]any, depth int) (map[string]any, error) {
+	if depth > maxYAMLDepth {
+		return nil, fmt.Errorf("YAML 嵌套深度超过上限（%d）", maxYAMLDepth)
+	}
 	for k, v := range m {
-		nv, changed, err := normalizeYAMLValue(v)
+		nv, changed, err := normalizeYAMLValue(v, depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -77,10 +86,13 @@ func normalizeYAMLMap(m map[string]any) (map[string]any, error) {
 	return m, nil
 }
 
-func normalizeYAMLValue(v any) (any, bool, error) {
+func normalizeYAMLValue(v any, depth int) (any, bool, error) {
+	if depth > maxYAMLDepth {
+		return nil, false, fmt.Errorf("YAML 嵌套深度超过上限（%d）", maxYAMLDepth)
+	}
 	switch x := v.(type) {
 	case map[string]any:
-		_, err := normalizeYAMLMap(x)
+		_, err := normalizeYAMLMapDepth(x, depth)
 		return x, false, err
 	case map[any]any:
 		out := make(map[string]any, len(x))
@@ -89,7 +101,7 @@ func normalizeYAMLValue(v any) (any, bool, error) {
 			if !ok {
 				return nil, false, fmt.Errorf("嵌套映射键必须为字符串（遇到 %T）", k)
 			}
-			nv, _, err := normalizeYAMLValue(val)
+			nv, _, err := normalizeYAMLValue(val, depth+1)
 			if err != nil {
 				return nil, false, err
 			}
@@ -98,7 +110,7 @@ func normalizeYAMLValue(v any) (any, bool, error) {
 		return out, true, nil
 	case []any:
 		for i, elem := range x {
-			nv, changed, err := normalizeYAMLValue(elem)
+			nv, changed, err := normalizeYAMLValue(elem, depth+1)
 			if err != nil {
 				return nil, false, err
 			}

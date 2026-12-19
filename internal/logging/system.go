@@ -126,7 +126,12 @@ func NewSystem(cfg config.Config) (*System, error) {
 // Logger returns the application logger (run category; errors are
 // also copied into the error category). Existing call sites keep
 // using *slog.Logger unchanged.
-func (s *System) Logger() *slog.Logger { return s.logger }
+func (s *System) Logger() *slog.Logger {
+	if s == nil {
+		return slog.Default()
+	}
+	return s.logger
+}
 
 // CategoryStats is a point-in-time view of one category.
 type CategoryStats struct {
@@ -139,6 +144,9 @@ type CategoryStats struct {
 
 // Stats returns per-category file counts and sizes in a single pass.
 func (s *System) Stats() []CategoryStats {
+	if s == nil {
+		return nil
+	}
 	out := make([]CategoryStats, 0, 3)
 	for _, cat := range []Category{CategoryRun, CategoryOperation, CategoryError} {
 		w := s.writers[cat]
@@ -159,6 +167,9 @@ func (s *System) Stats() []CategoryStats {
 
 // Close closes all category writers. Safe to call more than once.
 func (s *System) Close() error {
+	if s == nil {
+		return nil
+	}
 	s.closeOnce.Do(func() {
 		for _, cat := range []Category{CategoryRun, CategoryOperation, CategoryError} {
 			if err := s.writers[cat].Close(); err != nil && s.closeErr == nil {

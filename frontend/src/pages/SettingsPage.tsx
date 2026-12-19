@@ -84,6 +84,7 @@ export default function SettingsPage() {
   useEffect(() => {
     refresh();
   }, [refresh]);
+  useEffect(() => () => refreshGuard.invalidate(), [refreshGuard]);
 
   const changeTheme = async (next: Theme) => {
     if (next === theme || savingTheme) return;

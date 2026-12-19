@@ -183,7 +183,7 @@ func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 	}
 	fileName := id + ".yaml"
 	filePath := filepath.Join(s.sourcesDir(), fileName)
-	if err := writeFileAtomic(filePath, data, 0o640); err != nil {
+	if err := writeFileAtomic(filePath, data, 0o600); err != nil {
 		return SourceView{}, fmt.Errorf("保存配置文件副本失败：%w", err)
 	}
 	src := model.ProxySource{ID: id, Name: name, Kind: model.ProxySourceKindFile, FileName: fileName}
@@ -258,7 +258,7 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 	// best-effort and logged rather than failing the already-committed update.
 	return s.commitReplacedNodes(src, nodes, func() {
 		if err := os.MkdirAll(s.sourcesDir(), 0o750); err == nil {
-			if err := writeFileAtomic(filepath.Join(s.sourcesDir(), src.FileName), data, 0o640); err != nil {
+			if err := writeFileAtomic(filepath.Join(s.sourcesDir(), src.FileName), data, 0o600); err != nil {
 				s.warnLog("proxy: refresh source file copy", "source", id, "error", err)
 			}
 		}

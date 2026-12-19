@@ -232,6 +232,11 @@ func topLevelWindows(pid int) []uintptr {
 }
 
 func (p *winProcess) CloseGracefully(timeout time.Duration) error {
+	select {
+	case <-p.exited:
+		return nil
+	default:
+	}
 	windowsForProcess := topLevelWindows(p.pid)
 	if len(windowsForProcess) == 0 {
 		return ErrNoWindow
@@ -314,7 +319,7 @@ func readCommandLine(h windows.Handle) (string, bool) {
 	length := uintptr(uint16(head[0]) | uint16(head[1])<<8)
 	bufAddr := uintptr(uint64(head[8]) | uint64(head[9])<<8 | uint64(head[10])<<16 | uint64(head[11])<<24 |
 		uint64(head[12])<<32 | uint64(head[13])<<40 | uint64(head[14])<<48 | uint64(head[15])<<56)
-	if length == 0 || bufAddr == 0 || length > 64*1024 {
+	if length == 0 || length%2 != 0 || bufAddr == 0 || length > 64*1024 {
 		return "", false
 	}
 	raw := make([]byte, length)

@@ -232,3 +232,90 @@ func TestSync_TargetInfoChanged_RespectsPauseAndDestroy(t *testing.T) {
 		t.Fatal("Target.targetInfoChanged resurrected destroyed target in sess.targetURLs")
 	}
 }
+
+func TestSyncStart_BlockedDuringTeardown(t *testing.T) {
+	svc := NewSyncService(nil)
+	sessCtx, sessCancel := context.WithCancel(context.Background())
+	sess := &syncSession{
+		id:           "sync-teardown-gate",
+		ctx:          sessCtx,
+		cancel:       sessCancel,
+		phase:        syncRunning,
+		systemPauses: map[string]bool{},
+		dialogs:      map[string]struct{}{},
+		followers:    map[string]*followerWorker{},
+	}
+	svc.mu.Lock()
+	svc.sess = sess
+	svc.mu.Unlock()
+
+	// Hold winMu so teardown stays in-flight (between marking tornDown and clearing s.sess).
+	svc.winMu.Lock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.teardown(sess, "stopping")
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !sess.isTornDown() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !sess.isTornDown() {
+		svc.winMu.Unlock()
+		<-done
+		t.Fatal("teardown did not enter tornDown state")
+	}
+
+	if _, err := svc.StartSync("op-restart", "m1", []string{"f1"}); err == nil {
+		svc.winMu.Unlock()
+		<-done
+		t.Fatal("expected StartSync to be rejected while prior teardown is still in flight")
+	}
+	if svc.current() != sess {
+		svc.winMu.Unlock()
+		<-done
+		t.Fatal("expected s.sess to stay occupied until teardown completes")
+	}
+
+	svc.winMu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("teardown did not complete after winMu released")
+	}
+	if svc.current() != nil {
+		t.Fatal("expected s.sess cleared after teardown completed")
+	}
+}
+
+func TestSyncOnMasterEvent_BlurReleasesFollowers(t *testing.T) {
+	svc := NewSyncService(nil)
+	w := newFollowerWorker("f1", nil, nil)
+	sess := &syncSession{
+		phase:        syncRunning,
+		activeTarget: "M1",
+		systemPauses: map[string]bool{},
+		dialogs:      map[string]struct{}{},
+		followers:    map[string]*followerWorker{"f1": w},
+	}
+
+	// Blur from an inactive target must not trigger release.
+	svc.onMasterEvent(sess, "M2", PageEvent{Kind: "blur"})
+	select {
+	case <-w.control:
+		t.Fatal("blur on inactive target unexpectedly triggered follower release")
+	default:
+	}
+
+	// Blur from the active target must trigger release on followers without enqueueing a page event.
+	svc.onMasterEvent(sess, "M1", PageEvent{Kind: "blur"})
+	select {
+	case <-w.control:
+	default:
+		t.Fatal("blur on active target did not trigger follower release")
+	}
+	if ev, ok := popQueueForTest(w.queue, 20*time.Millisecond); ok {
+		t.Fatalf("unexpected enqueued event for blur: %+v", ev)
+	}
+}

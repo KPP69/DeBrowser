@@ -5,13 +5,19 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/KPP69/DeBrowser/internal/mihomo"
+	"gopkg.in/yaml.v3"
 )
 
 // FuzzParseProxyNodes fuzzes proxy subscription / local YAML parsing with
 // arbitrary byte sequences.
 // Invariants:
 //  1. parseProxyNodes never panics.
-//  2. Every returned node config is JSON-marshalable (no map[any]any, NaN, Inf).
+//  2. Every returned node has non-empty Name, Type, and Server, and its config
+//     is JSON-marshalable (no map[any]any, NaN, Inf).
+//  3. Feeding parsed nodes into mihomo.Generate produces valid YAML with
+//     loopback-only controller/listener bindings and no allow-lan: true.
 func FuzzParseProxyNodes(f *testing.F) {
 	f.Add([]byte("proxies:\n  - name: n1\n    type: ss\n    server: 1.2.3.4\n    port: 443\n"))
 	f.Add([]byte(`{"proxies":[{"name":"flow","type":"vmess","server":"1.1.1.1","port":443,"ws-opts":{"path":"/ws"}}]}`))
@@ -24,9 +30,44 @@ func FuzzParseProxyNodes(f *testing.F) {
 		if err != nil {
 			return
 		}
+		defs := make([]mihomo.NodeDef, 0, len(nodes))
+		bindings := make([]mihomo.BindingDef, 0, len(nodes))
 		for i, n := range nodes {
+			name, _ := n.cfg["name"].(string)
+			typ, _ := n.cfg["type"].(string)
+			server, _ := n.cfg["server"].(string)
+			if strings.TrimSpace(name) == "" || strings.TrimSpace(typ) == "" || strings.TrimSpace(server) == "" {
+				t.Fatalf("node %d missing required fields: name=%q type=%q server=%q", i, name, typ, server)
+			}
 			if _, err := json.Marshal(n.cfg); err != nil {
 				t.Fatalf("node %d config is not JSON-marshalable: %v", i, err)
+			}
+			coreName := coreNodeName("fuzz-" + string(rune('a'+(i%26))))
+			defs = append(defs, mihomo.NodeDef{CoreName: coreName, Config: n.cfg})
+			if i < 4 {
+				bindings = append(bindings, mihomo.BindingDef{Port: 20000 + i, NodeCoreName: coreName})
+			}
+		}
+		out := mihomo.Generate(defs, bindings, 19097, "fuzz-secret")
+		var parsed struct {
+			ExternalController string `yaml:"external-controller"`
+			AllowLAN           bool   `yaml:"allow-lan"`
+			Listeners          []struct {
+				Listen string `yaml:"listen"`
+			} `yaml:"listeners"`
+		}
+		if err := yaml.Unmarshal([]byte(out), &parsed); err != nil {
+			t.Fatalf("mihomo.Generate produced invalid YAML: %v\n%s", err, out)
+		}
+		if parsed.AllowLAN {
+			t.Fatalf("mihomo.Generate enabled allow-lan: true\n%s", out)
+		}
+		if !strings.HasPrefix(parsed.ExternalController, "127.0.0.1:") {
+			t.Fatalf("external-controller not loopback-only: %q", parsed.ExternalController)
+		}
+		for i, l := range parsed.Listeners {
+			if l.Listen != "127.0.0.1" {
+				t.Fatalf("listener %d listen address not loopback-only: %q", i, l.Listen)
 			}
 		}
 	})

@@ -97,3 +97,50 @@ func TestGuardScrubsLongTokensInMessagesAndStringAttrs(t *testing.T) {
 		t.Fatalf("normal short text was wrongly redacted:\n%s", out)
 	}
 }
+
+func TestGuardScrubsAuthCookieAndBasicHeaders(t *testing.T) {
+	sys, layout := testSystem(t)
+
+	sys.Logger().Info(
+		"Authorization: Basic dXNlcjpzZWNyZXRwYXNzMTI=",
+		"hdr1", "Cookie: sessionid=sess_secret_value_9988; theme=dark",
+		"hdr2", "Set-Cookie: sid=setcookie_secret_7766; HttpOnly; Secure",
+		"req", "https://example.com/api?auth=query_auth_secret_5544&v=1",
+	)
+	_ = sys.Close()
+
+	out := readCategory(t, layout, "run")
+	for _, secret := range []string{
+		"dXNlcjpzZWNyZXRwYXNzMTI=",
+		"sess_secret_value_9988",
+		"setcookie_secret_7766",
+		"query_auth_secret_5544",
+	} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("log output leaked credential %q:\n%s", secret, out)
+		}
+	}
+	if !strings.Contains(out, "theme=dark") {
+		t.Fatalf("non-secret cookie attribute was wrongly dropped:\n%s", out)
+	}
+}
+
+func TestSystemNilReceiverSafety(t *testing.T) {
+	var nilSys *System
+
+	if l := nilSys.Logger(); l == nil {
+		t.Fatal("expected non-nil fallback logger for nil *System")
+	}
+	if st := nilSys.Stats(); st != nil {
+		t.Fatalf("expected nil Stats for nil *System, got %v", st)
+	}
+	if err := nilSys.Close(); err != nil {
+		t.Fatalf("expected nil error from Close on nil *System, got %v", err)
+	}
+	if n := nilSys.TotalBytes(); n != 0 {
+		t.Fatalf("expected 0 TotalBytes for nil *System, got %d", n)
+	}
+	if n, err := nilSys.SetCapacityLimit(MinCapacityBytes); n != 0 || err != nil {
+		t.Fatalf("expected (0, nil) from SetCapacityLimit on nil *System, got (%d, %v)", n, err)
+	}
+}

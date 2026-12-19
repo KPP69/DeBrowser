@@ -401,6 +401,7 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 	}
 	sort.SliceStable(tops, func(i, j int) bool { return tops[i].SortOrder < tops[j].SortOrder })
 
+	totalBookmarks := countLibraryBookmarks(tops, children)
 	seenInst := make(map[string]bool, len(instanceIDs))
 	for _, instanceID := range instanceIDs {
 		if seenInst[instanceID] {
@@ -414,6 +415,11 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 			result.SuccessInstances++
 		case "failed":
 			result.FailedInstances++
+			failed := totalBookmarks - one.Skipped
+			if failed < 0 {
+				failed = 0
+			}
+			result.FailedBookmarks += failed
 		default:
 			result.SkippedInstances++
 		}
@@ -421,6 +427,24 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 		result.SkippedBookmarks += one.Skipped
 	}
 	return result, nil
+}
+
+func countLibraryBookmarks(tops []model.BookmarkNode, children map[string][]model.BookmarkNode) int {
+	count := 0
+	var walk func(node model.BookmarkNode)
+	walk = func(node model.BookmarkNode) {
+		if node.Kind == model.BookmarkKindFolder {
+			for _, child := range children[node.ID] {
+				walk(child)
+			}
+			return
+		}
+		count++
+	}
+	for _, top := range tops {
+		walk(top)
+	}
+	return count
 }
 
 // syncToInstance acquires the instance stop-gate lock before the profile lock

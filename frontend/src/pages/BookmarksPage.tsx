@@ -61,6 +61,7 @@ export default function BookmarksPage() {
   usePageRefresh("bookmarks", reload);
   useEffect(() => { setDeleteArmed(false); }, [selected]);
   useEffect(() => { void reload((msg) => notifyError("加载书签失败：" + msg)); }, [reload]);
+  useEffect(() => () => reloadGuard.invalidate(), [reloadGuard]);
 
   const run = (key: string, action: string, fn: (opId: string) => Promise<string | void>) =>
     runOperation({ module: "书签管理", action, onStart: () => setBusy(key), onFinally: () => setBusy(null) }, fn);

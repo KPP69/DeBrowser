@@ -149,7 +149,12 @@ func run() error {
 		logger.Error("instance service failed", "error", err)
 		return failStart("初始化实例服务失败", err)
 	}
-	defer func() { _ = instanceService.ServiceShutdown() }()
+	instanceShutdown := false
+	defer func() {
+		if !instanceShutdown {
+			_ = instanceService.ServiceShutdown()
+		}
+	}()
 	browserService := service.NewBrowserService(db, cfg.Layout, logger)
 	bookmarkService := service.NewBookmarkService(db, instanceService, logger)
 
@@ -182,6 +187,16 @@ func run() error {
 		logSystem.RecordLifecycle("应用异常退出", logging.StatusFailed, nil)
 	} else {
 		logSystem.RecordLifecycle("应用正常关闭", logging.StatusSuccess, nil)
+	}
+
+	// Drain instance background loops before closing the database so
+	// shutdown never races with or writes to a closed *sql.DB.
+	instanceShutdown = true
+	if serr := instanceService.ServiceShutdown(); serr != nil {
+		logger.Error("shutdown instance service failed", "error", serr)
+		if runErr == nil {
+			runErr = serr
+		}
 	}
 
 	// The app has fully stopped and its background loops are drained:

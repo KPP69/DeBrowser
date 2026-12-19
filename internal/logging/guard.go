@@ -31,8 +31,9 @@ var deniedAttrKeys = map[string]bool{
 
 var (
 	urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
-	kvSecretRe    = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[-_ ]?key)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)`)
+	kvSecretRe    = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[-_ ]?key|auth(?:orization)?|set-cookie|cookie|credential|session(?:id)?)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)`)
 	bearerRe      = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
+	basicRe       = regexp.MustCompile(`(?i)(Basic\s+)[A-Za-z0-9+/=]{8,}`)
 	longTokenRe   = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
 )
 
@@ -108,6 +109,9 @@ func scrubCredentials(s string) string {
 	}
 	if strings.IndexByte(s, '@') >= 0 && strings.Contains(s, "://") {
 		s = urlUserinfoRe.ReplaceAllString(s, "$1***@")
+	}
+	if len(s) >= 14 && containsFoldASCII(s, "basic") {
+		s = basicRe.ReplaceAllString(s, "${1}***")
 	}
 	if strings.ContainsAny(s, ":=") {
 		s = kvSecretRe.ReplaceAllString(s, "$1=***")

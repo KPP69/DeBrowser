@@ -63,3 +63,45 @@ func TestChromeBookmarksSaveClearsStaleChecksum(t *testing.T) {
 		t.Fatalf("saved Bookmarks file still contains stale checksum: %s", string(raw))
 	}
 }
+
+func TestSyncBookmarksReportsFailedBookmarks(t *testing.T) {
+	bs, instSvc, _ := bookmarkTestServices(t)
+	inst := makeInstance(t, instSvc, "sync-fail")
+
+	b1, err := bs.CreateLibraryNode("", CreateLibraryNodeInput{
+		Kind: model.BookmarkKindBookmark,
+		Name: "One",
+		URL:  "https://one.example.com",
+	})
+	if err != nil {
+		t.Fatalf("CreateLibraryNode b1: %v", err)
+	}
+	b2, err := bs.CreateLibraryNode("", CreateLibraryNodeInput{
+		Kind: model.BookmarkKindBookmark,
+		Name: "Two",
+		URL:  "https://two.example.com",
+	})
+	if err != nil {
+		t.Fatalf("CreateLibraryNode b2: %v", err)
+	}
+
+	// Write a corrupted Bookmarks file so LoadOrEmpty fails during sync.
+	dir := profileDirOf(t, bs, inst)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, chromebookmarks.FileName), []byte("{corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := bs.SyncBookmarks("", []string{b1.ID, b2.ID}, []string{inst.ID})
+	if err != nil {
+		t.Fatalf("SyncBookmarks: %v", err)
+	}
+	if res.FailedInstances != 1 {
+		t.Fatalf("FailedInstances = %d, want 1", res.FailedInstances)
+	}
+	if res.FailedBookmarks != 2 {
+		t.Fatalf("FailedBookmarks = %d, want 2", res.FailedBookmarks)
+	}
+}

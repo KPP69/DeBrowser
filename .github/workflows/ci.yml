@@ -93,6 +93,7 @@ jobs:
         run: |
           $targets = @(
             @{ Pkg = "./internal/chromebookmarks"; Fn = "FuzzParseAndValidateBookmarks" },
+            @{ Pkg = "./internal/logging"; Fn = "FuzzGuardQuotedSecretsAndLongTokens" },
             @{ Pkg = "./internal/logging"; Fn = "FuzzGuardScrub" },
             @{ Pkg = "./internal/mihomo"; Fn = "FuzzGenerateConfig" },
             @{ Pkg = "./internal/service"; Fn = "FuzzParseProxyNodes" },

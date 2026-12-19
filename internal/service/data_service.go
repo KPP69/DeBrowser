@@ -183,9 +183,12 @@ func (s *DataService) OpenDirectory(target string) error {
 			return fmt.Errorf("创建目录失败：%w", err)
 		}
 	}
-	fi, err := os.Stat(dir)
+	fi, err := os.Lstat(dir)
 	if err != nil {
 		return fmt.Errorf("目录不存在或无法访问：%w", err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || isReparsePoint(dir) {
+		return fmt.Errorf("拒绝打开：目标目录是符号链接")
 	}
 	if !fi.IsDir() {
 		return fmt.Errorf("目标路径不是有效目录")

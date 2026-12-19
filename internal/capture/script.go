@@ -26,6 +26,7 @@ const BindingName = "__debrowserSyncReport"
 //	input   {text}          — an insertion increment only
 //	compositionend {text}   — final IME text
 //	visibility {visible}
+//	blur
 //
 // Input increments: the script diffs nothing and stores no
 // field content; it forwards the InputEvent's own data payload
@@ -80,6 +81,7 @@ const Script = `
     var text = e.data || "";
     if (text) send("compositionend", { text: text });
   }, true);
+  window.addEventListener("blur", function () { send("blur", {}); });
   function visibility() { send("visibility", { visible: document.visibilityState === "visible" }); }
   document.addEventListener("visibilitychange", visibility);
   visibility();

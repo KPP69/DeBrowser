@@ -101,6 +101,8 @@ var ensureBinaryFn = EnsureBinary
 // overridden in tests for deterministic cancellation/exit timing checks.
 var readinessPollInterval = 250 * time.Millisecond
 
+var downloadHTTPClient = &http.Client{Timeout: 90 * time.Second}
+
 func EnsureBinary(ctx context.Context, workdir string) error {
 	_, asset, ok := releaseURL()
 	if !ok {
@@ -120,7 +122,7 @@ func EnsureBinary(ctx context.Context, workdir string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := downloadHTTPClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载 Mihomo 核心失败：%w", err)
 	}
@@ -145,12 +147,35 @@ func EnsureBinary(ctx context.Context, workdir string) error {
 	if err := os.MkdirAll(workdir, 0o750); err != nil {
 		return err
 	}
-	tmp := bin + ".tmp"
-	if err := os.WriteFile(tmp, exe, 0o750); err != nil {
+	f, err := os.CreateTemp(workdir, binaryName()+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := func() {
+		_ = os.Remove(tmp)
+	}
+	if err := f.Chmod(0o750); err != nil {
+		_ = f.Close()
+		cleanup()
+		return err
+	}
+	if _, err := f.Write(exe); err != nil {
+		_ = f.Close()
+		cleanup()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		cleanup()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
 		return err
 	}
 	if err := os.Rename(tmp, bin); err != nil {
-		_ = os.Remove(tmp)
+		cleanup()
 		return err
 	}
 	return nil
@@ -250,13 +275,16 @@ func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client)
 	if ProbePort(controllerPort) {
 		return fmt.Errorf("核心控制端口 %d 已被其他程序占用（可能是已在运行的 Clash 或 Mihomo），DeBrowser 不会接管它；请先关闭占用程序后重试", controllerPort)
 	}
+	if startCoreChild == nil {
+		return fmt.Errorf("当前平台不支持启动 Mihomo 核心（%s/%s）", runtime.GOOS, runtime.GOARCH)
+	}
 	// The core's own log is outside the app's log capacity system;
 	// cap it so a long-lived core cannot fill the disk.
 	coreLog := filepath.Join(m.workdir, "core.log")
 	if fi, statErr := os.Stat(coreLog); statErr == nil && fi.Size() >= 10<<20 {
 		_ = os.Rename(coreLog, coreLog+".1")
 	}
-	logFile, err := os.OpenFile(coreLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o640)
+	logFile, err := os.OpenFile(coreLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("打开核心日志失败：%w", err)
 	}

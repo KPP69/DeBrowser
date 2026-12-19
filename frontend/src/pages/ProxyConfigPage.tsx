@@ -87,6 +87,7 @@ export default function ProxyConfigPage() {
 
   usePageRefresh("proxyconfig", reload);
   useEffect(() => { reloadWithNotify(); }, [reloadWithNotify]);
+  useEffect(() => () => { reloadGuard.invalidate(); statusGuard.invalidate(); }, [reloadGuard, statusGuard]);
 
   const reloadStatus = useCallback(async () => {
     const seq = statusGuard.next();

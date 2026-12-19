@@ -48,6 +48,7 @@ export default function KernelsPage() {
 
   usePageRefresh("kernels", reload);
   useEffect(() => { retryLoad(); }, [retryLoad]);
+  useEffect(() => () => reloadGuard.invalidate(), [reloadGuard]);
 
   const run = (key: string, action: string, fn: (opId: string) => Promise<string | void>) =>
     runOperation(

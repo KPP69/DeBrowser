@@ -38,12 +38,13 @@ func confirmChildExited(proc runner.Process) bool {
 var watchSettleHook func(instanceID string)
 
 type procWatch struct {
-	proc      runner.Process
-	done      chan struct{}
-	cdpPort   int
-	exited    bool
-	persisted bool
-	stopAsked bool
+	proc                  runner.Process
+	done                  chan struct{}
+	cdpPort               int
+	exited                bool
+	persisted             bool
+	stopAsked             bool
+	clearUnverifiedOnExit bool
 }
 
 func (s *InstanceService) startWatch(instanceID string, w *procWatch) {
@@ -77,10 +78,14 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 	w.exited = true
 	persisted := w.persisted
 	stopAsked := w.stopAsked
+	clearUnverified := false
 	if persisted {
 		// Hold StatusStopping across DB exit cleanup so a concurrent StartInstance
 		// cannot persist a fresh running record that this cleanup would then delete.
 		s.transient[instanceID] = model.StatusStopping
+	} else if w.clearUnverifiedOnExit && s.procs[instanceID] == nil && s.unverified[instanceID] == unverifiedSession {
+		delete(s.unverified, instanceID)
+		clearUnverified = true
 	}
 	s.rtMu.Unlock()
 	if persisted {
@@ -108,6 +113,8 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 		s.rtMu.Lock()
 		delete(s.transient, instanceID)
 		s.rtMu.Unlock()
+		s.notifyStateChange()
+	} else if clearUnverified {
 		s.notifyStateChange()
 	}
 }

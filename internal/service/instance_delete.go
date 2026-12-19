@@ -169,7 +169,7 @@ func removeAllWritable(root string) error {
 
 func makeTreeWritable(p string) {
 	info, err := os.Lstat(p)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || isReparsePoint(p) {
 		return
 	}
 	if !info.IsDir() {

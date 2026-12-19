@@ -87,7 +87,7 @@ cd frontend; npm run typecheck; npm test; npm run build; cd ..
 wails3 build
 ```
 
-推送 `main` / `dev` / `test` 或发起 Pull Request 后，`.github/workflows/ci.yml` 自动在 `windows-latest` 执行全量检查、bindings 零漂移校验与 Windows x64 构建产物上传。
+推送任意分支或发起 Pull Request 后，`.github/workflows/ci.yml` 自动在 `windows-latest` 执行全量检查、bindings 零漂移校验与 Windows x64 构建产物上传。
 
 <br />
 

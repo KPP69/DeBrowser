@@ -166,24 +166,27 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	if _, err := masterClient.Call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}); err != nil {
 		return fail(fmt.Errorf("发现主实例标签失败：%w", err))
 	}
-	sess.masterTrack = newPageTracker(masterClient, true,
+	masterTrack := newPageTracker(masterClient, true,
 		func(targetID string, ev PageEvent) { s.onMasterEvent(sess, targetID, ev) },
 		func(targetID string) { sess.refreshActive() })
 	if s.Auditor != nil {
-		sess.masterTrack.log = s.Auditor.Logger()
+		masterTrack.log = s.Auditor.Logger()
 	}
+	sess.mu.Lock()
+	sess.masterTrack = masterTrack
+	sess.mu.Unlock()
 	masterTargets, err := listPageTargets(ctx, masterClient)
 	if err != nil {
 		return fail(fmt.Errorf("读取主实例标签失败：%w", err))
 	}
 	for _, ti := range masterTargets {
 		sess.noteTargetURL(ti.ID, ti.URL)
-		if err := sess.masterTrack.Attach(ctx, ti.ID); err != nil {
+		if err := masterTrack.Attach(ctx, ti.ID); err != nil {
 			return fail(fmt.Errorf("接入主实例标签失败：%w", err))
 		}
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for sess.masterTrack.VisibleTarget() == "" && time.Now().Before(deadline) {
+	for masterTrack.VisibleTarget() == "" && time.Now().Before(deadline) {
 		select {
 		case <-sess.ctx.Done():
 			return fail(fmt.Errorf("同步已在启动过程中停止"))
@@ -193,11 +196,13 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	if sess.isTornDown() {
 		return fail(fmt.Errorf("同步已在启动过程中停止"))
 	}
-	active := sess.masterTrack.VisibleTarget()
+	active := masterTrack.VisibleTarget()
 	if active == "" {
 		return fail(fmt.Errorf("无法确认主实例当前显示的标签页。请先确保主实例窗口可见且只有一个活动标签页，再重试。"))
 	}
+	sess.mu.Lock()
 	sess.activeTarget = active
+	sess.mu.Unlock()
 	s.wireMaster(sess)
 
 	started := 0
@@ -252,6 +257,12 @@ func (s *SyncService) PauseSync(operationID string) (SyncStateView, error) {
 		return SyncStateView{}, err
 	}
 	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
+		err := fmt.Errorf("同步会话未在运行")
+		finishOp(op, err)
+		return SyncStateView{}, err
+	}
 	sess.manualPaused = true
 	sess.mu.Unlock()
 	sess.forEachFollower(func(w *followerWorker) { w.requestPurgeAndRelease() })
@@ -314,12 +325,6 @@ func (s *SyncService) current() *syncSession {
 }
 
 func (s *SyncService) teardown(sess *syncSession, reason string) {
-	s.mu.Lock()
-	if s.sess == sess {
-		s.sess = nil
-	}
-	s.mu.Unlock()
-
 	sess.mu.Lock()
 	if sess.tornDown {
 		sess.mu.Unlock()
@@ -348,6 +353,12 @@ func (s *SyncService) teardown(sess *syncSession, reason string) {
 	sess.mu.Lock()
 	sess.phase = syncStopped
 	sess.mu.Unlock()
+
+	s.mu.Lock()
+	if s.sess == sess {
+		s.sess = nil
+	}
+	s.mu.Unlock()
 	s.notifyStateChange()
 }
 

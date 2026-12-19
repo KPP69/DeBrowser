@@ -175,7 +175,23 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 				op.Step("清理未核验的浏览器进程", logging.StatusSuccess, nil)
 				return fail(err)
 			}
-			s.detachWatch(id, w, false)
+			s.rtMu.Lock()
+			if s.procs[id] == w {
+				delete(s.procs, id)
+			}
+			alreadyExited := w.exited
+			if s.unverified[id] == unverifiedSession {
+				if alreadyExited {
+					delete(s.unverified, id)
+				} else {
+					w.clearUnverifiedOnExit = true
+				}
+			}
+			s.rtMu.Unlock()
+			if alreadyExited {
+				op.Step("清理未核验的浏览器进程", logging.StatusSuccess, nil)
+				return fail(err)
+			}
 			return fail(fmt.Errorf("严重错误：无法确认浏览器进程是否已退出，且运行记录写入失败，重启后可能无法恢复该实例的保护状态：%w", herr))
 		}
 		// If detachWatch reports alreadyExited, the watcher observed the exit before

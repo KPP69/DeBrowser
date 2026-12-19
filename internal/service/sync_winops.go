@@ -203,6 +203,9 @@ func planArrange(current winmgr.Placement, currentScreen, target winmgr.Rect) (*
 // starting the 300ms poll loop, so pre-existing layout is not mistaken for a
 // change and stacked onto followers.
 func (s *SyncService) startMirror(sess *syncSession) {
+	if sess.isTornDown() {
+		return
+	}
 	masterHWND, _, err := s.resolveWindow(sess.masterID)
 	if err != nil || masterHWND == 0 {
 		return
@@ -220,6 +223,9 @@ func (s *SyncService) startMirror(sess *syncSession) {
 		if hwnd, _, err := s.resolveWindow(id); err == nil && hwnd != 0 {
 			sess.followerHWNDs[id] = hwnd
 		}
+	}
+	if sess.isTornDown() {
+		return
 	}
 	lifecycle.SafeGo(nil, "sync.mirrorLoop", func() {
 		tick := time.NewTicker(300 * time.Millisecond)

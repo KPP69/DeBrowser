@@ -127,7 +127,7 @@ CI 在 GitHub Actions 的 `windows-latest` 上运行（job `build-windows`），
 11. 前端生产构建
 12. `go vet`
 13. `go test -race ./...`（含 `internal/archcheck` 架构与前端守卫）
-14. Go 短时 Fuzz 检查（5 个 `Fuzz*` 目标，均以 `-fuzztime=3000x -parallel=1` 运行）
+14. Go 短时 Fuzz 检查（6 个 `Fuzz*` 目标，含 `FuzzGuardQuotedSecretsAndLongTokens`，均以 `-fuzztime=3000x -parallel=1` 运行）
 15. Go Benchmark 冒烟检查（`-benchtime=50ms`）
 16. 从 `build/appicon.png` 生成 `build/windows/icon.ico`
 17. `wails3 build`（Windows x64）

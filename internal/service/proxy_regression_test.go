@@ -327,3 +327,75 @@ func TestProxy_OnInstanceDeletedDuringStartCore_NoGhostListener(t *testing.T) {
 		t.Fatalf("ghost listener %q still present in reloaded config.yaml:\n%s", portMarker, lastReloadConfig)
 	}
 }
+
+func TestProxyFetch_CheckRedirectRejectsDowngradeAndUnsafeTargets(t *testing.T) {
+	httpsPrev, err := http.NewRequest(http.MethodGet, "https://example.com/sub.yaml", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpNext, err := http.NewRequest(http.MethodGet, "http://example.com/sub.yaml", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSubscriptionRedirect(httpNext, []*http.Request{httpsPrev}); err == nil {
+		t.Fatal("expected HTTPS -> HTTP redirect downgrade to be rejected")
+	}
+
+	ftpNext, err := http.NewRequest(http.MethodGet, "ftp://example.com/sub.yaml", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSubscriptionRedirect(ftpNext, []*http.Request{httpsPrev}); err == nil {
+		t.Fatal("expected non-http(s) redirect target to be rejected")
+	}
+
+	tooMany := make([]*http.Request, proxyMaxRedirects)
+	for i := range tooMany {
+		tooMany[i] = httpsPrev
+	}
+	httpsNext, err := http.NewRequest(http.MethodGet, "https://example.com/next.yaml", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSubscriptionRedirect(httpsNext, tooMany); err == nil {
+		t.Fatal("expected >10 redirects to be rejected")
+	}
+}
+
+func TestProxyFetch_RejectsLinkLocalIP(t *testing.T) {
+	targets := []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://[fe80::1]/sub.yaml",
+	}
+	for _, target := range targets {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, err := fetchSubscriptionHTTP(ctx, target)
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "链路本地") {
+			t.Fatalf("fetchSubscriptionHTTP(%q) err = %v, want link-local rejection", target, err)
+		}
+	}
+}
+
+func TestParseProxyNodes_RejectsDeeplyNestedYAML(t *testing.T) {
+	const depth = 70
+	var b strings.Builder
+	b.WriteString("proxies:\n")
+	b.WriteString("  - name: deep\n")
+	b.WriteString("    type: ss\n")
+	b.WriteString("    server: 1.2.3.4\n")
+	b.WriteString("    port: 443\n")
+	b.WriteString("    nested: ")
+	for range depth {
+		b.WriteString("{a: ")
+	}
+	b.WriteString("1")
+	for range depth {
+		b.WriteString("}")
+	}
+	b.WriteByte('\n')
+
+	if _, err := parseProxyNodes([]byte(b.String())); err == nil || !strings.Contains(err.Error(), "嵌套深度") {
+		t.Fatalf("expected nesting depth error for depth=%d, got %v", depth, err)
+	}
+}

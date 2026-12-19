@@ -274,10 +274,13 @@ func (sess *syncSession) offerTarget(tid string) {
 // refreshActive pauses sync under reason "target" whenever 0 or >1 master tabs
 // report visible (never guessing), and activates/refreshes viewports on change.
 func (sess *syncSession) refreshActive() {
-	if sess.masterTrack == nil {
+	sess.mu.Lock()
+	track := sess.masterTrack
+	sess.mu.Unlock()
+	if track == nil {
 		return
 	}
-	active, visibleCount := sess.masterTrack.visibleState()
+	active, visibleCount := track.visibleState()
 	if visibleCount != 1 {
 		sess.setSystemPause("target", true)
 		return
@@ -306,10 +309,14 @@ func (sess *syncSession) hasMirrorHWND() bool {
 }
 
 func (sess *syncSession) refreshViewports(masterTarget string) {
-	if sess.masterClient == nil || sess.masterTrack == nil {
+	sess.mu.Lock()
+	client := sess.masterClient
+	track := sess.masterTrack
+	sess.mu.Unlock()
+	if client == nil || track == nil {
 		return
 	}
-	mw, mh, ok := viewportOf(sess.ctx, sess.masterClient, sess.masterTrack, masterTarget)
+	mw, mh, ok := viewportOf(sess.ctx, client, track, masterTarget)
 	if !ok {
 		return
 	}

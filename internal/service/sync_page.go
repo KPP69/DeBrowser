@@ -272,7 +272,7 @@ func (t *pageTracker) installInExistingWorld(ctx context.Context, targetID, sid 
 		return fmt.Errorf("页面主框架未知")
 	}
 	raw, err := t.client.Call(ctx, sid, "Page.createIsolatedWorld", map[string]any{
-		"frameId": frameID, "worldName": syncWorldName, "grantUniveralAccess": false,
+		"frameId": frameID, "worldName": syncWorldName, "grantUniversalAccess": false,
 	})
 	if err != nil {
 		return err

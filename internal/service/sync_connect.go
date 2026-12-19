@@ -19,9 +19,16 @@ import (
 // created twice; a target whose URL is still unknown is
 // left to the targetInfoChanged path, as before.
 func (s *SyncService) reconcileMasterTargets(sess *syncSession) {
+	sess.mu.Lock()
+	client := sess.masterClient
+	track := sess.masterTrack
+	sess.mu.Unlock()
+	if client == nil || track == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(sess.ctx, 10*time.Second)
 	defer cancel()
-	targets, err := listPageTargets(ctx, sess.masterClient)
+	targets, err := listPageTargets(ctx, client)
 	if err != nil {
 		return
 	}
@@ -29,7 +36,7 @@ func (s *SyncService) reconcileMasterTargets(sess *syncSession) {
 		if ti.URL != "" {
 			sess.noteTargetURL(ti.ID, ti.URL)
 		}
-		_ = sess.masterTrack.Attach(ctx, ti.ID)
+		_ = track.Attach(ctx, ti.ID)
 		sess.offerTarget(ti.ID)
 	}
 }

@@ -41,12 +41,36 @@ func proxyDBCtx() (context.Context, context.CancelFunc) {
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := func() {
+		_ = os.Remove(tmp)
+	}
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		cleanup()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		cleanup()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		cleanup()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+		cleanup()
 		return err
 	}
 	return nil
@@ -385,7 +409,7 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 	if err := os.MkdirAll(s.layout.Mihomo, 0o750); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(s.configPath(), []byte(content), 0o640); err != nil {
+	if err := writeFileAtomic(s.configPath(), []byte(content), 0o600); err != nil {
 		return err
 	}
 	s.configGen++

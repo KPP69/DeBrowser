@@ -6,16 +6,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/KPP69/DeBrowser/internal/mihomo"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/KPP69/DeBrowser/internal/mihomo"
 )
 
 const (
 	proxyMaxFetchedBytes = 16 << 20
+	proxyMaxRedirects    = 10
 )
 
 func unwrapURLErr(err error) error {
@@ -30,13 +33,77 @@ func unwrapURLErr(err error) error {
 	return err
 }
 
+func isDisallowedSubscriptionIP(ip net.IP) bool {
+	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+}
+
+func checkSubscriptionRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= proxyMaxRedirects {
+		return fmt.Errorf("订阅重定向次数超过上限（%d）", proxyMaxRedirects)
+	}
+	scheme := strings.ToLower(req.URL.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("订阅重定向只允许 http/https 协议")
+	}
+	if len(via) > 0 && strings.ToLower(via[len(via)-1].URL.Scheme) == "https" && scheme == "http" {
+		return fmt.Errorf("拒绝从 HTTPS 重定向降级到 HTTP")
+	}
+	return nil
+}
+
+func newSubscriptionHTTPClient() *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if ip := net.ParseIP(host); ip != nil {
+				if isDisallowedSubscriptionIP(ip) {
+					return nil, fmt.Errorf("拒绝访问链路本地地址")
+				}
+				return dialer.DialContext(ctx, network, addr)
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			var firstAllowed net.IP
+			for _, ipAddr := range ips {
+				if isDisallowedSubscriptionIP(ipAddr.IP) {
+					return nil, fmt.Errorf("拒绝访问链路本地地址")
+				}
+				if firstAllowed == nil {
+					firstAllowed = ipAddr.IP
+				}
+			}
+			if firstAllowed == nil {
+				return nil, fmt.Errorf("无法解析订阅服务器地址")
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(firstAllowed.String(), port))
+		},
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     30 * time.Second,
+	}
+	return &http.Client{
+		Timeout:       30 * time.Second,
+		Transport:     transport,
+		CheckRedirect: checkSubscriptionRedirect,
+	}
+}
+
 func fetchSubscriptionHTTP(ctx context.Context, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, unwrapURLErr(err)
 	}
 	req.Header.Set("User-Agent", "mihomo/"+strings.TrimPrefix(mihomo.CoreVersion, "v"))
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := newSubscriptionHTTPClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, unwrapURLErr(err)

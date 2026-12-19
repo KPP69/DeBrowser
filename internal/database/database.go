@@ -6,8 +6,11 @@ package database
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"embed"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -184,13 +187,19 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if err != nil {
 		return fmt.Errorf("database: begin transaction: %w", err)
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("database: commit transaction: %w", err)
 	}
+	committed = true
 	return nil
 }
 
@@ -304,8 +313,13 @@ func (db *DB) backupBeforeMigration(ctx context.Context, toVersion int) error {
 	if err != nil {
 		return err
 	}
-	stamp := time.Now().UTC().Format("20060102-150405")
-	name := fmt.Sprintf("debrowser-pre-migration-%s-from-v%d-to-v%d.db", stamp, current, toVersion)
+	stamp := time.Now().UTC().Format("20060102-150405.000")
+	var randBuf [4]byte
+	if _, err := rand.Read(randBuf[:]); err != nil {
+		return fmt.Errorf("database: generate backup suffix: %w", err)
+	}
+	suffix := hex.EncodeToString(randBuf[:])
+	name := fmt.Sprintf("debrowser-pre-migration-%s-%s-from-v%d-to-v%d.db", stamp, suffix, current, toVersion)
 	target := filepath.Join(db.backupDir, name)
 	if err := db.snapshotTo(ctx, target); err != nil {
 		return fmt.Errorf("database: pre-migration backup to %s failed, migration aborted: %w", target, err)
@@ -321,6 +335,8 @@ func (db *DB) backupBeforeMigration(ctx context.Context, toVersion int) error {
 func (db *DB) snapshotTo(ctx context.Context, target string) error {
 	if _, err := os.Stat(target); err == nil {
 		return fmt.Errorf("database: backup target already exists: %s", target)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("database: stat backup target %s: %w", target, err)
 	}
 	escaped := strings.ReplaceAll(filepath.ToSlash(target), "'", "''")
 	if _, err := db.sql.ExecContext(ctx, "VACUUM INTO '"+escaped+"'"); err != nil {
