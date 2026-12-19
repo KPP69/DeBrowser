@@ -239,7 +239,9 @@ func (s *SyncService) onMasterEvent(sess *syncSession, targetID string, ev PageE
 		return // only the confirmed active page is a source
 	}
 	if ev.Kind == "blur" {
-		sess.forEachFollower(func(w *followerWorker) { w.requestRelease() })
+		sess.forEachFollower(func(w *followerWorker) {
+			w.enqueue(PageEvent{Kind: "release", Source: targetID})
+		})
 		return
 	}
 	sess.dispatch(ev)

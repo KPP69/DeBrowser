@@ -310,3 +310,51 @@ func TestFolderReuseAndRemove(t *testing.T) {
 		t.Error("roots were dropped")
 	}
 }
+
+func TestReadRegularBookmarksFileRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	realFile := filepath.Join(t.TempDir(), FileName)
+	if err := os.WriteFile(realFile, []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dir, FileName)
+	if err := os.Symlink(realFile, linkPath); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	if _, err := Load(dir); err == nil {
+		t.Fatal("Load succeeded on symlink Bookmarks file")
+	}
+	if _, err := LoadOrEmpty(dir); err == nil {
+		t.Fatal("LoadOrEmpty succeeded on symlink Bookmarks file")
+	}
+	f := mustParse(t, fixture)
+	if err := Save(dir, f); err == nil {
+		t.Fatal("Save succeeded on symlink Bookmarks target")
+	}
+}
+
+func TestReadRegularBookmarksFileRejectsOversize(t *testing.T) {
+	dir := t.TempDir()
+	bmPath := filepath.Join(dir, FileName)
+	fh, err := os.Create(bmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fh.Truncate(maxBookmarksFileBytes + 1); err != nil {
+		_ = fh.Close()
+		t.Fatalf("Truncate sparse file: %v", err)
+	}
+	if err := fh.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(dir); err == nil {
+		t.Fatal("Load succeeded on oversized Bookmarks file")
+	}
+	if _, err := LoadOrEmpty(dir); err == nil {
+		t.Fatal("LoadOrEmpty succeeded on oversized Bookmarks file")
+	}
+	f := mustParse(t, fixture)
+	if err := Save(dir, f); err == nil {
+		t.Fatal("Save succeeded when original Bookmarks file exceeds size limit")
+	}
+}

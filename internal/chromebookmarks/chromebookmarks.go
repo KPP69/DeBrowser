@@ -433,8 +433,27 @@ func RemoveFromParent(parent, node map[string]any) bool {
 // as Chromium's native format (for strict Load, notably when the file is absent).
 var ErrNotChromium = errors.New("chromebookmarks: cannot confirm Chromium bookmarks format")
 
+const maxBookmarksFileBytes = 32 << 20
+
+func readRegularBookmarksFile(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("chromebookmarks: refusing symlink %s", filepath.Base(path))
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("chromebookmarks: refusing non-regular file %s", filepath.Base(path))
+	}
+	if info.Size() > maxBookmarksFileBytes {
+		return nil, fmt.Errorf("chromebookmarks: %s exceeds maximum size of %d bytes", filepath.Base(path), maxBookmarksFileBytes)
+	}
+	return os.ReadFile(path)
+}
+
 func loadFile(profileDir string, allowMissing bool) (*File, error) {
-	data, err := os.ReadFile(filepath.Join(profileDir, FileName))
+	data, err := readRegularBookmarksFile(filepath.Join(profileDir, FileName))
 	if os.IsNotExist(err) {
 		if allowMissing {
 			return EmptyFile(), nil
@@ -581,7 +600,7 @@ func Save(profileDir string, f *File) error {
 	}
 	defer func() { _ = os.Remove(staged) }()
 
-	if original, err := os.ReadFile(target); err == nil {
+	if original, err := readRegularBookmarksFile(target); err == nil {
 		if err := replaceFile(profileDir, backupPath, original, false); err != nil {
 			return fmt.Errorf("chromebookmarks: write recovery copy: %w", err)
 		}

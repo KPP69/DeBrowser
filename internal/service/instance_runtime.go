@@ -277,8 +277,10 @@ func (s *InstanceService) StopInstance(operationID string, id string) error {
 func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	c, cancel := ctx()
 	defer cancel()
+	unlock := s.lockInstanceFiles(id)
 	inst, err := s.loadInstance(c, id)
 	if err != nil {
+		unlock()
 		return err
 	}
 	s.rtMu.Lock()
@@ -291,16 +293,19 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	if tracked {
 		if s.transient[id] == model.StatusStarting {
 			s.rtMu.Unlock()
+			unlock()
 			return fmt.Errorf("实例正在启动中")
 		}
 		if s.transient[id] == model.StatusStopping {
 			s.rtMu.Unlock()
+			unlock()
 			return fmt.Errorf("实例正在关闭中")
 		}
 		s.transient[id] = model.StatusStopping
 		w.stopAsked = true
 	}
 	s.rtMu.Unlock()
+	unlock()
 	if !tracked {
 		if s.effectiveStatus(inst) == model.StatusUnknown {
 			return fmt.Errorf("实例运行状态无法确认，不能执行关闭")

@@ -66,7 +66,7 @@ tasks:
         test -z "$(gofmt -l .)" || (echo "Unformatted Go files:" && gofmt -l . && exit 1)
         {{end}}
       - '{{if eq OS "windows"}}go vet ./...{{else}}go vet {{.CROSS_PLATFORM_GO_PKGS}}{{end}}'
-      - '{{if eq OS "windows"}}go test -race ./...{{else}}go test -race {{.CROSS_PLATFORM_GO_PKGS}}{{end}}'
+      - '{{if eq OS "windows"}}go test -race -p 2 -timeout 10m ./...{{else}}go test -race {{.CROSS_PLATFORM_GO_PKGS}}{{end}}'
 
   verify:frontend:
     desc: Runs frontend TypeScript typecheck, unit/UI tests, and production build

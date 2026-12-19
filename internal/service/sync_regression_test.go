@@ -300,22 +300,166 @@ func TestSyncOnMasterEvent_BlurReleasesFollowers(t *testing.T) {
 		followers:    map[string]*followerWorker{"f1": w},
 	}
 
-	// Blur from an inactive target must not trigger release.
+	// Blur from an inactive target must not enqueue a release event or signal control.
 	svc.onMasterEvent(sess, "M2", PageEvent{Kind: "blur"})
 	select {
 	case <-w.control:
-		t.Fatal("blur on inactive target unexpectedly triggered follower release")
+		t.Fatal("blur on inactive target unexpectedly signaled follower control channel")
 	default:
 	}
+	if ev, ok := popQueueForTest(w.queue, 20*time.Millisecond); ok {
+		t.Fatalf("unexpected enqueued event for inactive blur: %+v", ev)
+	}
 
-	// Blur from the active target must trigger release on followers without enqueueing a page event.
+	// Blur from the active target must enqueue a FIFO release event without signaling control.
 	svc.onMasterEvent(sess, "M1", PageEvent{Kind: "blur"})
 	select {
 	case <-w.control:
+		t.Fatal("blur on active target unexpectedly signaled out-of-band control channel")
 	default:
-		t.Fatal("blur on active target did not trigger follower release")
 	}
-	if ev, ok := popQueueForTest(w.queue, 20*time.Millisecond); ok {
-		t.Fatalf("unexpected enqueued event for blur: %+v", ev)
+	ev, ok := popQueueForTest(w.queue, 20*time.Millisecond)
+	if !ok {
+		t.Fatal("blur on active target did not enqueue release event")
 	}
+	if ev.Kind != "release" || ev.Source != "M1" {
+		t.Fatalf("unexpected enqueued event for blur: %+v, want Kind=release Source=M1", ev)
+	}
+}
+
+// Covers P2-1: back-to-back pointerdown/keydown followed by blur execute in FIFO
+// order so the follower releases all inputs after processing the down events.
+func TestSyncOnMasterEvent_BlurFIFOAfterDownEvents(t *testing.T) {
+	type recordedCall struct {
+		method string
+		typ    string
+		code   string
+	}
+	var mu sync.Mutex
+	var calls []recordedCall
+	doneCh := make(chan struct{}, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			var req struct {
+				ID     int64  `json:"id"`
+				Method string `json:"method"`
+				Params struct {
+					Type string `json:"type"`
+					Code string `json:"code"`
+				} `json:"params"`
+			}
+			if err := wsjson.Read(r.Context(), conn, &req); err != nil {
+				return
+			}
+			if strings.HasPrefix(req.Method, "Input.") {
+				mu.Lock()
+				calls = append(calls, recordedCall{
+					method: req.Method,
+					typ:    req.Params.Type,
+					code:   req.Params.Code,
+				})
+				n := len(calls)
+				mu.Unlock()
+				if n == 4 {
+					select {
+					case doneCh <- struct{}{}:
+					default:
+					}
+				}
+			}
+			_ = wsjson.Write(r.Context(), conn, map[string]any{
+				"id":     req.ID,
+				"result": map[string]any{},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	client, err := cdp.Dial(context.Background(), wsURL)
+	if err != nil {
+		t.Fatalf("cdp.Dial: %v", err)
+	}
+	defer client.Close()
+
+	w := newFollowerWorker("f1", client, nil)
+	w.pairWith("M1", "F1")
+	w.track.mu.Lock()
+	w.track.sessions["F1"] = "S1"
+	w.track.bySession["S1"] = "F1"
+	w.track.mu.Unlock()
+
+	svc := NewSyncService(nil)
+	sess := &syncSession{
+		phase:        syncRunning,
+		activeTarget: "M1",
+		systemPauses: map[string]bool{},
+		dialogs:      map[string]struct{}{},
+		followers:    map[string]*followerWorker{"f1": w},
+	}
+
+	// Enqueue pointerdown, keydown, and blur back-to-back BEFORE starting dispatchLoop
+	// so all three events sit in w.queue simultaneously.
+	svc.onMasterEvent(sess, "M1", PageEvent{Kind: "pointerdown", Source: "M1", Button: 0, Buttons: 1})
+	svc.onMasterEvent(sess, "M1", PageEvent{Kind: "keydown", Source: "M1", Key: "a", Code: "KeyA"})
+	svc.onMasterEvent(sess, "M1", PageEvent{Kind: "blur", Source: "M1"})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.start(ctx)
+	defer w.close()
+
+	select {
+	case <-doneCh:
+	case <-time.After(3 * time.Second):
+		mu.Lock()
+		got := append([]recordedCall(nil), calls...)
+		mu.Unlock()
+		t.Fatalf("timed out waiting for 4 input events; got %d: %+v", len(got), got)
+	}
+
+	mu.Lock()
+	got := append([]recordedCall(nil), calls...)
+	mu.Unlock()
+
+	if len(got) != 4 {
+		t.Fatalf("expected 4 input events, got %d: %+v", len(got), got)
+	}
+	if got[0].typ != "mousePressed" || got[1].typ != "keyDown" {
+		t.Fatalf("expected down events first in FIFO order, got %+v", got)
+	}
+	releasedKey := false
+	releasedMouse := false
+	for _, c := range got[2:] {
+		if c.typ == "keyUp" && c.code == "KeyA" {
+			releasedKey = true
+		}
+		if c.typ == "mouseReleased" {
+			releasedMouse = true
+		}
+	}
+	if !releasedKey || !releasedMouse {
+		t.Fatalf("expected both keyUp and mouseReleased after down events, got %+v", got)
+	}
+
+	// Verify zero held inputs remain tracked.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		w.mu.Lock()
+		remaining := len(w.inputs)
+		w.mu.Unlock()
+		if remaining == 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	t.Fatalf("expected zero held inputs after blur release, got %+v", w.inputs)
 }

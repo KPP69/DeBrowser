@@ -108,9 +108,14 @@ func (s *InstanceService) ServiceShutdown() error {
 		s.watchWG.Wait()
 		close(done)
 	})
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-timer.C:
+		if s.log != nil {
+			s.log.Warn("instance service shutdown timed out waiting for watchers")
+		}
 	}
 	return nil
 }

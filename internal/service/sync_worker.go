@@ -47,7 +47,7 @@ func (q *syncQueue) push(ev PageEvent) (overflow bool) {
 		}
 	}
 	if len(q.items) >= q.cap {
-		return ev.IsCritical()
+		return ev.IsCritical() || ev.Kind == "release"
 	}
 	q.items = append(q.items, ev)
 	q.signal()
@@ -402,6 +402,8 @@ func (w *followerWorker) dispatch(ctx context.Context, ev PageEvent) {
 		if _, sid, ok := w.sessionFor(ev.Source); ok {
 			_, _ = w.client.Call(cctx, sid, "Page.reload", nil)
 		}
+	case "release":
+		w.releaseAllInputs(cctx)
 	default:
 		w.dispatchInput(cctx, ev)
 	}
@@ -422,7 +424,7 @@ func (w *followerWorker) closeMappedTarget(ctx context.Context, masterTarget str
 // context to execute queued targetclosed events and release held inputs before
 // w.client.Close() without replaying other queued events.
 func (w *followerWorker) drainPendingCloses() {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	for {
 		ev, ok := w.queue.tryPop()
@@ -430,7 +432,9 @@ func (w *followerWorker) drainPendingCloses() {
 			break
 		}
 		if ev.Kind == "targetclosed" {
-			w.closeMappedTarget(ctx, ev.Source)
+			tctx, tcancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			w.closeMappedTarget(tctx, ev.Source)
+			tcancel()
 		}
 	}
 	w.releaseAllInputs(ctx)
@@ -673,10 +677,12 @@ func (w *followerWorker) close() {
 	w.requestRelease()
 	if w.started {
 		w.stopOnce.Do(func() { close(w.stopCh) })
+		timer := time.NewTimer(7 * time.Second)
 		select {
 		case <-w.loopDone:
-		case <-time.After(7 * time.Second):
+		case <-timer.C:
 		}
+		timer.Stop()
 	}
 	w.client.Close()
 }

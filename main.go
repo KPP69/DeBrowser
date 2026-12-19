@@ -178,6 +178,18 @@ func run() error {
 	// service consults it at launch time through WireProxy.
 	proxyService := service.NewProxyService(db, cfg.Layout, logger)
 	proxyService.Auditor = logSystem
+	proxyShutdown := false
+	defer func() {
+		if !proxyShutdown {
+			_ = proxyService.ServiceShutdown()
+		}
+	}()
+	syncShutdown := false
+	defer func() {
+		if !syncShutdown {
+			_ = syncService.ServiceShutdown()
+		}
+	}()
 	service.WireProxy(instanceService, proxyService)
 
 	wailsApp := app.New(cfg, appService, instanceService, dataService, browserService, bookmarkService, syncService, proxyService, logger, assets)
@@ -189,8 +201,22 @@ func run() error {
 		logSystem.RecordLifecycle("应用正常关闭", logging.StatusSuccess, nil)
 	}
 
-	// Drain instance background loops before closing the database so
-	// shutdown never races with or writes to a closed *sql.DB.
+	// Drain background loops in reverse dependency order before closing
+	// the database so shutdown never races with or writes to a closed *sql.DB.
+	syncShutdown = true
+	if serr := syncService.ServiceShutdown(); serr != nil {
+		logger.Error("shutdown sync service failed", "error", serr)
+		if runErr == nil {
+			runErr = serr
+		}
+	}
+	proxyShutdown = true
+	if serr := proxyService.ServiceShutdown(); serr != nil {
+		logger.Error("shutdown proxy service failed", "error", serr)
+		if runErr == nil {
+			runErr = serr
+		}
+	}
 	instanceShutdown = true
 	if serr := instanceService.ServiceShutdown(); serr != nil {
 		logger.Error("shutdown instance service failed", "error", serr)

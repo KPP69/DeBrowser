@@ -288,6 +288,7 @@ func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client)
 	if err != nil {
 		return fmt.Errorf("打开核心日志失败：%w", err)
 	}
+	_ = os.Chmod(coreLog, 0o600)
 	child, err := startCoreChild(BinaryPath(m.workdir), []string{"-d", m.workdir, "-f", cfg}, m.workdir, logFile)
 	if err != nil {
 		_ = logFile.Close()

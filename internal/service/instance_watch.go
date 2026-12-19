@@ -92,7 +92,19 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 		if watchSettleHook != nil {
 			watchSettleHook(instanceID)
 		}
-		c, cancel := ctx()
+		var c context.Context
+		var cancel context.CancelFunc
+		if s.shutdownCtx != nil {
+			if s.shutdownCtx.Err() != nil {
+				s.rtMu.Lock()
+				delete(s.transient, instanceID)
+				s.rtMu.Unlock()
+				return
+			}
+			c, cancel = context.WithTimeout(s.shutdownCtx, 15*time.Second)
+		} else {
+			c, cancel = ctx()
+		}
 		defer cancel()
 		_ = s.store.DeleteInstanceRuntime(c, instanceID)
 		code := w.proc.ExitCode()

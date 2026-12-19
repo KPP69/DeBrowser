@@ -420,8 +420,15 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 // Callers must hold s.mu; a reload failure returns an explicit partial-success
 // message because the SQLite change has already committed.
 func (s *ProxyService) reloadLocked(ctx context.Context) error {
+	prevConfig, prevErr := os.ReadFile(s.configPath())
+	hasPrev := prevErr == nil
 	if err := s.regenerateLocked(ctx); err != nil {
 		return err
+	}
+	restorePrev := func() {
+		if hasPrev {
+			_ = writeFileAtomic(s.configPath(), prevConfig, 0o600)
+		}
 	}
 	if s.reloadFn != nil {
 		if s.state != coreRunning && !s.coreRunningLocked() {
@@ -429,7 +436,11 @@ func (s *ProxyService) reloadLocked(ctx context.Context) error {
 		}
 		rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		return s.reloadFn(rctx)
+		if err := s.reloadFn(rctx); err != nil {
+			restorePrev()
+			return err
+		}
+		return nil
 	}
 	if !s.coreRunningLocked() {
 		return nil
@@ -437,6 +448,7 @@ func (s *ProxyService) reloadLocked(ctx context.Context) error {
 	rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := s.client().ReloadConfig(rctx, s.configPath()); err != nil {
+		restorePrev()
 		return fmt.Errorf("核心重载配置失败（修改已保存，重启代理核心后生效）：%w", err)
 	}
 	return nil

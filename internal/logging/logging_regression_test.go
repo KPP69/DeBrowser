@@ -144,3 +144,79 @@ func TestSystemNilReceiverSafety(t *testing.T) {
 		t.Fatalf("expected (0, nil) from SetCapacityLimit on nil *System, got (%d, %v)", n, err)
 	}
 }
+
+func TestGuardWave2ScrubRegressions(t *testing.T) {
+	// (a) Nested escaped JSON secrets must be scrubbed.
+	for _, tc := range []struct {
+		input  string
+		secret string
+	}{
+		{`{"error":"{\"password\":\"hunter2\"}"}`, "hunter2"},
+		{`{\"token\":\"abc123def\"}`, "abc123def"},
+	} {
+		got := scrubCredentials(tc.input)
+		if strings.Contains(got, tc.secret) {
+			t.Fatalf("scrubCredentials(%q) leaked %q: %q", tc.input, tc.secret, got)
+		}
+	}
+
+	// (b) Basic prose must NOT be false-positived; real Basic credentials MUST be scrubbed.
+	for _, prose := range []string{
+		"Basic validation failed for instance",
+		"basic authentication required",
+		"basic configuration loaded",
+	} {
+		if got := scrubCredentials(prose); got != prose {
+			t.Fatalf("normal prose falsely modified: in=%q out=%q", prose, got)
+		}
+	}
+	for _, tc := range []struct {
+		input  string
+		secret string
+	}{
+		{"Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"},
+		{"Basic dXNlcjpwYXNzMTIz=", "dXNlcjpwYXNzMTIz="},
+	} {
+		got := scrubCredentials(tc.input)
+		if strings.Contains(got, tc.secret) {
+			t.Fatalf("scrubCredentials(%q) leaked Basic secret %q: %q", tc.input, tc.secret, got)
+		}
+		if !strings.Contains(got, "***") {
+			t.Fatalf("scrubCredentials(%q) missing redaction marker: %q", tc.input, got)
+		}
+	}
+
+	// (c) Query params stop at '&', and oauth:/preauth:/reauth= are untouched.
+	q := "https://example.com/cb?token=secret123&next=home"
+	qOut := scrubCredentials(q)
+	if strings.Contains(qOut, "secret123") {
+		t.Fatalf("query param secret leaked: %q", qOut)
+	}
+	if !strings.Contains(qOut, "token=***&next=home") {
+		t.Fatalf("expected &next=home preserved, got: %q", qOut)
+	}
+	for _, safe := range []string{"oauth: enabled", "preauth: required", "reauth=false"} {
+		if got := scrubCredentials(safe); got != safe {
+			t.Fatalf("prefix key falsely modified: in=%q out=%q", safe, got)
+		}
+	}
+
+	// (d) 48+ char opaque token with 2+ slashes and no '+=' must be scrubbed.
+	slashTok := "abcdefghijklmnopqrstuvwxyz/0123456789/ABCDEFGHIJK"
+	if got := scrubCredentials(slashTok); strings.Contains(got, slashTok) || got != "***" {
+		t.Fatalf("slash-containing opaque token not scrubbed: %q", got)
+	}
+	// Real paths must remain untouched.
+	for _, p := range []string{
+		"/usr/local/share/debrowser/profiles/default-instance-01",
+		"./data/profiles/default/instance-01/cache/sub-directory",
+		"../data/profiles/default/instance-01/cache/sub-directory",
+		"data/profiles/default/instance-01/cache/sub-directory/end",
+		`C:\Users\alice\AppData\Local\DeBrowser\data\profiles\inst1`,
+		`\\server\share\DeBrowser\data\profiles\instance-01\cache`,
+	} {
+		if got := scrubCredentials(p); got != p {
+			t.Fatalf("real path falsely redacted: in=%q out=%q", p, got)
+		}
+	}
+}

@@ -360,3 +360,77 @@ func TestReconcileOneConcurrentDoesNotOverwriteActiveWatcher(t *testing.T) {
 	}
 	_ = svc.ServiceShutdown()
 }
+
+// Regression (P2-2): reconcileOne verifyGone and verifyUnknown must never
+// clobber an in-session unverifiedSession hold or an active s.procs entry.
+func TestReconcileOneDoesNotClobberSessionHoldOrActiveProc(t *testing.T) {
+	fl := &reconcileRaceLauncher{err: runner.ErrProcessGone}
+	svc, _, db := testRuntimeService(t, fl)
+	registerFakeBrowser(t, db, "reg-rec-hold", "fake-browser.exe")
+
+	inst, err := svc.CreateInstance("", CreateInstanceInput{Name: "ReconcileHold", BrowserID: "reg-rec-hold"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := model.InstanceRuntime{
+		InstanceID:       inst.ID,
+		PID:              73001,
+		ProcessCreatedAt: 930001,
+		Platform:         "windows",
+		ExecutablePath:   "fake-browser.exe",
+		UserDataDir:      inst.UserDataDir,
+		StartedAt:        time.Now().Format(time.RFC3339),
+	}
+	if err := svc.store.UpsertInstanceRuntime(context.Background(), rt); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: unverifiedSession + verifyGone must leave mark and runtime record intact.
+	svc.rtMu.Lock()
+	svc.unverified[inst.ID] = unverifiedSession
+	svc.rtMu.Unlock()
+	fl.err = runner.ErrProcessGone
+	svc.reconcileOne(context.Background(), rt)
+	svc.rtMu.Lock()
+	gotMark := svc.unverified[inst.ID]
+	svc.rtMu.Unlock()
+	if gotMark != unverifiedSession {
+		t.Fatalf("verifyGone clobbered unverifiedSession: got %v", gotMark)
+	}
+	if _, err := svc.store.GetInstanceRuntime(context.Background(), inst.ID); err != nil {
+		t.Fatalf("verifyGone deleted runtime record under unverifiedSession: %v", err)
+	}
+
+	// Case 2: unverifiedSession + verifyUnknown must not downgrade to unverifiedStartup.
+	fl.err = runner.ErrAccessDenied
+	svc.reconcileOne(context.Background(), rt)
+	svc.rtMu.Lock()
+	gotMark = svc.unverified[inst.ID]
+	svc.rtMu.Unlock()
+	if gotMark != unverifiedSession {
+		t.Fatalf("verifyUnknown downgraded unverifiedSession: got %v", gotMark)
+	}
+
+	// Case 3: active s.procs[id] + verifyUnknown must not set unverified or clear watcher.
+	active := &procWatch{
+		proc: &propRaceProc{pid: rt.PID, createdAt: rt.ProcessCreatedAt, exited: make(chan struct{})},
+		done: make(chan struct{}),
+	}
+	svc.rtMu.Lock()
+	delete(svc.unverified, inst.ID)
+	svc.procs[inst.ID] = active
+	svc.rtMu.Unlock()
+	fl.err = runner.ErrAccessDenied
+	svc.reconcileOne(context.Background(), rt)
+	svc.rtMu.Lock()
+	gotProc := svc.procs[inst.ID]
+	gotMark = svc.unverified[inst.ID]
+	svc.rtMu.Unlock()
+	if gotProc != active {
+		t.Fatal("verifyUnknown cleared or replaced active s.procs entry")
+	}
+	if gotMark != 0 {
+		t.Fatalf("verifyUnknown set unverified=%v on active s.procs entry", gotMark)
+	}
+	_ = svc.ServiceShutdown()
+}

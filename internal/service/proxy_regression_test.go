@@ -366,6 +366,9 @@ func TestProxyFetch_RejectsLinkLocalIP(t *testing.T) {
 	targets := []string{
 		"http://169.254.169.254/latest/meta-data/",
 		"http://[fe80::1]/sub.yaml",
+		"http://[fd00:ec2::254]/latest/meta-data/",
+		"http://0.0.0.0/sub.yaml",
+		"http://[::]/sub.yaml",
 	}
 	for _, target := range targets {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

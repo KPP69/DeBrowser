@@ -38,6 +38,7 @@ export function useProfilePicker(formOpen: boolean): ProfilePicker {
       setPickerBusy(false);
     }
   }, [formOpen, reqGuard]);
+  useEffect(() => () => reqGuard.invalidate(), [reqGuard]);
 
   const openProfilePicker = async (currentProfileName: string) => {
     if (!formOpenRef.current) return;

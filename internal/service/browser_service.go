@@ -150,18 +150,20 @@ func (s *BrowserService) RemoveBrowserRegistration(operationID string, id string
 
 	ctx, cancel := context.WithTimeout(context.Background(), browserCtxTimeout)
 	defer cancel()
-	if n, cerr := s.store.CountInstancesByKernelID(ctx, id); cerr != nil {
-		return cerr
-	} else if n > 0 {
-		return fmt.Errorf("该内核正被 %d 个浏览器实例使用，无法移除登记。请先在这些实例中取消内核关联。", n)
-	}
-	if derr := s.store.DeleteExternalBrowser(ctx, id); derr != nil {
-		if errors.Is(derr, store.ErrNotFound) {
-			return fmt.Errorf("未找到该浏览器登记")
+	return s.store.WithTx(ctx, func(tx *store.Store) error {
+		if n, cerr := tx.CountInstancesByKernelID(ctx, id); cerr != nil {
+			return cerr
+		} else if n > 0 {
+			return fmt.Errorf("该内核正被 %d 个浏览器实例使用，无法移除登记。请先在这些实例中取消内核关联。", n)
 		}
-		return derr
-	}
-	return nil
+		if derr := tx.DeleteExternalBrowser(ctx, id); derr != nil {
+			if errors.Is(derr, store.ErrNotFound) {
+				return fmt.Errorf("未找到该浏览器登记")
+			}
+			return derr
+		}
+		return nil
+	})
 }
 
 // ListBrowsers returns all persisted manual registrations.

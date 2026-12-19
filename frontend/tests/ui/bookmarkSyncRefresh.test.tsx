@@ -177,3 +177,73 @@ test("SyncDialog fetches lightweight instances on open via InstanceService.ListI
     cleanup(root, container);
   }
 });
+
+test("SyncDialog cannot be closed via close button or Esc while busy", async () => {
+  calls.length = 0;
+  let resolveSearch!: (val: unknown) => void;
+  let closed = false;
+
+  setTransport({
+    call: async (_objectID: unknown, _method: unknown, _windowName: unknown, args: unknown) => {
+      const { methodID, args: callArgs } = args as { methodID: number; args: unknown[] };
+      calls.push({ methodID, args: callArgs });
+      if (methodID === LIST_INSTANCES_ID) {
+        return [{ id: "i1", name: "实例一", status: "stopped" }];
+      }
+      if (methodID === SEARCH_ID) {
+        return new Promise((resolve) => {
+          resolveSearch = resolve;
+        });
+      }
+      return null;
+    },
+  });
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(<SyncDialog nodes={[]} onClose={() => { closed = true; }} />);
+  });
+  try {
+    await flush();
+    act(() => {
+      findButton(container, "编辑").click();
+    });
+    const searchInput = container.querySelector(
+      'input[placeholder="输入书签名称或网址"]',
+    ) as HTMLInputElement;
+    typeText(searchInput, "挂起");
+    act(() => {
+      findButton(container, "搜索").click();
+    });
+    await flush(2);
+
+    const closeBtn = container.querySelector(
+      'button[aria-label="关闭同步窗口"]',
+    ) as HTMLButtonElement;
+    assert.ok(closeBtn, "close button not found");
+    assert.equal(closeBtn.disabled, true, "close button must be disabled while busy");
+
+    act(() => {
+      closeBtn.click();
+      document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    assert.equal(closed, false, "SyncDialog must not call onClose while busy");
+
+    // Resolve the in-flight search so busy clears and closing works again.
+    await act(async () => {
+      resolveSearch({ token: "tok-2", kind: "bookmark", groups: [], uncheckedInstances: 0 });
+    });
+    await flush();
+
+    assert.equal(closeBtn.disabled, false, "close button must re-enable after operation completes");
+    act(() => {
+      document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    assert.equal(closed, true, "SyncDialog should close on Escape once idle");
+  } finally {
+    cleanup(root, container);
+  }
+});
+

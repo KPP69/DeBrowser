@@ -92,21 +92,30 @@ func (s *BookmarkService) searchInstanceBookmarks(query string, kind string) (Bo
 		g.Targets = append(g.Targets, t)
 	}
 	for _, inst := range instances {
-		_, dir, gate, gerr := s.instances.instanceBookmarkAccess(inst.ID)
+		instUnlock, _, dir, gate, gerr := s.instances.lockBookmarkAccess(inst.ID)
 		if gerr != nil || gate != BookmarkGateStopped {
+			if instUnlock != nil {
+				instUnlock()
+			}
 			result.UncheckedInstances++
 			continue
 		}
 		pdir, rerr := bookmarkProfileDir(dir)
 		if rerr != nil {
+			if instUnlock != nil {
+				instUnlock()
+			}
 			result.UncheckedInstances++
 			continue
 		}
 		unlock := chromebookmarks.LockProfile(pdir)
 		loaded, lerr := chromebookmarks.LoadOrEmpty(pdir)
+		unlock()
+		if instUnlock != nil {
+			instUnlock()
+		}
 		if lerr != nil {
 			result.UncheckedInstances++
-			unlock()
 			continue
 		}
 		if kind == model.BookmarkKindBookmark {
@@ -131,7 +140,6 @@ func (s *BookmarkService) searchInstanceBookmarks(query string, kind string) (Bo
 				})
 			})
 		}
-		unlock()
 	}
 	session := &bookmarkSearchSession{Kind: kind, CreatedAt: time.Now()}
 	for _, key := range order {
@@ -187,6 +195,18 @@ func (s *BookmarkService) lookupSession(token string) (*bookmarkSearchSession, e
 	if !ok || time.Since(session.CreatedAt) > searchSessionTTL {
 		return nil, fmt.Errorf("搜索结果已过期，请重新搜索")
 	}
+	return session, nil
+}
+
+func (s *BookmarkService) consumeSession(token string) (*bookmarkSearchSession, error) {
+	s.sessMu.Lock()
+	defer s.sessMu.Unlock()
+	session, ok := s.sessions[token]
+	if !ok || time.Since(session.CreatedAt) > searchSessionTTL {
+		delete(s.sessions, token)
+		return nil, fmt.Errorf("搜索结果已过期，请重新搜索")
+	}
+	delete(s.sessions, token)
 	return session, nil
 }
 
@@ -279,6 +299,9 @@ func (s *BookmarkService) applySearch(token string, groupKeys []string, mutate f
 	}
 	if len(instanceOrder) == 0 {
 		return result, fmt.Errorf("所选搜索结果没有可操作的目标")
+	}
+	if _, err := s.consumeSession(token); err != nil {
+		return result, err
 	}
 	sort.Strings(instanceOrder)
 	for _, instanceID := range instanceOrder {

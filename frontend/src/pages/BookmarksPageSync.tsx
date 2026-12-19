@@ -77,7 +77,7 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
     );
 
   return (
-    <DialogLayer open onClose={onClose}>
+    <DialogLayer open onClose={() => { if (!busy) onClose(); }}>
       <div role="dialog" aria-modal="true" aria-label="同步" className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl">
         <div className="flex items-center gap-2">
           <h3 className="text-base font-semibold">同步</h3>
@@ -88,7 +88,7 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
             onChange={setTab}
             disabled={busy}
           />
-          <Button variant="ghost-icon" size="icon" className="ml-auto" aria-label="关闭同步窗口" onClick={onClose}>
+          <Button variant="ghost-icon" size="icon" className="ml-auto" aria-label="关闭同步窗口" disabled={busy} onClick={onClose}>
             <X size={16} />
           </Button>
         </div>
@@ -322,6 +322,8 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
   const searchGuard = useRef(createSeqGuard()).current;
   const lastQueryRef = useRef("");
   const lastKindRef = useRef<SearchKind>("bookmark");
+
+  useEffect(() => () => searchGuard.invalidate(), [searchGuard]);
 
   const doSearch = () => {
     if (busy) return;

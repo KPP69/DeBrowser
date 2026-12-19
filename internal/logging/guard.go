@@ -30,11 +30,12 @@ var deniedAttrKeys = map[string]bool{
 }
 
 var (
-	urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
-	kvSecretRe    = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[-_ ]?key|auth(?:orization)?|set-cookie|cookie|credential|session(?:id)?)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)`)
-	bearerRe      = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
-	basicRe       = regexp.MustCompile(`(?i)(Basic\s+)[A-Za-z0-9+/=]{8,}`)
-	longTokenRe   = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
+	urlUserinfoRe     = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
+	kvSecretRe        = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(password|passwd|pwd|secret|token|api[-_ ]?key|auth(?:orization)?|set-cookie|cookie|credential|session(?:id)?)(?:\\?"|')?\s*[:=]\s*(?:\\"(?:\\\\.|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
+	bearerRe          = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
+	basicAuthHeaderRe = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*basic\s+)[A-Za-z0-9+/=]{8,}`)
+	basicRe           = regexp.MustCompile(`(?i)(basic\s+)([A-Za-z0-9+/=]{12,})`)
+	longTokenRe       = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
 )
 
 func toLowerASCII(s string) string {
@@ -85,7 +86,48 @@ func isSensitiveMetaKey(key string) bool {
 // isPathLike avoids redacting long slash-separated filesystem paths (such as
 // /home/user/projects/DeBrowser/data/profiles/inst1) as base64 tokens.
 func isPathLike(tok string) bool {
-	return strings.Count(tok, "/") >= 2 && !strings.ContainsAny(tok, "+=")
+	if strings.ContainsAny(tok, "+=") {
+		return false
+	}
+	if strings.HasPrefix(tok, "/") {
+		return strings.Count(tok, "/") >= 3
+	}
+	parts := strings.Split(tok, "/")
+	if len(parts) < 4 {
+		return false
+	}
+	for _, p := range parts {
+		if len(p) > 20 {
+			return false
+		}
+	}
+	return true
+}
+
+// isLikelyBasicCredential rejects plain all-lowercase English words after
+// "Basic " (e.g. "basic authentication required") while matching genuine
+// Base64-like tokens (>= 12 chars with trailing '=', digits, '+', '/', or
+// mixed upper/lower case).
+func isLikelyBasicCredential(tok string) bool {
+	if len(tok) < 12 {
+		return false
+	}
+	if strings.HasSuffix(tok, "=") {
+		return true
+	}
+	var hasUpper, hasLower bool
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		if (c >= '0' && c <= '9') || c == '+' || c == '/' {
+			return true
+		}
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		} else if c >= 'a' && c <= 'z' {
+			hasLower = true
+		}
+	}
+	return hasUpper && hasLower
 }
 
 func scrubLongTokens(s string) string {
@@ -111,10 +153,20 @@ func scrubCredentials(s string) string {
 		s = urlUserinfoRe.ReplaceAllString(s, "$1***@")
 	}
 	if len(s) >= 14 && containsFoldASCII(s, "basic") {
-		s = basicRe.ReplaceAllString(s, "${1}***")
+		s = basicAuthHeaderRe.ReplaceAllString(s, "${1}***")
+		s = basicRe.ReplaceAllStringFunc(s, func(m string) string {
+			idx := strings.LastIndexAny(m, " \t\r\n")
+			if idx < 0 {
+				return m
+			}
+			if isLikelyBasicCredential(m[idx+1:]) {
+				return m[:idx+1] + "***"
+			}
+			return m
+		})
 	}
 	if strings.ContainsAny(s, ":=") {
-		s = kvSecretRe.ReplaceAllString(s, "$1=***")
+		s = kvSecretRe.ReplaceAllString(s, "${1}${2}=***")
 	}
 	if len(s) >= 15 && containsFoldASCII(s, "bearer") {
 		s = bearerRe.ReplaceAllString(s, "${1}***")

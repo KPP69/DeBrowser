@@ -1995,3 +1995,86 @@ func TestGoTestsNoTightWallClockBounds(t *testing.T) {
 		}
 	})
 }
+
+var seqGuardDeclRe = regexp.MustCompile(`\bconst\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*useRef\s*\(\s*createSeqGuard\s*\(`)
+var useEffectCleanupBlockRe = regexp.MustCompile(`(?s)useEffect\s*\(\s*\(\s*\)\s*=>\s*(?:\(\s*\)\s*=>\s*(?:\{[^}]*\}|[^\n;]+)|\{[^{}]*\breturn\s*\(\s*\)\s*=>\s*(?:\{[^}]*\}|[^\n;]+))`)
+
+func checkFrontendSeqGuardInvalidation(relSlash, content string) []string {
+	if relSlash == "frontend/src/lib/seqGuard.ts" || !strings.Contains(content, "createSeqGuard(") {
+		return nil
+	}
+	noComments := lineCommentRe.ReplaceAllString(blockCommentRe.ReplaceAllString(content, ""), "")
+	matches := seqGuardDeclRe.FindAllStringSubmatch(noComments, -1)
+	if len(matches) == 0 {
+		return []string{relSlash + ": calls createSeqGuard( without recognizable `const <name> = useRef(createSeqGuard(` binding; ensure it is invalidated on unmount"}
+	}
+	cleanupBlocks := useEffectCleanupBlockRe.FindAllString(noComments, -1)
+	var errs []string
+	for _, m := range matches {
+		name := m[1]
+		invalidateRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\.invalidate\s*\(\s*\)`)
+		found := false
+		for _, blk := range cleanupBlocks {
+			if invalidateRe.MatchString(blk) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			errs = append(errs, relSlash+": seqGuard "+strconv.Quote(name)+" must call "+name+".invalidate() inside a useEffect unmount cleanup callback")
+		}
+	}
+	return errs
+}
+
+// TestFrontendSeqGuardInvalidatedOnUnmount verifies every .ts/.tsx file under
+// frontend/src (excluding lib/seqGuard.ts) that calls createSeqGuard( invalidates
+// each guard inside a useEffect unmount cleanup callback.
+func TestFrontendSeqGuardInvalidatedOnUnmount(t *testing.T) {
+	root := repoRoot(t)
+	srcDir := filepath.Join(root, "frontend", "src")
+	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || (!strings.HasSuffix(path, ".ts") && !strings.HasSuffix(path, ".tsx")) {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, path)
+		relSlash := filepath.ToSlash(rel)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, e := range checkFrontendSeqGuardInvalidation(relSlash, string(data)) {
+			t.Error(e)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk frontend/src: %v", err)
+	}
+
+	t.Run("negative_missing_unmount_invalidate", func(t *testing.T) {
+		bad := `import { useRef } from "react";
+import { createSeqGuard } from "../lib/seqGuard";
+export function Demo() {
+  const reqGuard = useRef(createSeqGuard()).current;
+  const reset = () => reqGuard.invalidate();
+  return reset;
+}`
+		if got := checkFrontendSeqGuardInvalidation("frontend/src/pages/Bad.tsx", bad); len(got) == 0 {
+			t.Fatal("expected missing unmount invalidate violation, got none")
+		}
+		ok := `import { useEffect, useRef } from "react";
+import { createSeqGuard } from "../lib/seqGuard";
+export function Demo() {
+  const reqGuard = useRef(createSeqGuard()).current;
+  useEffect(() => () => reqGuard.invalidate(), [reqGuard]);
+  return null;
+}`
+		if got := checkFrontendSeqGuardInvalidation("frontend/src/pages/Good.tsx", ok); len(got) != 0 {
+			t.Fatalf("expected valid unmount invalidate to pass, got %v", got)
+		}
+	})
+}

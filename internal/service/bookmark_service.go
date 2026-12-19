@@ -401,6 +401,74 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 	}
 	sort.SliceStable(tops, func(i, j int) bool { return tops[i].SortOrder < tops[j].SortOrder })
 
+	// If any selected nodes are unreachable from tops (pure selected cycles),
+	// break each cycle deterministically by keeping the lexicographically
+	// smallest selected ID in that cycle as a top root.
+	reached := make(map[string]bool)
+	var markReachable func(id string)
+	markReachable = func(id string) {
+		if reached[id] {
+			return
+		}
+		reached[id] = true
+		for _, child := range children[id] {
+			markReachable(child.ID)
+		}
+	}
+	for _, top := range tops {
+		markReachable(top.ID)
+	}
+	var unreachedIDs []string
+	for id := range selected {
+		if !reached[id] {
+			unreachedIDs = append(unreachedIDs, id)
+		}
+	}
+	sort.Strings(unreachedIDs)
+	for _, startID := range unreachedIDs {
+		if reached[startID] {
+			continue
+		}
+		seen := make(map[string]bool)
+		curID := startID
+		var cycleEntry string
+		for {
+			if seen[curID] {
+				cycleEntry = curID
+				break
+			}
+			seen[curID] = true
+			node, ok := byID[curID]
+			if !ok || node.ParentID == nil {
+				break
+			}
+			curID = *node.ParentID
+		}
+		chosenID := startID
+		if cycleEntry != "" {
+			minID := ""
+			cur := cycleEntry
+			for {
+				if selected[cur] && (minID == "" || cur < minID) {
+					minID = cur
+				}
+				node, ok := byID[cur]
+				if !ok || node.ParentID == nil {
+					break
+				}
+				cur = *node.ParentID
+				if cur == cycleEntry {
+					break
+				}
+			}
+			if minID != "" {
+				chosenID = minID
+			}
+		}
+		tops = append(tops, byID[chosenID])
+		markReachable(chosenID)
+	}
+
 	totalBookmarks := countLibraryBookmarks(tops, children)
 	seenInst := make(map[string]bool, len(instanceIDs))
 	for _, instanceID := range instanceIDs {
@@ -413,6 +481,7 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 		switch one.Status {
 		case "success":
 			result.SuccessInstances++
+			result.AddedBookmarks += one.Added
 		case "failed":
 			result.FailedInstances++
 			failed := totalBookmarks - one.Skipped
@@ -423,7 +492,6 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 		default:
 			result.SkippedInstances++
 		}
-		result.AddedBookmarks += one.Added
 		result.SkippedBookmarks += one.Skipped
 	}
 	return result, nil
@@ -431,8 +499,13 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 
 func countLibraryBookmarks(tops []model.BookmarkNode, children map[string][]model.BookmarkNode) int {
 	count := 0
+	visited := make(map[string]bool)
 	var walk func(node model.BookmarkNode)
 	walk = func(node model.BookmarkNode) {
+		if visited[node.ID] {
+			return
+		}
+		visited[node.ID] = true
 		if node.Kind == model.BookmarkKindFolder {
 			for _, child := range children[node.ID] {
 				walk(child)
@@ -481,15 +554,18 @@ func (s *BookmarkService) syncToInstance(instanceID string, tops []model.Bookmar
 	}
 	initialCount := loaded.CountBookmarks()
 	bar := loaded.EnsureBookmarkBar()
+	visited := make(map[string]bool)
 	for _, top := range tops {
-		s.addLibraryNode(loaded, bar, top, children, &res)
+		s.addLibraryNode(loaded, bar, top, children, visited, &res)
 	}
 	if err := chromebookmarks.Save(pdir, loaded); err != nil {
+		res.Added = 0
 		res.Status, res.Reason = "failed", "写入书签文件失败："+err.Error()
 		return res
 	}
 	verify, err := chromebookmarks.Load(pdir)
 	if err != nil || verify.CountBookmarks() != initialCount+res.Added {
+		res.Added = 0
 		res.Status, res.Reason = "failed", "写入后验证失败，书签可能未完整保存"
 		return res
 	}
@@ -497,7 +573,11 @@ func (s *BookmarkService) syncToInstance(instanceID string, tops []model.Bookmar
 	return res
 }
 
-func (s *BookmarkService) addLibraryNode(file *chromebookmarks.File, target map[string]any, node model.BookmarkNode, children map[string][]model.BookmarkNode, res *SyncInstanceResult) {
+func (s *BookmarkService) addLibraryNode(file *chromebookmarks.File, target map[string]any, node model.BookmarkNode, children map[string][]model.BookmarkNode, visited map[string]bool, res *SyncInstanceResult) {
+	if visited[node.ID] {
+		return
+	}
+	visited[node.ID] = true
 	if node.Kind == model.BookmarkKindFolder {
 		folder := chromebookmarks.FindChildFolder(target, node.Name)
 		if folder == nil {
@@ -505,7 +585,7 @@ func (s *BookmarkService) addLibraryNode(file *chromebookmarks.File, target map[
 			chromebookmarks.AppendChild(target, folder)
 		}
 		for _, child := range children[node.ID] {
-			s.addLibraryNode(file, folder, child, children, res)
+			s.addLibraryNode(file, folder, child, children, visited, res)
 		}
 		return
 	}
