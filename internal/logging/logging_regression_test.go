@@ -220,3 +220,82 @@ func TestGuardWave2ScrubRegressions(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardWave3ScrubRegressions(t *testing.T) {
+	// (a) Compound/prefixed secret keys must be scrubbed while preserving safe prefixes.
+	for _, tc := range []struct {
+		input  string
+		secret string
+		keep   string
+	}{
+		{"access_token=sk-1234567890", "sk-1234567890", "access_token=***"},
+		{"refresh_token=rt-1234567890", "rt-1234567890", "refresh_token=***"},
+		{"client_secret=cs-1234567890", "cs-1234567890", "client_secret=***"},
+		{"proxy_password=hunter2", "hunter2", "proxy_password=***"},
+		{"auth_token=abc123def", "abc123def", "auth_token=***"},
+		{"accessToken=abc123def", "abc123def", "accessToken=***"},
+		{"clientSecret=xyz789", "xyz789", "clientSecret=***"},
+		{"https://oauth.example/cb?access_token=SECRET123&next=home", "SECRET123", "access_token=***&next=home"},
+		{`{"access_token":"tok12345"}`, "tok12345", "access_token=***"},
+		{`{"proxy_password":"mysecret"}`, "mysecret", "proxy_password=***"},
+	} {
+		got := scrubCredentials(tc.input)
+		if strings.Contains(got, tc.secret) {
+			t.Fatalf("scrubCredentials(%q) leaked %q: %q", tc.input, tc.secret, got)
+		}
+		if !strings.Contains(got, tc.keep) {
+			t.Fatalf("scrubCredentials(%q) expected %q, got %q", tc.input, tc.keep, got)
+		}
+	}
+
+	// (b) Non-secret prefixes and prose must NOT be scrubbed.
+	for _, safe := range []string{
+		"oauth: ok",
+		"oauth: redirect",
+		"preauth: ok",
+		"reauth=true",
+		"Basic validation failed",
+	} {
+		if got := scrubCredentials(safe); got != safe {
+			t.Fatalf("safe text falsely modified: in=%q out=%q", safe, got)
+		}
+	}
+
+	// (c) Escaped-quote and escaped-backslash values inside nested JSON must be fully scrubbed.
+	for _, tc := range []struct {
+		input string
+		leaks []string
+	}{
+		{`{"error":"{\"password\":\"with\\\"quote\"}"}`, []string{"with", "quote"}},
+		{`{"error":"{\"password\":\"with\\\\slash\"}"}`, []string{"with", "slash"}},
+		{`{"error":"{\"password\":\"end\\\\\"}"}`, []string{"end"}},
+		{`{"error":"{\"password\":\"a\\\\\\\"b\"}"}`, []string{`a\\\"b`}},
+	} {
+		got := scrubCredentials(tc.input)
+		for _, leak := range tc.leaks {
+			if strings.Contains(got, leak) {
+				t.Fatalf("scrubCredentials(%q) leaked %q: %q", tc.input, leak, got)
+			}
+		}
+	}
+
+	// (d) Absolute slash-containing opaque tokens must be scrubbed by scrubLongTokens,
+	// while normal absolute paths remain intact.
+	for _, tok := range []string{
+		"/aaaaaaaaaaaaaaa/bbbbbbbbbbbbbbb/ccccccccccccccccccc",
+		"/a/b/c/defghijklmnopqrstuvwxyz012345678901234567890",
+	} {
+		if got := scrubLongTokens(tok); got != "***" {
+			t.Fatalf("scrubLongTokens(%q) = %q, want ***", tok, got)
+		}
+	}
+	for _, p := range []string{
+		"/usr/local/bin/chrome",
+		"/home/user/app/data/file",
+		"/usr/local/share/debrowser/profiles/default-instance-01",
+	} {
+		if got := scrubLongTokens(p); got != p {
+			t.Fatalf("scrubLongTokens(%q) falsely redacted path: %q", p, got)
+		}
+	}
+}

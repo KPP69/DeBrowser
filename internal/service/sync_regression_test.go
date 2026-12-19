@@ -463,3 +463,102 @@ func TestSyncOnMasterEvent_BlurFIFOAfterDownEvents(t *testing.T) {
 	defer w.mu.Unlock()
 	t.Fatalf("expected zero held inputs after blur release, got %+v", w.inputs)
 }
+
+func TestSyncReleaseTargetInputs_RespectsCallerDeadline(t *testing.T) {
+	callsCh := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			var req struct {
+				ID     int64  `json:"id"`
+				Method string `json:"method"`
+			}
+			if err := wsjson.Read(r.Context(), conn, &req); err != nil {
+				return
+			}
+			// Intentionally do not reply so client.Call blocks until context expiry.
+			select {
+			case callsCh <- req.Method:
+			default:
+			}
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	client, err := cdp.Dial(context.Background(), wsURL)
+	if err != nil {
+		t.Fatalf("cdp.Dial: %v", err)
+	}
+	defer client.Close()
+
+	w := newFollowerWorker("f1", client, nil)
+	w.pairWith("M1", "F1")
+	w.track.mu.Lock()
+	w.track.sessions["F1"] = "S1"
+	w.track.bySession["S1"] = "F1"
+	w.track.mu.Unlock()
+
+	// 1. Tight deadline (50ms) must cap releaseTargetInputs instead of waiting 2s.
+	w.recordKey("F1", "KeyA", true)
+	tightCtx, tightCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer tightCancel()
+	start := time.Now()
+	w.releaseTargetInputs(tightCtx, "F1")
+	elapsed := time.Since(start)
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("releaseTargetInputs ignored tight caller deadline: took %v, want < 500ms", elapsed)
+	}
+	// Drain any call sent during tightCtx.
+	select {
+	case <-callsCh:
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// 2. Already-expired deadline-bearing context must skip immediately with no CDP call.
+	w.recordKey("F1", "KeyB", true)
+	expiredCtx, expiredCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer expiredCancel()
+	start = time.Now()
+	w.releaseTargetInputs(expiredCtx, "F1")
+	if d := time.Since(start); d >= 100*time.Millisecond {
+		t.Fatalf("releaseTargetInputs did not return immediately on expired deadline ctx: took %v", d)
+	}
+	select {
+	case m := <-callsCh:
+		t.Fatalf("expected no CDP call on already-expired deadline ctx, got %q", m)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestSyncClearPendingNonClose_PreservesTargetClosed(t *testing.T) {
+	if !(PageEvent{Kind: "release"}).IsCritical() {
+		t.Fatal("expected PageEvent{Kind: \"release\"}.IsCritical() == true")
+	}
+
+	w := newFollowerWorker("f1", nil, nil)
+	w.enqueue(PageEvent{Kind: "pointerdown", Source: "M1"})
+	w.enqueue(PageEvent{Kind: "targetclosed", Source: "M1"})
+	w.enqueue(PageEvent{Kind: "keydown", Source: "M2", Code: "KeyA"})
+	w.enqueue(PageEvent{Kind: "input", Source: "M2", Text: "x"})
+	w.enqueue(PageEvent{Kind: "targetclosed", Source: "M2"})
+	w.enqueue(PageEvent{Kind: "release", Source: "M2"})
+
+	w.clearPendingNonClose()
+
+	if got := w.queue.len(); got != 2 {
+		t.Fatalf("expected 2 queued targetclosed events after clearPendingNonClose, got %d", got)
+	}
+	ev1, ok1 := w.queue.tryPop()
+	ev2, ok2 := w.queue.tryPop()
+	if !ok1 || !ok2 {
+		t.Fatalf("expected two popped events, got ok1=%v ok2=%v", ok1, ok2)
+	}
+	if ev1.Kind != "targetclosed" || ev1.Source != "M1" || ev2.Kind != "targetclosed" || ev2.Source != "M2" {
+		t.Fatalf("unexpected retained events: %+v, %+v", ev1, ev2)
+	}
+}

@@ -143,8 +143,20 @@ func commandLineUsesDir(commandLine, absDir string) bool {
 func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRuntime) {
 	inst, err := s.store.GetInstance(c, rt.InstanceID)
 	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			s.log.Warn("failed to load instance during reconciliation", "id", rt.InstanceID, "err", err)
+			return
+		}
+		s.rtMu.Lock()
+		if s.procs[rt.InstanceID] != nil || s.transient[rt.InstanceID] != "" || s.unverified[rt.InstanceID] == unverifiedSession {
+			s.rtMu.Unlock()
+			return
+		}
 		_ = s.store.DeleteInstanceRuntime(c, rt.InstanceID)
-		s.clearUnverifiedMark(rt.InstanceID)
+		if s.unverified[rt.InstanceID] == unverifiedStartup {
+			delete(s.unverified, rt.InstanceID)
+		}
+		s.rtMu.Unlock()
 		return
 	}
 	outcome, proc, cdpPort := s.verifyRecordedProcess(rt)

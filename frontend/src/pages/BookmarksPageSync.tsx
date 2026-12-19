@@ -44,6 +44,8 @@ const SYNC_SUMMARY: Record<string, string> = {
 export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; onClose: () => void }) {
   const [tab, setTab] = useState<SyncTab>("bookmarks");
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const effectiveBusy = busy || checking;
   const [instances, setInstances] = useState<Instance[]>([]);
   const [instancesLoading, setInstancesLoading] = useState(true);
   const [instancesError, setInstancesError] = useState<string | null>(null);
@@ -77,7 +79,7 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
     );
 
   return (
-    <DialogLayer open onClose={() => { if (!busy) onClose(); }}>
+    <DialogLayer open onClose={() => { if (!effectiveBusy) onClose(); }}>
       <div role="dialog" aria-modal="true" aria-label="同步" className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl">
         <div className="flex items-center gap-2">
           <h3 className="text-base font-semibold">同步</h3>
@@ -86,9 +88,9 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
             options={SYNC_TABS}
             value={tab}
             onChange={setTab}
-            disabled={busy}
+            disabled={effectiveBusy}
           />
-          <Button variant="ghost-icon" size="icon" className="ml-auto" aria-label="关闭同步窗口" disabled={busy} onClick={onClose}>
+          <Button variant="ghost-icon" size="icon" className="ml-auto" aria-label="关闭同步窗口" disabled={effectiveBusy} onClick={onClose}>
             <X size={16} />
           </Button>
         </div>
@@ -102,6 +104,8 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
               onReloadInstances={() => void loadInstances()}
               onInstancesUpdated={setInstances}
               busy={busy}
+              checking={checking}
+              onCheckingChange={setChecking}
               run={run}
             />
           ) : (
@@ -121,15 +125,19 @@ function SyncBookmarksTab(props: {
   onReloadInstances: () => void;
   onInstancesUpdated: (next: Instance[]) => void;
   busy: boolean;
+  checking: boolean;
+  onCheckingChange: (checking: boolean) => void;
   run: RunFn;
 }) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [instSelected, setInstSelected] = useState<ReadonlySet<string>>(new Set());
   const [instQuery, setInstQuery] = useState("");
-  const [checking, setChecking] = useState(false);
   const [syncGate, setSyncGate] = useState<{ stage: "confirm" | "closing"; running: InstanceStatusLike[] } | null>(null);
   const closingRef = useRef(false);
+  const checkGuard = useRef(createSeqGuard()).current;
+
+  useEffect(() => () => checkGuard.invalidate(), [checkGuard]);
 
   const tree = useMemo(() => buildTree(props.nodes), [props.nodes]);
   const rows = useMemo(() => visibleRows(tree, collapsed), [tree, collapsed]);
@@ -156,10 +164,12 @@ function SyncBookmarksTab(props: {
     });
 
   const handleStartSync = async () => {
-    if (props.busy || checking) return;
-    setChecking(true);
+    if (props.busy || props.checking) return;
+    const seq = checkGuard.next();
+    props.onCheckingChange(true);
     try {
       const fresh = (await InstanceService.ListInstances()) ?? [];
+      if (!checkGuard.isCurrent(seq)) return;
       props.onInstancesUpdated(fresh);
       const check = checkSelectedSyncInstances(fresh, instSelected);
       if (check.kind === "blocked") {
@@ -172,9 +182,10 @@ function SyncBookmarksTab(props: {
       }
       await executeSync();
     } catch (err) {
+      if (!checkGuard.isCurrent(seq)) return;
       notifyError("检查所选实例状态失败：" + errText(err), { important: true });
     } finally {
-      setChecking(false);
+      if (checkGuard.isCurrent(seq)) props.onCheckingChange(false);
     }
   };
 
@@ -292,7 +303,7 @@ function SyncBookmarksTab(props: {
         <Button
           variant="primary"
           size="md"
-          loading={props.busy || checking}
+          loading={props.busy || props.checking}
           disabled={selected.size === 0 || instSelected.size === 0}
           onClick={() => void handleStartSync()}
         >
@@ -361,7 +372,9 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
       const fresh = await BookmarkService.SearchInstanceBookmarks(newOperationId(), lastQueryRef.current, lastKindRef.current);
       if (searchGuard.isCurrent(refreshSeq)) setSearch(fresh);
     } catch {
-      notifyWarning(`${verb}已完成，但列表刷新失败，请重新搜索。`);
+      if (searchGuard.isCurrent(refreshSeq)) {
+        notifyWarning(`${verb}已完成，但列表刷新失败，请重新搜索。`);
+      }
     }
     return { ok: res.failedInstances + res.failedNodes === 0, message: `${summary}：${detail}`, notified: true };
   };

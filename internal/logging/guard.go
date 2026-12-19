@@ -31,7 +31,7 @@ var deniedAttrKeys = map[string]bool{
 
 var (
 	urlUserinfoRe     = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
-	kvSecretRe        = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(password|passwd|pwd|secret|token|api[-_ ]?key|auth(?:orization)?|set-cookie|cookie|credential|session(?:id)?)(?:\\?"|')?\s*[:=]\s*(?:\\"(?:\\\\.|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
+	kvSecretRe        = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_])auth(?:orization)?|password|passwd|pwd|secret|token|api[-_ ]?key|set-cookie|cookie|credential|session(?:id)?)(?:\\?"|')?\s*[:=]\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
 	bearerRe          = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
 	basicAuthHeaderRe = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*basic\s+)[A-Za-z0-9+/=]{8,}`)
 	basicRe           = regexp.MustCompile(`(?i)(basic\s+)([A-Za-z0-9+/=]{12,})`)
@@ -89,19 +89,21 @@ func isPathLike(tok string) bool {
 	if strings.ContainsAny(tok, "+=") {
 		return false
 	}
-	if strings.HasPrefix(tok, "/") {
-		return strings.Count(tok, "/") >= 3
-	}
 	parts := strings.Split(tok, "/")
 	if len(parts) < 4 {
 		return false
 	}
+	nonEmpty := 0
 	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		nonEmpty++
 		if len(p) > 20 {
 			return false
 		}
 	}
-	return true
+	return nonEmpty >= 4
 }
 
 // isLikelyBasicCredential rejects plain all-lowercase English words after
@@ -166,7 +168,7 @@ func scrubCredentials(s string) string {
 		})
 	}
 	if strings.ContainsAny(s, ":=") {
-		s = kvSecretRe.ReplaceAllString(s, "${1}${2}=***")
+		s = kvSecretRe.ReplaceAllString(s, "${1}=***")
 	}
 	if len(s) >= 15 && containsFoldASCII(s, "bearer") {
 		s = bearerRe.ReplaceAllString(s, "${1}***")

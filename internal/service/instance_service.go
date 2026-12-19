@@ -274,9 +274,24 @@ func (s *InstanceService) createInstance(input CreateInstanceInput, op *logging.
 		s.rollbackCreatedDir(createdDir)
 		return model.Instance{}, err
 	}
-	created, err := s.store.CreateInstance(c, model.Instance{
-		ID: id, Name: name, UserDataDir: dirRel,
-		KernelID: kernelID, KernelName: kernelName,
+	var created model.Instance
+	err = s.store.WithTx(c, func(tx *store.Store) error {
+		if kernelID != "" {
+			b, kerr := tx.GetExternalBrowser(c, kernelID)
+			if kerr != nil {
+				if errors.Is(kerr, store.ErrNotFound) {
+					return fmt.Errorf("所选浏览器内核登记不存在")
+				}
+				return kerr
+			}
+			kernelName = b.Name
+		}
+		var cerr error
+		created, cerr = tx.CreateInstance(c, model.Instance{
+			ID: id, Name: name, UserDataDir: dirRel,
+			KernelID: kernelID, KernelName: kernelName,
+		})
+		return cerr
 	})
 	if err != nil {
 		s.rollbackCreatedDir(createdDir)
@@ -377,7 +392,22 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 		})
 	}
 
-	saved, err := s.store.UpdateInstance(c, updated)
+	var saved model.Instance
+	err = s.store.WithTx(c, func(tx *store.Store) error {
+		if updated.KernelID != "" {
+			b, kerr := tx.GetExternalBrowser(c, updated.KernelID)
+			if kerr != nil {
+				if errors.Is(kerr, store.ErrNotFound) {
+					return fmt.Errorf("所选浏览器内核登记不存在")
+				}
+				return kerr
+			}
+			updated.KernelName = b.Name
+		}
+		var uerr error
+		saved, uerr = tx.UpdateInstance(c, updated)
+		return uerr
+	})
 	if err != nil {
 		if rollback != nil {
 			if rerr := rollback(); rerr != nil {

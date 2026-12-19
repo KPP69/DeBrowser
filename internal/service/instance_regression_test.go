@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/runner"
+	"github.com/KPP69/DeBrowser/internal/store"
 )
 
 func TestServiceShutdownDrainsWatchersWithoutDBWrite(t *testing.T) {
@@ -431,6 +434,145 @@ func TestReconcileOneDoesNotClobberSessionHoldOrActiveProc(t *testing.T) {
 	}
 	if gotMark != 0 {
 		t.Fatalf("verifyUnknown set unverified=%v on active s.procs entry", gotMark)
+	}
+	_ = svc.ServiceShutdown()
+}
+
+// Regression (Wave 3): reconcileOne must preserve runtime record and unverified
+// holds on transient (non-ErrNotFound) DB errors, and only clear unverifiedStartup
+// on store.ErrNotFound (never clobbering unverifiedSession).
+func TestReconcileOneTransientDBErrorAndNotFound(t *testing.T) {
+	fl := &reconcileRaceLauncher{err: runner.ErrProcessGone}
+	svc, _, db := testRuntimeService(t, fl)
+	registerFakeBrowser(t, db, "reg-rec-db", "fake-browser.exe")
+
+	inst, err := svc.CreateInstance("", CreateInstanceInput{Name: "ReconcileDBErr", BrowserID: "reg-rec-db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := model.InstanceRuntime{
+		InstanceID:       inst.ID,
+		PID:              74001,
+		ProcessCreatedAt: 940001,
+		Platform:         "windows",
+		ExecutablePath:   "fake-browser.exe",
+		UserDataDir:      inst.UserDataDir,
+		StartedAt:        time.Now().Format(time.RFC3339),
+	}
+	if err := svc.store.UpsertInstanceRuntime(context.Background(), rt); err != nil {
+		t.Fatal(err)
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// Case 1: unverifiedSession + transient DB error (canceled ctx).
+	svc.rtMu.Lock()
+	svc.unverified[inst.ID] = unverifiedSession
+	svc.rtMu.Unlock()
+	svc.reconcileOne(canceledCtx, rt)
+	svc.rtMu.Lock()
+	gotMark := svc.unverified[inst.ID]
+	svc.rtMu.Unlock()
+	if gotMark != unverifiedSession {
+		t.Fatalf("transient DB error cleared unverifiedSession: got %v", gotMark)
+	}
+	if _, err := svc.store.GetInstanceRuntime(context.Background(), inst.ID); err != nil {
+		t.Fatalf("transient DB error deleted runtime record (session): %v", err)
+	}
+
+	// Case 2: unverifiedStartup + transient DB error (canceled ctx).
+	svc.rtMu.Lock()
+	svc.unverified[inst.ID] = unverifiedStartup
+	svc.rtMu.Unlock()
+	svc.reconcileOne(canceledCtx, rt)
+	svc.rtMu.Lock()
+	gotMark = svc.unverified[inst.ID]
+	svc.rtMu.Unlock()
+	if gotMark != unverifiedStartup {
+		t.Fatalf("transient DB error cleared unverifiedStartup: got %v", gotMark)
+	}
+	if _, err := svc.store.GetInstanceRuntime(context.Background(), inst.ID); err != nil {
+		t.Fatalf("transient DB error deleted runtime record (startup): %v", err)
+	}
+
+	// Case 3: store.ErrNotFound + unverifiedSession must keep session hold.
+	missingRT := model.InstanceRuntime{InstanceID: "missing-instance-id", PID: 74002}
+	svc.rtMu.Lock()
+	svc.unverified[missingRT.InstanceID] = unverifiedSession
+	svc.rtMu.Unlock()
+	svc.reconcileOne(context.Background(), missingRT)
+	svc.rtMu.Lock()
+	gotMark = svc.unverified[missingRT.InstanceID]
+	svc.rtMu.Unlock()
+	if gotMark != unverifiedSession {
+		t.Fatalf("ErrNotFound clobbered unverifiedSession: got %v", gotMark)
+	}
+
+	// Case 4: store.ErrNotFound + unverifiedStartup must clear startup hold.
+	svc.rtMu.Lock()
+	svc.unverified[missingRT.InstanceID] = unverifiedStartup
+	svc.rtMu.Unlock()
+	svc.reconcileOne(context.Background(), missingRT)
+	svc.rtMu.Lock()
+	gotMark = svc.unverified[missingRT.InstanceID]
+	svc.rtMu.Unlock()
+	if gotMark != 0 {
+		t.Fatalf("ErrNotFound did not clear unverifiedStartup: got %v", gotMark)
+	}
+
+	// Case 5: deleted real instance + unverifiedStartup clears both DB runtime and hold.
+	if err := svc.store.DeleteInstance(context.Background(), inst.ID); err != nil {
+		t.Fatal(err)
+	}
+	svc.rtMu.Lock()
+	svc.unverified[inst.ID] = unverifiedStartup
+	svc.rtMu.Unlock()
+	svc.reconcileOne(context.Background(), rt)
+	svc.rtMu.Lock()
+	gotMark = svc.unverified[inst.ID]
+	svc.rtMu.Unlock()
+	if gotMark != 0 {
+		t.Fatalf("deleted instance did not clear unverifiedStartup: got %v", gotMark)
+	}
+	if _, err := svc.store.GetInstanceRuntime(context.Background(), inst.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected runtime record to be gone after ErrNotFound cleanup, got err=%v", err)
+	}
+	_ = svc.ServiceShutdown()
+}
+
+// Regression (Wave 3): CreateInstance and UpdateInstance reject a deleted kernel
+// atomically inside WithTx.
+func TestCreateAndUpdateInstanceRejectDeletedKernel(t *testing.T) {
+	fl := newFakeLauncher()
+	svc, _, db := testRuntimeService(t, fl)
+	registerFakeBrowser(t, db, "reg-k-keep", "fake-browser.exe")
+	registerFakeBrowser(t, db, "reg-k-del", "fake-browser.exe")
+
+	inst, err := svc.CreateInstance("", CreateInstanceInput{Name: "KernelKeep", BrowserID: "reg-k-keep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.store.DeleteExternalBrowser(context.Background(), "reg-k-del"); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = svc.CreateInstance("", CreateInstanceInput{Name: "KernelDeleted", BrowserID: "reg-k-del"})
+	if err == nil || !strings.Contains(err.Error(), "所选浏览器内核登记不存在") {
+		t.Fatalf("CreateInstance with deleted kernel: got err=%v, want kernel-not-found error", err)
+	}
+
+	_, err = svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: inst.Name, BrowserID: "reg-k-del"})
+	if err == nil || !strings.Contains(err.Error(), "所选浏览器内核登记不存在") {
+		t.Fatalf("UpdateInstance with deleted kernel: got err=%v, want kernel-not-found error", err)
+	}
+
+	reloaded, err := svc.store.GetInstance(context.Background(), inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.KernelID != "reg-k-keep" {
+		t.Fatalf("UpdateInstance mutated KernelID on failure: got %q, want %q", reloaded.KernelID, "reg-k-keep")
 	}
 	_ = svc.ServiceShutdown()
 }

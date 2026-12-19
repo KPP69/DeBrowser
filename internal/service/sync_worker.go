@@ -47,7 +47,7 @@ func (q *syncQueue) push(ev PageEvent) (overflow bool) {
 		}
 	}
 	if len(q.items) >= q.cap {
-		return ev.IsCritical() || ev.Kind == "release"
+		return ev.IsCritical()
 	}
 	q.items = append(q.items, ev)
 	q.signal()
@@ -76,6 +76,23 @@ func (q *syncQueue) clear() {
 	clear(q.items)
 	q.items = q.items[:0]
 	q.mu.Unlock()
+}
+
+func (q *syncQueue) clearNonClose() {
+	q.mu.Lock()
+	dst := q.items[:0]
+	for _, ev := range q.items {
+		if ev.Kind == "targetclosed" {
+			dst = append(dst, ev)
+		}
+	}
+	clear(q.items[len(dst):])
+	q.items = dst
+	hasItems := len(q.items) > 0
+	q.mu.Unlock()
+	if hasItems {
+		q.signal()
+	}
 }
 
 func (q *syncQueue) len() int {
@@ -189,6 +206,8 @@ func (w *followerWorker) requestPurgeAndRelease() {
 }
 
 func (w *followerWorker) clearPending() { w.queue.clear() }
+
+func (w *followerWorker) clearPendingNonClose() { w.queue.clearNonClose() }
 
 func (w *followerWorker) enqueue(ev PageEvent) bool {
 	if w.isFailed() {
@@ -637,9 +656,25 @@ func (w *followerWorker) releaseTargetInputs(ctx context.Context, ft string) {
 	if !ok {
 		return
 	}
-	// Independent context so held keys/buttons are still released when the
-	// session context is already canceled during teardown.
-	cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	// Respect a caller-supplied deadline (e.g. drainPendingCloses' 1500ms/6s
+	// teardown budget). Only fall back to an independent context when ctx is nil
+	// or has no deadline and may already be canceled by session stop.
+	var (
+		cctx   context.Context
+		cancel context.CancelFunc
+	)
+	if ctx != nil {
+		if _, hasDeadline := ctx.Deadline(); hasDeadline {
+			if ctx.Err() != nil {
+				return
+			}
+			cctx, cancel = context.WithTimeout(ctx, 2*time.Second)
+		} else {
+			cctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+		}
+	} else {
+		cctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+	}
 	defer cancel()
 	for code := range st.keys {
 		_, _ = w.client.Call(cctx, sid, "Input.dispatchKeyEvent", keyEventParam{

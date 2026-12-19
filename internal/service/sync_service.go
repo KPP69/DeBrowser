@@ -295,7 +295,7 @@ func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 	sess.mu.Lock()
 	sess.manualPaused = false
 	sess.mu.Unlock()
-	sess.forEachFollower(func(w *followerWorker) { w.clearPending() })
+	sess.forEachFollower(func(w *followerWorker) { w.clearPendingNonClose() })
 	sess.refreshActive()
 	if reason := sess.pauseReasonText(); reason != "" {
 		err := fmt.Errorf("同步仍处于暂停状态：%s", reason)

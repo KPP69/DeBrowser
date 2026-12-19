@@ -23,6 +23,7 @@ import SyncDialog from "../../src/pages/BookmarksPageSync.tsx";
 const SEARCH_ID = 4110893655;
 const APPLY_EDIT_ID = 2457382095;
 const LIST_INSTANCES_ID = 1127233450;
+const SYNC_BOOKMARKS_ID = 2247275675;
 
 type TransportCall = { methodID: number; args: unknown[] };
 
@@ -246,4 +247,181 @@ test("SyncDialog cannot be closed via close button or Esc while busy", async () 
     cleanup(root, container);
   }
 });
+
+test("SyncDialog cannot be closed via close button or Esc while checking instances", async () => {
+  calls.length = 0;
+  let listCount = 0;
+  let resolveCheckList!: (val: unknown) => void;
+  let closed = false;
+
+  setTransport({
+    call: async (_objectID: unknown, _method: unknown, _windowName: unknown, args: unknown) => {
+      const { methodID, args: callArgs } = args as { methodID: number; args: unknown[] };
+      calls.push({ methodID, args: callArgs });
+      if (methodID === LIST_INSTANCES_ID) {
+        listCount += 1;
+        if (listCount === 1) {
+          return [{ id: "i1", name: "实例一", status: "stopped" }];
+        }
+        return new Promise((resolve) => {
+          resolveCheckList = resolve;
+        });
+      }
+      if (methodID === SYNC_BOOKMARKS_ID) {
+        return {
+          successInstances: 1,
+          failedInstances: 0,
+          skippedInstances: 0,
+          addedBookmarks: 1,
+          skippedBookmarks: 0,
+          failedBookmarks: 0,
+          instances: [],
+        };
+      }
+      return null;
+    },
+  });
+
+  const nodes = [
+    {
+      id: "b1",
+      parentId: "",
+      kind: "bookmark" as const,
+      name: "示例书签",
+      url: "https://example.com/",
+      sortOrder: 0,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(<SyncDialog nodes={nodes} onClose={() => { closed = true; }} />);
+  });
+  try {
+    await flush();
+    const checkboxes = Array.from(
+      container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+    );
+    // checkboxes[0] is bookmark b1, checkboxes[1] is 全选, checkboxes[2] is 实例一
+    assert.equal(checkboxes.length, 3);
+    act(() => {
+      checkboxes[0].click();
+      checkboxes[2].click();
+    });
+
+    act(() => {
+      findButton(container, "开始同步").click();
+    });
+    await flush(2);
+
+    assert.equal(listCount, 2, "expected pre-check ListInstances call to be in flight");
+    const closeBtn = container.querySelector(
+      'button[aria-label="关闭同步窗口"]',
+    ) as HTMLButtonElement;
+    assert.ok(closeBtn, "close button not found");
+    assert.equal(closeBtn.disabled, true, "close button must be disabled while checking instances");
+
+    act(() => {
+      closeBtn.click();
+      document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    assert.equal(closed, false, "SyncDialog must not call onClose while checking instances");
+
+    // Resolve the in-flight pre-check so checking clears and closing works again.
+    await act(async () => {
+      resolveCheckList([{ id: "i1", name: "实例一", status: "stopped" }]);
+    });
+    await flush();
+
+    assert.equal(closeBtn.disabled, false, "close button must re-enable after sync completes");
+    act(() => {
+      document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    assert.equal(closed, true, "SyncDialog should close on Escape once idle");
+  } finally {
+    cleanup(root, container);
+  }
+});
+
+test("unmounting SyncDialog while ListInstances pre-check is in-flight does not invoke SyncBookmarks", async () => {
+  calls.length = 0;
+  let listCount = 0;
+  let resolveCheckList!: (val: unknown) => void;
+
+  setTransport({
+    call: async (_objectID: unknown, _method: unknown, _windowName: unknown, args: unknown) => {
+      const { methodID, args: callArgs } = args as { methodID: number; args: unknown[] };
+      calls.push({ methodID, args: callArgs });
+      if (methodID === LIST_INSTANCES_ID) {
+        listCount += 1;
+        if (listCount === 1) {
+          return [{ id: "i1", name: "实例一", status: "stopped" }];
+        }
+        return new Promise((resolve) => {
+          resolveCheckList = resolve;
+        });
+      }
+      if (methodID === SYNC_BOOKMARKS_ID) {
+        return {
+          successInstances: 1,
+          failedInstances: 0,
+          skippedInstances: 0,
+          addedBookmarks: 1,
+          skippedBookmarks: 0,
+          failedBookmarks: 0,
+          instances: [],
+        };
+      }
+      return null;
+    },
+  });
+
+  const nodes = [
+    {
+      id: "b1",
+      parentId: "",
+      kind: "bookmark" as const,
+      name: "示例书签",
+      url: "https://example.com/",
+      sortOrder: 0,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(<SyncDialog nodes={nodes} onClose={() => {}} />);
+  });
+  await flush();
+  const checkboxes = Array.from(
+    container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+  );
+  act(() => {
+    checkboxes[0].click();
+    checkboxes[2].click();
+  });
+  act(() => {
+    findButton(container, "开始同步").click();
+  });
+  await flush(2);
+  assert.equal(listCount, 2, "expected pre-check ListInstances call to be in flight");
+
+  // Unmount while the pre-check is still pending.
+  cleanup(root, container);
+
+  // Now resolve the pre-check and verify SyncBookmarks is NOT invoked.
+  await act(async () => {
+    resolveCheckList([{ id: "i1", name: "实例一", status: "stopped" }]);
+  });
+  await flush();
+
+  const syncCalls = calls.filter((c) => c.methodID === SYNC_BOOKMARKS_ID);
+  assert.equal(syncCalls.length, 0, "SyncBookmarks must not be called after unmount");
+});
+
 
