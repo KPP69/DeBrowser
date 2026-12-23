@@ -192,12 +192,16 @@ function SyncBookmarksTab(props: {
   const closeSelectedThenSync = async () => {
     if (!syncGate || closingRef.current) return;
     closingRef.current = true;
+    const seq = checkGuard.next();
+    props.onCheckingChange(true);
     const targets = syncGate.running;
     setSyncGate({ stage: "closing", running: targets });
     try {
       const opId = newOperationId();
       await Promise.allSettled(targets.map((inst) => InstanceService.StopInstance(opId, inst.id)));
+      if (!checkGuard.isCurrent(seq)) return;
       const fresh = (await InstanceService.ListInstances()) ?? [];
+      if (!checkGuard.isCurrent(seq)) return;
       props.onInstancesUpdated(fresh);
       const recheck = checkSelectedSyncInstances(fresh, instSelected);
       setSyncGate(null);
@@ -211,10 +215,12 @@ function SyncBookmarksTab(props: {
       }
       await executeSync();
     } catch (err) {
+      if (!checkGuard.isCurrent(seq)) return;
       setSyncGate(null);
       notifyError("关闭所选实例失败：" + errText(err), { important: true });
     } finally {
       closingRef.current = false;
+      if (checkGuard.isCurrent(seq)) props.onCheckingChange(false);
     }
   };
 

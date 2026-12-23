@@ -4,6 +4,7 @@
 package chromebookmarks
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
@@ -26,9 +27,10 @@ const (
 
 // File is one parsed bookmarks document.
 type File struct {
-	doc   map[string]any
-	roots map[string]any
-	maxID int
+	doc       map[string]any
+	roots     map[string]any
+	maxID     int
+	nodeCount int
 }
 
 // Parse decodes and validates a single-value Chromium Bookmarks JSON document,
@@ -41,12 +43,8 @@ func Parse(data []byte) (*File, error) {
 	if err := dec.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("chromebookmarks: parse: %w", err)
 	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return nil, fmt.Errorf("chromebookmarks: trailing content after the JSON document")
-		}
-		return nil, fmt.Errorf("chromebookmarks: parse trailing content: %w", err)
+	if off := dec.InputOffset(); off < int64(len(data)) && len(bytes.TrimSpace(data[off:])) > 0 {
+		return nil, fmt.Errorf("chromebookmarks: trailing content after the JSON document")
 	}
 	if doc == nil {
 		return nil, fmt.Errorf("chromebookmarks: document is not a JSON object")
@@ -59,37 +57,48 @@ func Parse(data []byte) (*File, error) {
 	if !ok {
 		return nil, fmt.Errorf("chromebookmarks: roots is not an object")
 	}
-	maxID, err := validateRoots(roots)
+	hint := len(data) / 160
+	if hint < 64 {
+		hint = 64
+	}
+	maxID, count, err := validateRoots(roots, hint)
 	if err != nil {
 		return nil, err
 	}
-	return &File{doc: doc, roots: roots, maxID: maxID}, nil
+	return &File{doc: doc, roots: roots, maxID: maxID, nodeCount: count}, nil
 }
 
 func (f *File) validate() error {
 	if f == nil || f.doc == nil || f.roots == nil {
 		return fmt.Errorf("chromebookmarks: document has no roots")
 	}
-	_, err := validateRoots(f.roots)
+	hint := f.nodeCount
+	if hint < 64 {
+		hint = 64
+	}
+	_, count, err := validateRoots(f.roots, hint)
+	if err == nil {
+		f.nodeCount = count
+	}
 	return err
 }
 
-func validateRoots(roots map[string]any) (int, error) {
+func validateRoots(roots map[string]any, hint int) (int, int, error) {
 	maxID := 0
-	seenIDs := make(map[string]struct{}, 64)
+	seenIDs := make(map[string]struct{}, hint)
 	for key, raw := range roots {
 		node, ok := raw.(map[string]any)
 		if !ok {
-			return 0, fmt.Errorf("chromebookmarks: root %q is not an object", key)
+			return 0, 0, fmt.Errorf("chromebookmarks: root %q is not an object", key)
 		}
 		if err := validateNode(node, &maxID, seenIDs); err != nil {
-			return 0, fmt.Errorf("chromebookmarks: root %q: %w", key, err)
+			return 0, 0, fmt.Errorf("chromebookmarks: root %q: %w", key, err)
 		}
 		if TypeOf(node) != "folder" {
-			return 0, fmt.Errorf("chromebookmarks: root %q is not a folder", key)
+			return 0, 0, fmt.Errorf("chromebookmarks: root %q is not a folder", key)
 		}
 	}
-	return maxID, nil
+	return maxID, len(seenIDs), nil
 }
 
 // validateNode recursively validates node structure, enforces unique non-empty
@@ -138,11 +147,14 @@ func validateNode(n map[string]any, maxID *int, seenIDs map[string]struct{}) err
 
 // Serialize renders the document back to indented JSON with a trailing newline.
 func (f *File) Serialize() ([]byte, error) {
-	data, err := json.MarshalIndent(f.doc, "", "  ")
-	if err != nil {
+	var buf bytes.Buffer
+	if f.nodeCount > 0 {
+		buf.Grow(f.nodeCount * 220)
+	}
+	if err := writeIndentedJSON(&buf, f.doc); err != nil {
 		return nil, fmt.Errorf("chromebookmarks: serialize: %w", err)
 	}
-	return append(data, '\n'), nil
+	return buf.Bytes(), nil
 }
 
 // Root returns the named root folder node, or nil if absent.
@@ -435,21 +447,54 @@ var ErrNotChromium = errors.New("chromebookmarks: cannot confirm Chromium bookma
 
 const maxBookmarksFileBytes = 32 << 20
 
-func readRegularBookmarksFile(path string) ([]byte, error) {
+func openRegularBookmarksFile(path string) (*os.File, int64, error) {
 	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, 0, fmt.Errorf("chromebookmarks: refusing symlink %s", filepath.Base(path))
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, fmt.Errorf("chromebookmarks: refusing non-regular file %s", filepath.Base(path))
+	}
+	if info.Size() > maxBookmarksFileBytes {
+		return nil, 0, fmt.Errorf("chromebookmarks: %s exceeds maximum size of %d bytes", filepath.Base(path), maxBookmarksFileBytes)
+	}
+	fh, err := os.Open(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	fi, err := fh.Stat()
+	if err != nil {
+		_ = fh.Close()
+		return nil, 0, err
+	}
+	if !fi.Mode().IsRegular() {
+		_ = fh.Close()
+		return nil, 0, fmt.Errorf("chromebookmarks: refusing non-regular file %s", filepath.Base(path))
+	}
+	if fi.Size() > maxBookmarksFileBytes {
+		_ = fh.Close()
+		return nil, 0, fmt.Errorf("chromebookmarks: %s exceeds maximum size of %d bytes", filepath.Base(path), maxBookmarksFileBytes)
+	}
+	return fh, fi.Size(), nil
+}
+
+func readRegularBookmarksFile(path string) ([]byte, error) {
+	fh, size, err := openRegularBookmarksFile(path)
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("chromebookmarks: refusing symlink %s", filepath.Base(path))
+	defer func() { _ = fh.Close() }()
+	buf := bytes.NewBuffer(make([]byte, 0, size+1))
+	if _, err := io.Copy(buf, io.LimitReader(fh, maxBookmarksFileBytes+1)); err != nil {
+		return nil, err
 	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("chromebookmarks: refusing non-regular file %s", filepath.Base(path))
-	}
-	if info.Size() > maxBookmarksFileBytes {
+	if int64(buf.Len()) > maxBookmarksFileBytes {
 		return nil, fmt.Errorf("chromebookmarks: %s exceeds maximum size of %d bytes", filepath.Base(path), maxBookmarksFileBytes)
 	}
-	return os.ReadFile(path)
+	return buf.Bytes(), nil
 }
 
 func loadFile(profileDir string, allowMissing bool) (*File, error) {
@@ -580,37 +625,101 @@ func replaceFile(dir, target string, data []byte, syncFile bool) error {
 // Save validates and serializes f, stages it to an fsynced same-directory temp
 // file, updates the rolling Bookmarks.debwbak recovery copy, and atomically
 // renames the staged file over Bookmarks.
+func writeStagingFunc(dir, pattern string, syncFile bool, writeFn func(w io.Writer) error) (string, error) {
+	tmp, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", fmt.Errorf("chromebookmarks: create temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	bw := bufio.NewWriterSize(tmp, 64<<10)
+	if err := writeFn(bw); err != nil {
+		return "", err
+	}
+	if err := bw.Flush(); err != nil {
+		return "", fmt.Errorf("chromebookmarks: write temp file: %w", err)
+	}
+	if syncFile {
+		if err := tmp.Sync(); err != nil {
+			return "", fmt.Errorf("chromebookmarks: sync temp file: %w", err)
+		}
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("chromebookmarks: close temp file: %w", err)
+	}
+	keep = true
+	return tmpName, nil
+}
+
+func copyFileAtomic(dir, srcPath, dstPath string) error {
+	fh, _, err := openRegularBookmarksFile(srcPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = fh.Close() }()
+	staged, err := writeStagingFunc(dir, "Bookmarks.stage-*", false, func(w io.Writer) error {
+		n, err := io.Copy(w, io.LimitReader(fh, maxBookmarksFileBytes+1))
+		if err != nil {
+			return fmt.Errorf("chromebookmarks: copy recovery file: %w", err)
+		}
+		if n > maxBookmarksFileBytes {
+			return fmt.Errorf("chromebookmarks: %s exceeds maximum size of %d bytes", filepath.Base(srcPath), maxBookmarksFileBytes)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(staged) }()
+	if err := os.Rename(staged, dstPath); err != nil {
+		return fmt.Errorf("chromebookmarks: replace %s: %w", filepath.Base(dstPath), err)
+	}
+	return nil
+}
+
 func Save(profileDir string, f *File) error {
 	if err := f.validate(); err != nil {
 		return fmt.Errorf("chromebookmarks: refusing to write invalid document: %w", err)
 	}
 	// Drop any stale Chromium checksum so Chromium recomputes it on next load
 	// instead of rejecting the externally edited file as tampered.
+	prevChecksum, hadChecksum := f.doc["checksum"]
 	delete(f.doc, "checksum")
-	data, err := f.Serialize()
-	if err != nil {
-		return err
-	}
+	restoreChecksum := true
+	defer func() {
+		if restoreChecksum && hadChecksum {
+			f.doc["checksum"] = prevChecksum
+		}
+	}()
+
 	target := filepath.Join(profileDir, FileName)
 	backupPath := filepath.Join(profileDir, backupName)
 
-	staged, err := writeStagingFile(profileDir, "Bookmarks.tmp-*", data, true)
+	staged, err := writeStagingFunc(profileDir, "Bookmarks.tmp-*", true, func(w io.Writer) error {
+		if err := writeIndentedJSON(w, f.doc); err != nil {
+			return fmt.Errorf("chromebookmarks: serialize: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(staged) }()
 
-	if original, err := readRegularBookmarksFile(target); err == nil {
-		if err := replaceFile(profileDir, backupPath, original, false); err != nil {
-			return fmt.Errorf("chromebookmarks: write recovery copy: %w", err)
-		}
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("chromebookmarks: read original for recovery copy: %w", err)
+	if err := copyFileAtomic(profileDir, target, backupPath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("chromebookmarks: write recovery copy: %w", err)
 	}
 
 	if err := os.Rename(staged, target); err != nil {
 		return fmt.Errorf("chromebookmarks: replace bookmarks file: %w", err)
 	}
+	restoreChecksum = false
 	// Best-effort directory fsync for crash durability; ignore errors on
 	// platforms/filesystems that do not support syncing a directory handle.
 	if dir, err := os.Open(profileDir); err == nil {

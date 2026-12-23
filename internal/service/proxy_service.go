@@ -204,7 +204,7 @@ func (s *ProxyService) initCoreLocked() error {
 				return err
 			}
 			s.secret = hex.EncodeToString(buf)
-			if err := os.WriteFile(secretPath, []byte(s.secret), 0o600); err != nil {
+			if err := writeFileAtomic(secretPath, []byte(s.secret), 0o600); err != nil {
 				return fmt.Errorf("保存核心控制密钥失败：%w", err)
 			}
 		}

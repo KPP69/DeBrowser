@@ -78,7 +78,7 @@ function LibraryRow(props: {
     <div
       className="flex items-center gap-1.5 rounded-md px-1.5 py-1 text-sm hover:bg-(--hover-bg)"
       style={{ paddingLeft: 6 + row.depth * 18 }}
-      draggable
+      draggable={!props.busy}
       onDragStart={props.onDragStart}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {

@@ -53,7 +53,7 @@ function BookmarkFormModal(props: {
   return (
     <Modal
       open
-      title=""
+      title={props.isBookmark ? "书签表单" : "文件夹表单"}
       hideTitle
       onClose={props.onClose}
       onSubmit={() => void submit()}

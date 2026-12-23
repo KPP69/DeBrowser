@@ -151,10 +151,8 @@ func (s *System) enforceThrottled() {
 	}
 	s.lastEnforce = now
 	s.capMu.Unlock()
-	if s.TotalBytes() > s.CapacityLimit() {
-		if err := s.enforceCapacity(false); err != nil {
-			s.reportCleanupErr(err)
-		}
+	if err := s.enforceCapacity(false); err != nil {
+		s.reportCleanupErr(err)
 	}
 }
 

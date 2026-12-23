@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/KPP69/DeBrowser/internal/database"
 )
@@ -25,6 +26,62 @@ type querier interface {
 
 // Store groups the repositories over one database handle (or one
 // transaction, inside WithTx).
+type cachedQuerier struct {
+	db    *sql.DB
+	mu    sync.RWMutex
+	stmts map[string]*sql.Stmt
+}
+
+func newCachedQuerier(db *sql.DB) *cachedQuerier {
+	return &cachedQuerier{db: db, stmts: make(map[string]*sql.Stmt, 32)}
+}
+
+func (c *cachedQuerier) stmt(ctx context.Context, query string) (*sql.Stmt, error) {
+	c.mu.RLock()
+	st := c.stmts[query]
+	c.mu.RUnlock()
+	if st != nil {
+		return st, nil
+	}
+	prepared, err := c.db.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if existing := c.stmts[query]; existing != nil {
+		c.mu.Unlock()
+		_ = prepared.Close()
+		return existing, nil
+	}
+	c.stmts[query] = prepared
+	c.mu.Unlock()
+	return prepared, nil
+}
+
+func (c *cachedQuerier) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	st, err := c.stmt(ctx, query)
+	if err != nil {
+		return c.db.ExecContext(ctx, query, args...)
+	}
+	return st.ExecContext(ctx, args...)
+}
+
+func (c *cachedQuerier) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	st, err := c.stmt(ctx, query)
+	if err != nil {
+		return c.db.QueryContext(ctx, query, args...)
+	}
+	return st.QueryContext(ctx, args...)
+}
+
+func (c *cachedQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	st, err := c.stmt(ctx, query)
+	if err != nil {
+		return c.db.QueryRowContext(ctx, query, args...)
+	}
+	return st.QueryRowContext(ctx, args...)
+}
+
 type Store struct {
 	db *database.DB // nil when bound to a transaction
 	q  querier
@@ -33,7 +90,7 @@ type Store struct {
 
 // New returns a Store over db.
 func New(db *database.DB) *Store {
-	return &Store{db: db, q: db.SQL()}
+	return &Store{db: db, q: newCachedQuerier(db.SQL())}
 }
 
 // WithTx runs fn with a transaction-bound Store: every repository call
@@ -107,7 +164,7 @@ func queryList[T any](ctx context.Context, q querier, op string, scan func(rowSc
 		return nil, fmt.Errorf("store: %s: %w", op, err)
 	}
 	defer func() { _ = rows.Close() }()
-	out := []T{}
+	out := make([]T, 0, 16)
 	for rows.Next() {
 		v, err := scan(rows)
 		if err != nil {

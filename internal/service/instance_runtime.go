@@ -241,21 +241,34 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		UserDataDir:      inst.UserDataDir,
 		StartedAt:        time.Now().Format(time.RFC3339),
 	}
-	// Persist under rtMu, serialized against watchProcess so an already-exited
-	// process is never written back as running.
+	// Pre-check exit under rtMu, then commit runtime+status atomically outside rtMu
+	// so SQLite fsync/busy_timeout never stalls concurrent status readers.
 	s.rtMu.Lock()
 	if w.exited || processExited(proc) {
 		s.rtMu.Unlock()
 		return abort(fmt.Errorf("浏览器启动后立即退出"))
 	}
-	if err := s.store.UpsertInstanceRuntime(c, rt); err != nil {
-		s.rtMu.Unlock()
+	s.rtMu.Unlock()
+
+	if err := s.store.WithTx(c, func(tx *store.Store) error {
+		if err := tx.UpsertInstanceRuntime(c, rt); err != nil {
+			return err
+		}
+		return tx.SetInstanceStatus(c, id, model.StatusRunning)
+	}); err != nil {
 		return abort(fmt.Errorf("保存运行状态失败：%w", err))
 	}
-	if err := s.store.SetInstanceStatus(c, id, model.StatusRunning); err != nil {
-		_ = s.store.DeleteInstanceRuntime(c, id)
+
+	s.rtMu.Lock()
+	if w.exited || processExited(proc) {
 		s.rtMu.Unlock()
-		return abort(fmt.Errorf("保存运行状态失败：%w", err))
+		_ = s.store.WithTx(c, func(tx *store.Store) error {
+			if err := tx.DeleteInstanceRuntime(c, id); err != nil {
+				return err
+			}
+			return tx.SetInstanceStatus(c, id, model.StatusStopped)
+		})
+		return abort(fmt.Errorf("浏览器启动后立即退出"))
 	}
 	w.persisted = true
 	delete(s.transient, id)
@@ -314,16 +327,20 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	}
 	// From here the watcher owns exit cleanup and clears StatusStopping before
 	// closing w.done; only revert stopAsked/transient on timeout if !w.exited.
-	_ = w.proc.CloseGracefully(closeTimeout)
+	closeErr := w.proc.CloseGracefully(closeTimeout)
 	finish := func() error {
 		op.Step("关闭浏览器", logging.StatusSuccess, nil)
 		s.log.Info("browser instance stopped", "id", id, "pid", w.proc.PID())
 		return nil
 	}
-	select {
-	case <-w.done:
-		return finish()
-	case <-time.After(stopConfirmTimeout):
+	if !errors.Is(closeErr, runner.ErrNoWindow) {
+		timer := time.NewTimer(stopConfirmTimeout)
+		defer timer.Stop()
+		select {
+		case <-w.done:
+			return finish()
+		case <-timer.C:
+		}
 	}
 	select {
 	case <-w.done:

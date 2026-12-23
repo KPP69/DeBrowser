@@ -77,6 +77,7 @@ export default function BookmarksPage() {
   const editExcludedFolderIds = useMemo(() => (editNode ? descendantIds(nodes, editNode.id) : null), [nodes, editNode]);
 
   const onDropRow = async (target: { id: string; kind: string; name: string; parentId?: string | null }, position: "before" | "into" | "after") => {
+    if (busy) { setDragId(null); return; }
     const dragged = nodes.find((n) => n.id === dragId);
     setDragId(null);
     if (!dragged || dragged.id === target.id) return;

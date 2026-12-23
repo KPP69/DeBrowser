@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 /** @jsxRuntime automatic */
 import { AppWindow, Pencil, Play, Square, Trash2 } from "lucide-react";
 import { ACTIVE_STATUSES, STATUS_LABEL } from "../../pages/instancesLogic";
@@ -54,7 +55,7 @@ export default function InstanceTable({
   onEdit,
   onDelete,
 }: InstanceTableProps) {
-  const bindingMap = new Map(proxyBindings.map((b) => [b.instanceId, b]));
+  const bindingMap = useMemo(() => new Map(proxyBindings.map((b) => [b.instanceId, b])), [proxyBindings]);
   return (
     <SurfaceCard padding="none" className="min-h-0 flex-1 overflow-auto">
       {loading ? (

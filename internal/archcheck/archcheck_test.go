@@ -2078,3 +2078,70 @@ export function Demo() {
 		}
 	})
 }
+
+// TestFrontendInstanceStatusMatchesBackendModel locks the cross-layer enum contract
+// between internal/model/model.go (InstanceStatus constants) and
+// frontend/src/pages/instancesLogic.ts (STATUS_LABEL keys) so neither side can drift.
+func TestFrontendInstanceStatusMatchesBackendModel(t *testing.T) {
+	root := repoRoot(t)
+	modelBytes, err := os.ReadFile(filepath.Join(root, "internal", "model", "model.go"))
+	if err != nil {
+		t.Fatalf("read model.go: %v", err)
+	}
+	feBytes, err := os.ReadFile(filepath.Join(root, "frontend", "src", "pages", "instancesLogic.ts"))
+	if err != nil {
+		t.Fatalf("read instancesLogic.ts: %v", err)
+	}
+	reStatus := regexp.MustCompile(`Status[A-Za-z]+\s+InstanceStatus\s*=\s*"([a-z]+)"`)
+	matches := reStatus.FindAllStringSubmatch(string(modelBytes), -1)
+	if len(matches) < 5 {
+		t.Fatalf("expected >= 5 InstanceStatus constants in model.go, found %d", len(matches))
+	}
+	feText := string(feBytes)
+	labelIdx := strings.Index(feText, "export const STATUS_LABEL")
+	if labelIdx < 0 {
+		t.Fatalf("STATUS_LABEL not found in instancesLogic.ts")
+	}
+	labelBlock := feText[labelIdx:]
+	if end := strings.Index(labelBlock, "};"); end > 0 {
+		labelBlock = labelBlock[:end+2]
+	}
+	for _, m := range matches {
+		status := m[1]
+		if !strings.Contains(labelBlock, status+":") && !strings.Contains(labelBlock, `"`+status+`":`) {
+			t.Errorf("backend InstanceStatus %q missing from frontend STATUS_LABEL in instancesLogic.ts", status)
+		}
+	}
+}
+
+// TestFrontendDialogsHaveAccessibleName ensures no <Modal hideTitle omits a non-empty
+// accessible title and no fixed inset-0 overlay drawer omits role="dialog" / DialogLayer.
+func TestFrontendDialogsHaveAccessibleName(t *testing.T) {
+	root := repoRoot(t)
+	srcDir := filepath.Join(root, "frontend", "src")
+	emptyHideTitle := regexp.MustCompile(`title=""[\s\S]{0,80}hideTitle|hideTitle[\s\S]{0,80}title=""`)
+	err := filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".tsx") {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		text := string(data)
+		rel, _ := filepath.Rel(root, path)
+		if emptyHideTitle.MatchString(text) {
+			t.Errorf("%s: <Modal hideTitle> must still pass a non-empty accessible title", filepath.ToSlash(rel))
+		}
+		if strings.Contains(text, `fixed inset-0`) &&
+			!strings.Contains(text, `role="dialog"`) &&
+			!strings.Contains(text, `DialogLayer`) &&
+			!strings.Contains(text, `Modal.tsx`) {
+			t.Errorf("%s: fixed inset-0 overlay must expose role=\"dialog\" or use DialogLayer/Modal", filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk frontend/src: %v", err)
+	}
+}

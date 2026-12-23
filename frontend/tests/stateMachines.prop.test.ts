@@ -1,3 +1,5 @@
+import { isCoreStarting, coreToggleMeta, isCoreToggleDisabled, describeCoreStatus, coreStatusTone } from "../src/pages/proxyLogic.ts";
+import { checkSelectedSyncInstances } from "../src/pages/bookmarksLogic.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createLayerStack, createSeqGuard } from "../src/lib/seqGuard.ts";
@@ -475,6 +477,105 @@ test("summarizeBatchSelection is strictly equivalent to planBatch across random 
       // Sanity: running instances cannot be started or deleted; stopped/error cannot be stopped
       assert.ok(summary.canStartCount + summary.canStopCount <= summary.selectedCount);
       assert.ok(summary.canDeleteCount + summary.canStopCount <= summary.selectedCount);
+    }
+  }
+});
+
+test("Proxy core toggle & status tone exhaustive state matrix across all (status, localStarting, localStopping, busy) combinations", () => {
+  const bools = [false, true];
+  const busyKinds: (string | null)[] = [null, "core", "refresh", "other"];
+  const messages = ["", "core failed"];
+
+  // Null status must always disable toggle and return neutral tone.
+  for (const busy of busyKinds) {
+    for (const localStarting of bools) {
+      for (const localStopping of bools) {
+        assert.equal(isCoreToggleDisabled(busy, null, localStarting, localStopping), true);
+        const desc = describeCoreStatus(null, localStarting);
+        assert.ok(desc.summary.length > 0);
+      }
+    }
+  }
+
+  for (const running of bools) {
+    for (const starting of bools) {
+      for (const localStarting of bools) {
+        for (const localStopping of bools) {
+          for (const busy of busyKinds) {
+            for (const message of messages) {
+              const status = {
+                running,
+                starting,
+                version: "1.19.0",
+                message,
+              };
+              const effStarting = isCoreStarting(status, localStarting);
+              assert.equal(effStarting, localStarting || starting);
+
+              const meta = coreToggleMeta(status, localStarting);
+              assert.ok(meta.buttonLabel.length > 0 && meta.action.length > 0 && meta.errorPrefix.length > 0);
+              if (effStarting) {
+                assert.equal(meta.isStop, true);
+                assert.equal(meta.action, "proxy.core_stop");
+              } else if (running) {
+                assert.equal(meta.isStop, true);
+                assert.equal(meta.action, "proxy.core_stop");
+              } else {
+                assert.equal(meta.isStop, false);
+                assert.equal(meta.action, "proxy.core_start");
+              }
+
+              const disabled = isCoreToggleDisabled(busy, status, localStarting, localStopping);
+              if (effStarting) {
+                // In-flight StartCore can be cancelled once while busy==="core", unless already stopping.
+                const expected = localStopping || (busy !== null && busy !== "core");
+                assert.equal(disabled, expected);
+              } else {
+                assert.equal(disabled, busy !== null);
+              }
+
+              const desc = describeCoreStatus(status, localStarting);
+              assert.ok(desc.summary.length > 0);
+              const tone = coreStatusTone(status, localStarting);
+              assert.ok(["ok", "accent", "danger", "neutral"].includes(tone));
+              if (effStarting) assert.equal(tone, "accent");
+              else if (running) assert.equal(tone, "ok");
+              else if (message) assert.equal(tone, "danger");
+              else assert.equal(tone, "neutral");
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test("Bookmarks sync gate property: never returns ready when any selected instance is running or unknown", () => {
+  const statuses = ["stopped", "running", "starting", "stopping", "unknown", "error"] as const;
+  for (const seed of SEEDS) {
+    const rand = mulberry32(seed);
+    for (let trial = 0; trial < 80; trial++) {
+      const n = 1 + Math.floor(rand() * 8);
+      const instances = Array.from({ length: n }, (_, i) => ({
+        id: `inst-${i}`,
+        name: `实例${i}`,
+        status: statuses[Math.floor(rand() * statuses.length)],
+      }));
+      const selected = new Set<string>();
+      for (const inst of instances) {
+        if (rand() < 0.6) selected.add(inst.id);
+      }
+      const res = checkSelectedSyncInstances(instances as any, selected);
+      const selInsts = instances.filter((i) => selected.has(i.id));
+      const hasUnknown = selInsts.some((i) => i.status === "unknown");
+      const hasActive = selInsts.some((i) => i.status === "running" || i.status === "starting" || i.status === "stopping");
+      if (hasUnknown) {
+        assert.equal(res.kind, "blocked");
+      } else if (hasActive) {
+        assert.equal(res.kind, "confirm");
+      } else {
+        assert.equal(res.kind, "ready");
+      }
     }
   }
 });

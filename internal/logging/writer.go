@@ -234,8 +234,13 @@ func (w *categoryWriter) writeInternal(p []byte) (int, error, func()) {
 		return n, err, w.onRoll
 	}
 	if w.writes%128 == 0 {
-		w.enforceLocked()
-		return n, err, w.onThreshold
+		onThresh := w.onThreshold
+		return n, err, func() {
+			w.enforceRetention()
+			if onThresh != nil {
+				onThresh()
+			}
+		}
 	}
 	return n, err, nil
 }
@@ -253,6 +258,23 @@ func (w *categoryWriter) enforceLocked() {
 		if f.date.Before(cutoff) {
 			w.removeLocked(f)
 		}
+	}
+}
+
+// enforceRetention runs day retention without holding w.mu across os.ReadDir/os.Stat,
+// re-acquiring w.mu briefly only to guard against removing the active file.
+func (w *categoryWriter) enforceRetention() {
+	files := w.scanLocked()
+	cutoff := dayOf(w.now()).AddDate(0, 0, -(w.policy.RetentionDays - 1))
+	for _, f := range files {
+		if !f.date.Before(cutoff) {
+			continue
+		}
+		w.mu.Lock()
+		if f.name != w.curName {
+			w.removeLocked(f)
+		}
+		w.mu.Unlock()
 	}
 }
 

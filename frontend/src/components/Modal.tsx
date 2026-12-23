@@ -83,7 +83,9 @@ export function useDialogBehavior(
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
-      previous?.focus?.();
+      if (previous && previous.isConnected && !document.activeElement?.closest?.('[role="dialog"]')) {
+        previous.focus?.();
+      }
     };
   }, [open, containerRef]);
 }
@@ -147,6 +149,7 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={hideTitle ? undefined : titleId}
+          aria-label={hideTitle ? (title || undefined) : undefined}
         className="w-full max-w-md rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl"
       >
         {!hideTitle && <h3 id={titleId} className="text-base font-semibold">{title}</h3>}
@@ -247,20 +250,3 @@ export function ConfirmDialog({
   );
 }
 
-export function Dialog({
-  open,
-  onClose,
-  onSubmit,
-  children,
-}: {
-  open: boolean;
-  onClose: () => void;
-  onSubmit?: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <Modal open={open} title="" hideTitle onClose={onClose} onSubmit={onSubmit}>
-      {children}
-    </Modal>
-  );
-}

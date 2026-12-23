@@ -73,8 +73,7 @@ func containsFoldASCII(s, needle string) bool {
 	return false
 }
 
-func isSensitiveMetaKey(key string) bool {
-	lk := toLowerASCII(key)
+func isSensitiveMetaKeyLower(lk string) bool {
 	for _, part := range sensitiveMetaKeyParts {
 		if strings.Contains(lk, part) {
 			return true
@@ -83,27 +82,35 @@ func isSensitiveMetaKey(key string) bool {
 	return false
 }
 
+func isSensitiveMetaKey(key string) bool {
+	return isSensitiveMetaKeyLower(toLowerASCII(key))
+}
+
 // isPathLike avoids redacting long slash-separated filesystem paths (such as
 // /home/user/projects/DeBrowser/data/profiles/inst1) as base64 tokens.
 func isPathLike(tok string) bool {
 	if strings.ContainsAny(tok, "+=") {
 		return false
 	}
-	parts := strings.Split(tok, "/")
-	if len(parts) < 4 {
-		return false
-	}
 	nonEmpty := 0
-	for _, p := range parts {
-		if p == "" {
-			continue
-		}
-		nonEmpty++
-		if len(p) > 20 {
-			return false
+	segStart := 0
+	slashes := 0
+	for i := 0; i <= len(tok); i++ {
+		if i == len(tok) || tok[i] == '/' {
+			if i < len(tok) {
+				slashes++
+			}
+			segLen := i - segStart
+			if segLen > 0 {
+				if segLen > 20 {
+					return false
+				}
+				nonEmpty++
+			}
+			segStart = i + 1
 		}
 	}
-	return nonEmpty >= 4
+	return slashes >= 3 && nonEmpty >= 4
 }
 
 // isLikelyBasicCredential rejects plain all-lowercase English words after
@@ -132,8 +139,46 @@ func isLikelyBasicCredential(tok string) bool {
 	return hasUpper && hasLower
 }
 
+func isTokenByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+		c == '+' || c == '/' || c == '=' || c == '_' || c == '-'
+}
+
+func hasLongTokenRun(s string) bool {
+	run := 0
+	for i := 0; i < len(s); i++ {
+		if isTokenByte(s[i]) {
+			run++
+			if run >= 48 {
+				return true
+			}
+		} else {
+			if len(s)-i-1 < 48 {
+				return false
+			}
+			run = 0
+		}
+	}
+	return false
+}
+
+// kvSecretStems is an exact superset of the key stems matched by kvSecretRe;
+// pre-gating avoids running the multi-branch regex on clean log lines containing ':'.
+var kvSecretStems = [...]string{
+	"auth", "pass", "pwd", "secret", "token", "key", "cookie", "cred", "session",
+}
+
+func hasKVSecretKeyword(s string) bool {
+	for _, stem := range kvSecretStems {
+		if containsFoldASCII(s, stem) {
+			return true
+		}
+	}
+	return false
+}
+
 func scrubLongTokens(s string) string {
-	if len(s) < 48 {
+	if len(s) < 48 || !hasLongTokenRun(s) {
 		return s
 	}
 	return longTokenRe.ReplaceAllStringFunc(s, func(tok string) string {
@@ -167,7 +212,7 @@ func scrubCredentials(s string) string {
 			return m
 		})
 	}
-	if strings.ContainsAny(s, ":=") {
+	if strings.ContainsAny(s, ":=") && hasKVSecretKeyword(s) {
 		s = kvSecretRe.ReplaceAllString(s, "${1}=***")
 	}
 	if len(s) >= 15 && containsFoldASCII(s, "bearer") {
@@ -208,7 +253,7 @@ func truncateUTF8(s string, maxBytes int) string {
 // smuggle credentials into logs.
 func sanitizeAttr(a slog.Attr) (slog.Attr, bool) {
 	key := toLowerASCII(a.Key)
-	if deniedAttrKeys[key] || isSensitiveMetaKey(key) {
+	if deniedAttrKeys[key] || isSensitiveMetaKeyLower(key) {
 		return slog.Attr{}, false
 	}
 	v := a.Value.Resolve()
@@ -254,12 +299,17 @@ func (h *guardHandler) Enabled(ctx context.Context, level slog.Level) bool {
 
 func (h *guardHandler) Handle(ctx context.Context, r slog.Record) error {
 	clean := slog.NewRecord(r.Time, r.Level, scrubCredentials(r.Message), r.PC)
+	var stackBuf [8]slog.Attr
+	kept := stackBuf[:0]
 	r.Attrs(func(a slog.Attr) bool {
 		if sa, ok := sanitizeAttr(a); ok {
-			clean.AddAttrs(sa)
+			kept = append(kept, sa)
 		}
 		return true
 	})
+	if len(kept) > 0 {
+		clean.AddAttrs(kept...)
+	}
 	return h.next.Handle(ctx, clean)
 }
 

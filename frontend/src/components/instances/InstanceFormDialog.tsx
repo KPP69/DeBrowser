@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 import { useEffect, useMemo, useState } from "react";
-import { Dialog, ModalFooter } from "../Modal";
+import { Modal, ModalFooter } from "../Modal";
 import ProxyNodePicker from "../ProxyNodePicker";
 import { inputCls, labelCls } from "../../lib/uiStyles";
 import ProfileFileField from "./ProfileFileField";
@@ -115,9 +115,14 @@ export default function InstanceFormDialog({
       : null;
 
   return (
-    <Dialog open onClose={onClose} onSubmit={() => { if (!busy) void submit(); }}>
-      <h3 className="text-base font-semibold">{editing ? "编辑实例" : "新建实例"}</h3>
-      <div className="mt-4 space-y-3">
+    <Modal
+      open
+      title={editing ? "编辑实例" : "新建实例"}
+      onClose={onClose}
+      onSubmit={() => { if (!busy) void submit(); }}
+      footer={<ModalFooter cancelDisabled={false} submitDisabled={busy} submitLabel="保存" onCancel={onCancel} onSubmit={() => void submit()} />}
+    >
+      <div className="space-y-3">
         <div>
           <label className={labelCls}>实例名称</label>
           <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：工作号" />
@@ -174,9 +179,6 @@ export default function InstanceFormDialog({
         />
         {error && <p className="text-sm text-(--danger)">{error}</p>}
       </div>
-      <div className="mt-5 flex justify-end gap-2">
-        <ModalFooter cancelDisabled={false} submitDisabled={busy} submitLabel="保存" onCancel={onCancel} onSubmit={() => void submit()} />
-      </div>
-    </Dialog>
+    </Modal>
   );
 }

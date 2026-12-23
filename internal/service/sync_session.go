@@ -39,6 +39,7 @@ type syncSession struct {
 	masterClient *cdp.Client
 	masterTrack  *pageTracker
 	activeTarget string
+	visibleGen   uint64
 
 	followersMu     sync.RWMutex
 	followers       map[string]*followerWorker
@@ -280,18 +281,39 @@ func (sess *syncSession) refreshActive() {
 	if track == nil {
 		return
 	}
-	active, visibleCount := track.visibleState()
-	if visibleCount != 1 {
-		sess.setSystemPause("target", true)
+	active, visibleCount, gen := track.visibleStateGen()
+	sess.mu.Lock()
+	if gen < sess.visibleGen {
+		sess.mu.Unlock()
 		return
 	}
-	sess.setSystemPause("target", false)
-	sess.mu.Lock()
+	sess.visibleGen = gen
+	wasPaused := sess.pausedLocked()
+	if visibleCount != 1 {
+		if sess.systemPauses == nil {
+			sess.systemPauses = map[string]bool{}
+		}
+		sess.systemPauses["target"] = true
+		nowPaused := sess.pausedLocked()
+		sess.mu.Unlock()
+		if !wasPaused && nowPaused {
+			sess.forEachFollower(func(w *followerWorker) { w.requestPurgeAndRelease() })
+		}
+		if wasPaused != nowPaused && sess.onChange != nil {
+			sess.onChange()
+		}
+		return
+	}
+	delete(sess.systemPauses, "target")
+	nowPaused := sess.pausedLocked()
 	changed := active != sess.activeTarget
 	if changed {
 		sess.activeTarget = active
 	}
 	sess.mu.Unlock()
+	if wasPaused != nowPaused && sess.onChange != nil {
+		sess.onChange()
+	}
 	if !changed {
 		return
 	}

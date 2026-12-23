@@ -148,15 +148,26 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 			return
 		}
 		s.rtMu.Lock()
-		if s.procs[rt.InstanceID] != nil || s.transient[rt.InstanceID] != "" || s.unverified[rt.InstanceID] == unverifiedSession {
-			s.rtMu.Unlock()
+		skip := s.procs[rt.InstanceID] != nil || s.transient[rt.InstanceID] != "" || s.unverified[rt.InstanceID] == unverifiedSession
+		s.rtMu.Unlock()
+		if skip {
 			return
 		}
-		_ = s.store.DeleteInstanceRuntime(c, rt.InstanceID)
+		if err := s.store.DeleteInstanceRuntime(c, rt.InstanceID); err != nil {
+			s.log.Warn("failed to delete orphan instance runtime", "id", rt.InstanceID, "err", err)
+			return
+		}
+		s.rtMu.Lock()
 		if s.unverified[rt.InstanceID] == unverifiedStartup {
 			delete(s.unverified, rt.InstanceID)
 		}
 		s.rtMu.Unlock()
+		return
+	}
+	s.rtMu.Lock()
+	alreadyActive := s.procs[inst.ID] != nil || s.transient[inst.ID] != "" || s.unverified[inst.ID] == unverifiedSession
+	s.rtMu.Unlock()
+	if alreadyActive {
 		return
 	}
 	outcome, proc, cdpPort := s.verifyRecordedProcess(rt)
@@ -171,18 +182,29 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		delete(s.unverified, inst.ID)
 		s.procs[inst.ID] = w
 		s.rtMu.Unlock()
-		_ = s.store.SetInstanceStatus(c, inst.ID, model.StatusRunning)
+		if err := s.store.SetInstanceStatus(c, inst.ID, model.StatusRunning); err != nil {
+			s.log.Warn("failed to persist running status during reconciliation", "id", inst.ID, "err", err)
+		}
 		s.startWatch(inst.ID, w)
 		s.noteReconcile(inst.ID, "启动时重新识别运行中的实例", logging.StatusSuccess, "")
 		s.log.Info("re-attached to running browser instance", "id", inst.ID, "pid", rt.PID, "cdpPort", cdpPort)
 	case verifyGone, verifyNotOurs:
 		s.rtMu.Lock()
-		if s.procs[inst.ID] != nil || s.transient[inst.ID] != "" || s.unverified[inst.ID] == unverifiedSession {
-			s.rtMu.Unlock()
+		skip := s.procs[inst.ID] != nil || s.transient[inst.ID] != "" || s.unverified[inst.ID] == unverifiedSession
+		s.rtMu.Unlock()
+		if skip {
 			return
 		}
-		_ = s.store.DeleteInstanceRuntime(c, rt.InstanceID)
-		_ = s.store.SetInstanceStatus(c, inst.ID, model.StatusStopped)
+		if err := s.store.WithTx(c, func(tx *store.Store) error {
+			if err := tx.DeleteInstanceRuntime(c, rt.InstanceID); err != nil {
+				return err
+			}
+			return tx.SetInstanceStatus(c, inst.ID, model.StatusStopped)
+		}); err != nil {
+			s.log.Warn("failed to clear instance runtime during reconciliation", "id", inst.ID, "err", err)
+			return
+		}
+		s.rtMu.Lock()
 		if s.unverified[inst.ID] == unverifiedStartup {
 			delete(s.unverified, inst.ID)
 		}
@@ -224,13 +246,11 @@ func (s *InstanceService) tryRecoverUnverified(c context.Context, id string) {
 
 // effectiveStatus overlays in-memory runtime truth (transient -> procs -> unverified)
 // onto the persisted status.
-func (s *InstanceService) effectiveStatus(inst model.Instance) model.InstanceStatus {
-	s.rtMu.Lock()
-	defer s.rtMu.Unlock()
-	if t, ok := s.transient[inst.ID]; ok {
+func (s *InstanceService) effectiveStatusLocked(inst model.Instance) model.InstanceStatus {
+	if t := s.transient[inst.ID]; t != "" {
 		return t
 	}
-	if _, ok := s.procs[inst.ID]; ok {
+	if s.procs[inst.ID] != nil {
 		return model.StatusRunning
 	}
 	if s.unverified[inst.ID] != 0 {
@@ -239,18 +259,16 @@ func (s *InstanceService) effectiveStatus(inst model.Instance) model.InstanceSta
 	return inst.Status
 }
 
+func (s *InstanceService) effectiveStatus(inst model.Instance) model.InstanceStatus {
+	s.rtMu.Lock()
+	defer s.rtMu.Unlock()
+	return s.effectiveStatusLocked(inst)
+}
+
 func (s *InstanceService) applyEffectiveStatuses(list []model.Instance) {
 	s.rtMu.Lock()
 	defer s.rtMu.Unlock()
 	for i := range list {
-		id := list[i].ID
-		switch {
-		case s.transient[id] != "":
-			list[i].Status = s.transient[id]
-		case s.procs[id] != nil:
-			list[i].Status = model.StatusRunning
-		case s.unverified[id] != 0:
-			list[i].Status = model.StatusUnknown
-		}
+		list[i].Status = s.effectiveStatusLocked(list[i])
 	}
 }

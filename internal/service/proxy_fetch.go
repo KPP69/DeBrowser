@@ -36,7 +36,7 @@ func unwrapURLErr(err error) error {
 var awsIPv6IMDS = net.ParseIP("fd00:ec2::254")
 
 func isDisallowedSubscriptionIP(ip net.IP) bool {
-	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.Equal(awsIPv6IMDS)
+	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || ip.Equal(awsIPv6IMDS)
 }
 
 func checkSubscriptionRedirect(req *http.Request, via []*http.Request) error {

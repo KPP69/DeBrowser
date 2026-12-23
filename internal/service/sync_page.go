@@ -32,10 +32,11 @@ type pageTracker struct {
 	// Runtime.addBinding is registered globally so post-navigation contexts stay
 	// bound, and onBindingCalled admits only contexts in isoCtx so main-world
 	// page scripts cannot forge events.
-	isoCtx    map[string]map[int]bool
-	attaching map[string]*attachCall
-	ready     map[string]bool
-	visible   map[string]bool
+	isoCtx     map[string]map[int]bool
+	attaching  map[string]*attachCall
+	ready      map[string]bool
+	visible    map[string]bool
+	visibleGen uint64
 
 	log *slog.Logger
 }
@@ -74,15 +75,7 @@ func (t *pageTracker) Session(targetID string) (string, bool) {
 }
 
 func (t *pageTracker) targetOfSessionLocked(sessionID string) string {
-	if tid, ok := t.bySession[sessionID]; ok {
-		return tid
-	}
-	for id, sid := range t.sessions {
-		if sid == sessionID {
-			return id
-		}
-	}
-	return ""
+	return t.bySession[sessionID]
 }
 
 func (t *pageTracker) TargetOfSession(sessionID string) (string, bool) {
@@ -120,6 +113,11 @@ func (t *pageTracker) VisibleTarget() string {
 }
 
 func (t *pageTracker) visibleState() (string, int) {
+	id, count, _ := t.visibleStateGen()
+	return id, count
+}
+
+func (t *pageTracker) visibleStateGen() (string, int, uint64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	found := ""
@@ -133,9 +131,9 @@ func (t *pageTracker) visibleState() (string, int) {
 		}
 	}
 	if count != 1 {
-		return "", count
+		return "", count, t.visibleGen
 	}
-	return found, count
+	return found, count, t.visibleGen
 }
 
 func (t *pageTracker) mainFrameOf(targetID string) string {
@@ -155,7 +153,10 @@ func (t *pageTracker) Forget(targetID string) string {
 	delete(t.sessions, targetID)
 	delete(t.mainFrames, targetID)
 	delete(t.ready, targetID)
-	delete(t.visible, targetID)
+	if _, had := t.visible[targetID]; had {
+		delete(t.visible, targetID)
+		t.visibleGen++
+	}
 	return sid
 }
 

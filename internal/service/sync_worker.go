@@ -15,12 +15,18 @@ import (
 type syncQueue struct {
 	mu     sync.Mutex
 	items  []PageEvent
+	head   int
+	count  int
 	cap    int
 	notify chan struct{}
 }
 
 func newSyncQueue(capacity int) *syncQueue {
-	return &syncQueue{cap: capacity, notify: make(chan struct{}, 1)}
+	return &syncQueue{
+		items:  make([]PageEvent, capacity),
+		cap:    capacity,
+		notify: make(chan struct{}, 1),
+	}
 }
 
 func (q *syncQueue) signal() {
@@ -33,8 +39,9 @@ func (q *syncQueue) signal() {
 func (q *syncQueue) push(ev PageEvent) (overflow bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if n := len(q.items); n > 0 {
-		last := &q.items[n-1]
+	if q.count > 0 {
+		lastIdx := (q.head + q.count - 1) % q.cap
+		last := &q.items[lastIdx]
 		if ev.Kind == "pointermove" && last.Kind == "pointermove" && last.Source == ev.Source {
 			*last = ev
 			return false
@@ -46,10 +53,12 @@ func (q *syncQueue) push(ev PageEvent) (overflow bool) {
 			return false
 		}
 	}
-	if len(q.items) >= q.cap {
+	if q.count >= q.cap {
 		return ev.IsCritical()
 	}
-	q.items = append(q.items, ev)
+	tail := (q.head + q.count) % q.cap
+	q.items[tail] = ev
+	q.count++
 	q.signal()
 	return false
 }
@@ -57,14 +66,15 @@ func (q *syncQueue) push(ev PageEvent) (overflow bool) {
 func (q *syncQueue) tryPop() (PageEvent, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if len(q.items) == 0 {
+	if q.count == 0 {
 		return PageEvent{}, false
 	}
-	ev := q.items[0]
-	q.items[0] = PageEvent{}
-	q.items = q.items[1:]
-	if len(q.items) == 0 {
-		q.items = q.items[:0]
+	ev := q.items[q.head]
+	q.items[q.head] = PageEvent{}
+	q.head = (q.head + 1) % q.cap
+	q.count--
+	if q.count == 0 {
+		q.head = 0
 	}
 	return ev, true
 }
@@ -73,22 +83,29 @@ func (q *syncQueue) notifyCh() <-chan struct{} { return q.notify }
 
 func (q *syncQueue) clear() {
 	q.mu.Lock()
-	clear(q.items)
-	q.items = q.items[:0]
+	for i := 0; i < q.count; i++ {
+		q.items[(q.head+i)%q.cap] = PageEvent{}
+	}
+	q.head = 0
+	q.count = 0
 	q.mu.Unlock()
 }
 
 func (q *syncQueue) clearNonClose() {
 	q.mu.Lock()
-	dst := q.items[:0]
-	for _, ev := range q.items {
+	kept := 0
+	for i := 0; i < q.count; i++ {
+		idx := (q.head + i) % q.cap
+		ev := q.items[idx]
+		q.items[idx] = PageEvent{}
 		if ev.Kind == "targetclosed" {
-			dst = append(dst, ev)
+			q.items[kept] = ev
+			kept++
 		}
 	}
-	clear(q.items[len(dst):])
-	q.items = dst
-	hasItems := len(q.items) > 0
+	q.head = 0
+	q.count = kept
+	hasItems := q.count > 0
 	q.mu.Unlock()
 	if hasItems {
 		q.signal()
@@ -98,7 +115,7 @@ func (q *syncQueue) clearNonClose() {
 func (q *syncQueue) len() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return len(q.items)
+	return q.count
 }
 
 type targetInputs struct {

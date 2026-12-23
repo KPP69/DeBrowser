@@ -3,7 +3,7 @@
 // component only renders the form (prefix, count, kernel) with
 // its live name preview.
 /** @jsxRuntime automatic */
-import { Dialog, ModalFooter } from "../Modal";
+import { Modal, ModalFooter } from "../Modal";
 import { inputCls, labelCls } from "../../lib/uiStyles";
 
 export interface BatchCreateState {
@@ -42,9 +42,14 @@ export default function BatchCreateDialog({
 }: BatchCreateDialogProps) {
   if (!batchCreate) return null;
   return (
-    <Dialog open onClose={onClose} onSubmit={onSubmit}>
-      <h3 className="text-base font-semibold">批量创建实例</h3>
-      <div className="mt-4 space-y-3">
+    <Modal
+      open
+      title="批量创建实例"
+      onClose={onClose}
+      onSubmit={onSubmit}
+      footer={<ModalFooter busy={busy} submitLabel="创建" onCancel={onCancel} onSubmit={onSubmit} />}
+    >
+      <div className="space-y-3">
         <div>
           <label className={labelCls}>实例名称前缀（必填）</label>
           <input
@@ -97,9 +102,6 @@ export default function BatchCreateDialog({
         </div>
         {error && <p className="text-sm text-(--danger)">{error}</p>}
       </div>
-      <div className="mt-5 flex justify-end gap-2">
-        <ModalFooter busy={busy} submitLabel="创建" onCancel={onCancel} onSubmit={onSubmit} />
-      </div>
-    </Dialog>
+    </Modal>
   );
 }

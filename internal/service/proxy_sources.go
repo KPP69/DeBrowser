@@ -19,9 +19,15 @@ import (
 const proxyMaxSourceBytes = 32 << 20
 
 func readBoundedSourceFile(path string, maxBytes int64) ([]byte, error) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, fmt.Errorf("读取文件失败：%w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("拒绝读取符号链接文件")
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("只能导入普通配置文件")
 	}
 	if info.Size() > maxBytes {
 		return nil, fmt.Errorf("选择的文件过大（上限 %d MB）", maxBytes>>20)
@@ -31,6 +37,13 @@ func readBoundedSourceFile(path string, maxBytes int64) ([]byte, error) {
 		return nil, fmt.Errorf("读取文件失败：%w", err)
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("读取文件失败：%w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("只能导入普通配置文件")
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取文件失败：%w", err)

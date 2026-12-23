@@ -12,6 +12,7 @@ import (
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/runner"
+	"github.com/KPP69/DeBrowser/internal/store"
 )
 
 func processExited(p runner.Process) bool {
@@ -106,13 +107,17 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 			c, cancel = ctx()
 		}
 		defer cancel()
-		_ = s.store.DeleteInstanceRuntime(c, instanceID)
 		code := w.proc.ExitCode()
 		status, action, recStatus := model.StatusStopped, "浏览器进程已退出", logging.StatusSuccess
 		if code != 0 && !stopAsked {
 			status, action, recStatus = model.StatusError, "浏览器进程异常退出", logging.StatusFailed
 		}
-		_ = s.store.SetInstanceStatus(c, instanceID, status)
+		_ = s.store.WithTx(c, func(tx *store.Store) error {
+			if err := tx.DeleteInstanceRuntime(c, instanceID); err != nil {
+				return err
+			}
+			return tx.SetInstanceStatus(c, instanceID, status)
+		})
 		s.clearUnverifiedMark(instanceID)
 		if s.Auditor != nil {
 			s.Auditor.RecordRuntime("浏览器实例", action, recStatus, map[string]string{
@@ -172,11 +177,13 @@ func (s *InstanceService) holdUnconfirmedInstance(c context.Context, inst model.
 		UserDataDir:      inst.UserDataDir,
 		StartedAt:        time.Now().Format(time.RFC3339),
 	}
-	if err := s.store.UpsertInstanceRuntime(c, rt); err != nil {
+	if err := s.store.WithTx(c, func(tx *store.Store) error {
+		if err := tx.UpsertInstanceRuntime(c, rt); err != nil {
+			return err
+		}
+		return tx.SetInstanceStatus(c, inst.ID, model.StatusRunning)
+	}); err != nil {
 		return fmt.Errorf("运行记录写入失败：%w", err)
-	}
-	if err := s.store.SetInstanceStatus(c, inst.ID, model.StatusRunning); err != nil {
-		s.log.Error("hold unconfirmed instance as running failed", "id", inst.ID, "err", err)
 	}
 	s.log.Warn("instance browser exit unconfirmed; held as unknown", "id", inst.ID, "pid", pid)
 	return nil

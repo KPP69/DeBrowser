@@ -1,12 +1,13 @@
 package mihomo
 
 import (
+	"cmp"
 	"encoding/json"
-	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // NodeDef is one node for the generated configuration.
@@ -21,11 +22,13 @@ type BindingDef struct {
 	NodeCoreName string
 }
 
+const hexDigits = "0123456789abcdef"
+
 // Generate renders the complete core configuration deterministically:
 // nodes sorted by core name, listeners sorted by port.
 func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret string) string {
 	var b strings.Builder
-	b.Grow(256 + len(nodes)*256 + len(bindings)*128)
+	b.Grow(256 + len(nodes)*384 + len(bindings)*128)
 	b.WriteString("# DeBrowser 生成的 Mihomo 配置：请勿手动编辑，重新生成会覆盖。\n")
 	b.WriteString("external-controller: 127.0.0.1:")
 	b.WriteString(strconv.Itoa(controllerPort))
@@ -34,7 +37,7 @@ func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret
 	b.WriteString("\nlog-level: warning\n")
 
 	sortedNodes := append([]NodeDef(nil), nodes...)
-	sort.Slice(sortedNodes, func(i, j int) bool { return sortedNodes[i].CoreName < sortedNodes[j].CoreName })
+	slices.SortFunc(sortedNodes, func(a, b NodeDef) int { return cmp.Compare(a.CoreName, b.CoreName) })
 	if len(sortedNodes) == 0 {
 		b.WriteString("proxies: []\n")
 	} else {
@@ -42,13 +45,13 @@ func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret
 		var keys []string
 		for _, n := range sortedNodes {
 			b.WriteString("  - ")
-			writeYAMLFlowMap(&b, n.Config, n.CoreName, &keys)
+			writeYAMLFlowMap(&b, n.Config, n.CoreName, true, &keys)
 			b.WriteByte('\n')
 		}
 	}
 
 	sortedBindings := append([]BindingDef(nil), bindings...)
-	sort.Slice(sortedBindings, func(i, j int) bool { return sortedBindings[i].Port < sortedBindings[j].Port })
+	slices.SortFunc(sortedBindings, func(a, b BindingDef) int { return cmp.Compare(a.Port, b.Port) })
 	if len(sortedBindings) == 0 {
 		b.WriteString("listeners: []\n")
 	} else {
@@ -69,43 +72,80 @@ func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret
 
 func writeYAMLScalar(b *strings.Builder, s string) {
 	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		default:
-			if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029 {
-				fmt.Fprintf(b, `\u%04x`, r)
-			} else {
-				b.WriteRune(r)
-			}
+	start := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c >= 0x20 && c < 0x7f && c != '"' && c != '\\' {
+			i++
+			continue
 		}
+		if i > start {
+			b.WriteString(s[start:i])
+		}
+		if c < 0x80 {
+			switch c {
+			case '"':
+				b.WriteString(`\"`)
+			case '\\':
+				b.WriteString(`\\`)
+			case '\n':
+				b.WriteString(`\n`)
+			case '\r':
+				b.WriteString(`\r`)
+			case '\t':
+				b.WriteString(`\t`)
+			default:
+				var esc [6]byte
+				esc[0] = '\\'
+				esc[1] = 'u'
+				esc[2] = '0'
+				esc[3] = '0'
+				esc[4] = hexDigits[c>>4]
+				esc[5] = hexDigits[c&0x0f]
+				b.Write(esc[:])
+			}
+			i++
+			start = i
+			continue
+		}
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029 {
+			var esc [6]byte
+			esc[0] = '\\'
+			esc[1] = 'u'
+			esc[2] = hexDigits[(r>>12)&0x0f]
+			esc[3] = hexDigits[(r>>8)&0x0f]
+			esc[4] = hexDigits[(r>>4)&0x0f]
+			esc[5] = hexDigits[r&0x0f]
+			b.Write(esc[:])
+		} else if r == utf8.RuneError && w == 1 {
+			b.WriteRune(utf8.RuneError)
+		} else {
+			b.WriteString(s[i : i+w])
+		}
+		i += w
+		start = i
+	}
+	if start < len(s) {
+		b.WriteString(s[start:])
 	}
 	b.WriteByte('"')
 }
 
-func writeYAMLFlowMap(b *strings.Builder, m map[string]any, coreName string, keysBuf *[]string) {
-	keys := (*keysBuf)[:0]
+func writeYAMLFlowMap(b *strings.Builder, m map[string]any, coreName string, overrideName bool, keysBuf *[]string) {
+	base := len(*keysBuf)
 	hasName := false
 	for k := range m {
-		if k == "name" {
+		if overrideName && k == "name" {
 			hasName = true
 		}
-		keys = append(keys, k)
+		*keysBuf = append(*keysBuf, k)
 	}
-	if !hasName {
-		keys = append(keys, "name")
+	if overrideName && !hasName {
+		*keysBuf = append(*keysBuf, "name")
 	}
-	sort.Strings(keys)
-	*keysBuf = keys
+	keys := (*keysBuf)[base:]
+	slices.Sort(keys)
 
 	b.WriteByte('{')
 	for i, k := range keys {
@@ -119,16 +159,17 @@ func writeYAMLFlowMap(b *strings.Builder, m map[string]any, coreName string, key
 		}
 		writeYAMLScalar(b, k)
 		b.WriteString(": ")
-		if k == "name" {
+		if overrideName && k == "name" {
 			writeYAMLScalar(b, coreName)
 		} else {
-			writeYAMLValue(b, m[k])
+			writeYAMLValue(b, m[k], keysBuf)
 		}
 	}
 	b.WriteByte('}')
+	*keysBuf = (*keysBuf)[:base]
 }
 
-func writeYAMLValue(b *strings.Builder, v any) {
+func writeYAMLValue(b *strings.Builder, v any, keysBuf *[]string) {
 	switch t := v.(type) {
 	case string:
 		writeYAMLScalar(b, t)
@@ -150,6 +191,26 @@ func writeYAMLValue(b *strings.Builder, v any) {
 		} else {
 			b.WriteString(strconv.FormatFloat(t, 'g', -1, 64))
 		}
+	case map[string]any:
+		writeYAMLFlowMap(b, t, "", false, keysBuf)
+	case []any:
+		b.WriteByte('[')
+		for i, elem := range t {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			writeYAMLValue(b, elem, keysBuf)
+		}
+		b.WriteByte(']')
+	case []string:
+		b.WriteByte('[')
+		for i, elem := range t {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			writeYAMLScalar(b, elem)
+		}
+		b.WriteByte(']')
 	case nil:
 		b.WriteString("null")
 	default:
