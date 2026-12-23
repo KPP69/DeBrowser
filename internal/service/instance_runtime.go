@@ -327,20 +327,18 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	}
 	// From here the watcher owns exit cleanup and clears StatusStopping before
 	// closing w.done; only revert stopAsked/transient on timeout if !w.exited.
-	closeErr := w.proc.CloseGracefully(closeTimeout)
+	_ = w.proc.CloseGracefully(closeTimeout)
 	finish := func() error {
 		op.Step("关闭浏览器", logging.StatusSuccess, nil)
 		s.log.Info("browser instance stopped", "id", id, "pid", w.proc.PID())
 		return nil
 	}
-	if !errors.Is(closeErr, runner.ErrNoWindow) {
-		timer := time.NewTimer(stopConfirmTimeout)
-		defer timer.Stop()
-		select {
-		case <-w.done:
-			return finish()
-		case <-timer.C:
-		}
+	timer := time.NewTimer(stopConfirmTimeout)
+	defer timer.Stop()
+	select {
+	case <-w.done:
+		return finish()
+	case <-timer.C:
 	}
 	select {
 	case <-w.done:
