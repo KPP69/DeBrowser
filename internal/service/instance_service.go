@@ -351,8 +351,9 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 		}
 	}
 	if browserID != current.KernelID {
-		if err := s.requireInstanceAtRest(current, "更换内核"); err != nil {
-			return model.Instance{}, err
+		switch s.effectiveStatus(current) {
+		case model.StatusRunning, model.StatusStarting, model.StatusStopping:
+			return model.Instance{}, fmt.Errorf("实例正在运行，不能更换内核")
 		}
 	}
 

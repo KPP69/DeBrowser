@@ -473,8 +473,8 @@ func TestUpdateInstanceRejectsKernelChangeWhenNotAtRest(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpdateInstance same-kernel rename for running instance failed: %v", err)
 	}
-	// requireInstanceAtRest also fails closed on StatusUnknown directly.
-	if err := svc.requireInstanceAtRest(model.Instance{ID: running.ID, Status: model.StatusUnknown}, "更换内核"); err == nil {
+	// requireInstanceAtRest fails closed on StatusUnknown for profile mutations.
+	if err := svc.requireInstanceAtRest(model.Instance{ID: running.ID, Status: model.StatusUnknown}, "删除实例"); err == nil {
 		t.Fatal("requireInstanceAtRest accepted StatusUnknown, want fail-closed refusal")
 	}
 
