@@ -14,9 +14,11 @@ import (
 	"context"
 	"io/fs"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/lifecycle"
@@ -25,13 +27,21 @@ import (
 	"github.com/KPP69/DeBrowser/internal/version"
 )
 
+const (
+	eventFrontendReady  = "app:ready"
+	eventCloseRequested = "app:close-requested"
+	eventConfirmClose   = "app:confirm-close"
+)
+
 // App owns the Wails application and its background loops.
 type App struct {
-	wails  *application.App
-	window *application.WebviewWindow
-	cancel context.CancelFunc
-	loops  []<-chan struct{}
-	log    *slog.Logger
+	wails         *application.App
+	window        *application.WebviewWindow
+	cancel        context.CancelFunc
+	loops         []<-chan struct{}
+	log           *slog.Logger
+	frontendReady atomic.Bool
+	allowClose    atomic.Bool
 }
 
 // New builds the Wails application around the given services. The
@@ -95,6 +105,29 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 		MinHeight:        640,
 		BackgroundColour: application.NewRGB(15, 17, 21),
 		URL:              "/",
+	})
+
+	// Close-confirmation handshake: once the frontend has mounted and
+	// signaled readiness, intercept window close attempts and ask the
+	// frontend to show a confirmation modal instead of closing immediately.
+	// If the frontend has not mounted yet (e.g. startup failure), let the
+	// window close normally so the user is never trapped.
+	a.wails.Event.On(eventFrontendReady, func(_ *application.CustomEvent) {
+		a.frontendReady.Store(true)
+	})
+	a.wails.Event.On(eventConfirmClose, func(_ *application.CustomEvent) {
+		if !a.allowClose.CompareAndSwap(false, true) {
+			return
+		}
+		a.wails.Quit()
+	})
+	a.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if a.allowClose.Load() || !a.frontendReady.Load() {
+			return
+		}
+		e.Cancel()
+		a.wails.Event.Emit(eventCloseRequested, nil)
+		lifecycle.SafeGo(a.log, "app:focus-window", a.focusWindow)
 	})
 
 	// Emit a fresh status snapshot on the typed event channel every

@@ -98,6 +98,8 @@ func TestProxyStartStop_NonBlockingCancel(t *testing.T) {
 // exceeding proxyMaxFetchedBytes return an explicit error rather than being
 // silently truncated.
 func TestProxyFetch_NoSilentTruncation(t *testing.T) {
+	allowLoopbackSubscriptionForTest = true
+	t.Cleanup(func() { allowLoopbackSubscriptionForTest = false })
 	oversized := bytes.Repeat([]byte("a"), proxyMaxFetchedBytes+1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -362,8 +364,15 @@ func TestProxyFetch_CheckRedirectRejectsDowngradeAndUnsafeTargets(t *testing.T) 
 	}
 }
 
-func TestProxyFetch_RejectsLinkLocalIP(t *testing.T) {
+func TestProxyFetch_RejectsLoopbackPrivateAndLinkLocalIP(t *testing.T) {
 	targets := []string{
+		"http://127.0.0.1/sub.yaml",
+		"http://[::1]/sub.yaml",
+		"http://10.0.0.1/sub.yaml",
+		"http://172.16.0.1/sub.yaml",
+		"http://192.168.1.1/sub.yaml",
+		"http://[fc00::1]/sub.yaml",
+		"http://[fd12:3456:789a::1]/sub.yaml",
 		"http://169.254.169.254/latest/meta-data/",
 		"http://[fe80::1]/sub.yaml",
 		"http://[fd00:ec2::254]/latest/meta-data/",
@@ -374,8 +383,8 @@ func TestProxyFetch_RejectsLinkLocalIP(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_, err := fetchSubscriptionHTTP(ctx, target)
 		cancel()
-		if err == nil || !strings.Contains(err.Error(), "链路本地") {
-			t.Fatalf("fetchSubscriptionHTTP(%q) err = %v, want link-local rejection", target, err)
+		if err == nil || !strings.Contains(err.Error(), "本机或内网") {
+			t.Fatalf("fetchSubscriptionHTTP(%q) err = %v, want loopback/private/link-local rejection", target, err)
 		}
 	}
 }

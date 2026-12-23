@@ -33,10 +33,27 @@ func unwrapURLErr(err error) error {
 	return err
 }
 
-var awsIPv6IMDS = net.ParseIP("fd00:ec2::254")
+var (
+	awsIPv6IMDS = net.ParseIP("fd00:ec2::254")
+	// allowLoopbackSubscriptionForTest is strictly for unit tests using
+	// httptest.NewServer. Production code always blocks loopback and
+	// private (RFC1918 / IPv6 ULA) addresses.
+	allowLoopbackSubscriptionForTest bool
+)
 
 func isDisallowedSubscriptionIP(ip net.IP) bool {
-	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || ip.Equal(awsIPv6IMDS)
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() {
+		return !allowLoopbackSubscriptionForTest
+	}
+	return ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() ||
+		ip.IsUnspecified() ||
+		ip.Equal(awsIPv6IMDS)
 }
 
 func checkSubscriptionRedirect(req *http.Request, via []*http.Request) error {
@@ -67,7 +84,7 @@ func newSubscriptionHTTPClient() *http.Client {
 			}
 			if ip := net.ParseIP(host); ip != nil {
 				if isDisallowedSubscriptionIP(ip) {
-					return nil, fmt.Errorf("拒绝访问链路本地地址")
+					return nil, fmt.Errorf("拒绝访问本机或内网地址")
 				}
 				return dialer.DialContext(ctx, network, addr)
 			}
@@ -78,7 +95,7 @@ func newSubscriptionHTTPClient() *http.Client {
 			var firstAllowed net.IP
 			for _, ipAddr := range ips {
 				if isDisallowedSubscriptionIP(ipAddr.IP) {
-					return nil, fmt.Errorf("拒绝访问链路本地地址")
+					return nil, fmt.Errorf("拒绝访问本机或内网地址")
 				}
 				if firstAllowed == nil {
 					firstAllowed = ipAddr.IP

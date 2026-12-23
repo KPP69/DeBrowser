@@ -270,9 +270,11 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 	// DB is the runtime source of truth; refreshing the stored file copy is
 	// best-effort and logged rather than failing the already-committed update.
 	return s.commitReplacedNodes(src, nodes, func() {
-		if err := os.MkdirAll(s.sourcesDir(), 0o750); err == nil {
-			if err := writeFileAtomic(filepath.Join(s.sourcesDir(), src.FileName), data, 0o600); err != nil {
-				s.warnLog("proxy: refresh source file copy", "source", id, "error", err)
+		if isSafeSourceFileName(src.FileName) {
+			if err := os.MkdirAll(s.sourcesDir(), 0o750); err == nil {
+				if err := writeFileAtomic(filepath.Join(s.sourcesDir(), src.FileName), data, 0o600); err != nil {
+					s.warnLog("proxy: refresh source file copy", "source", id, "error", err)
+				}
 			}
 		}
 	})
@@ -383,7 +385,7 @@ func (s *ProxyService) deleteSource(id string) error {
 		return err
 	}
 	deleted = true
-	if src.Kind == model.ProxySourceKindFile && src.FileName != "" {
+	if src.Kind == model.ProxySourceKindFile && isSafeSourceFileName(src.FileName) {
 		if err := os.Remove(filepath.Join(s.sourcesDir(), src.FileName)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			s.warnLog("proxy: source file copy cleanup failed after deletion", "source", id, "error", err)
 		}
@@ -419,4 +421,8 @@ func (s *ProxyService) ListSources() ([]SourceView, error) {
 		})
 	}
 	return out, nil
+}
+
+func isSafeSourceFileName(name string) bool {
+	return name != "" && name != "." && name != ".." && filepath.Base(name) == name
 }

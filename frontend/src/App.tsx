@@ -13,10 +13,12 @@ import { AppStatus } from "../bindings/events";
 import Sidebar from "./components/layout/Sidebar";
 import TopBar from "./components/layout/TopBar";
 import NotificationCenter from "./components/notifications/NotificationCenter";
+import { ConfirmDialog } from "./components/Modal";
 import InstancesPage from "./pages/InstancesPage";
 import { LoadingState } from "./components/ui";
 import { useAppStore, type PageKey } from "./stores/useAppStore";
 import { notifyError } from "./stores/useNotificationStore";
+import { AppEvents, emitEvent, subscribeEvent } from "./lib/events";
 import { recordPageNavigation } from "./lib/operations";
 import { isTheme } from "./lib/theme";
 
@@ -41,6 +43,23 @@ export default function App() {
   const page = useAppStore((state) => state.page);
   const setStatus = useAppStore((state) => state.setStatus);
   const setTheme = useAppStore((state) => state.setTheme);
+
+  // 主窗口关闭二次确认弹窗状态（拦截右上角关闭按钮，防止误关）。
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+
+  const handleCancelClose = useCallback(() => {
+    if (closingRef.current) return;
+    setCloseConfirmOpen(false);
+  }, []);
+
+  const handleConfirmClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setClosing(true);
+    emitEvent(AppEvents.ConfirmClose);
+  }, []);
 
   // 已访问页面保持挂载：切走再切回时筛选、勾选与内部滚动都还在。
   // 每个页面仍占满主区域，隐藏的页面用 display:none 保留状态。
@@ -94,14 +113,20 @@ export default function App() {
         notifyError(`加载设置失败：${message}`);
       });
     // 后端通过类型化事件 app:status 推送的实时更新。
-    const cancel = Events.On(AppStatus, (event) => {
+    const cancelStatus = Events.On(AppStatus, (event) => {
       if (event.data) {
         setStatus(event.data);
       }
     });
+    // 订阅后端主窗口关闭请求，并通知后端前端已就绪可接管关闭确认。
+    const cancelCloseRequest = subscribeEvent(AppEvents.CloseRequested, () => {
+      setCloseConfirmOpen(true);
+    });
+    emitEvent(AppEvents.FrontendReady);
     return () => {
       cancelled = true;
-      if (typeof cancel === "function") cancel();
+      if (typeof cancelStatus === "function") cancelStatus();
+      cancelCloseRequest();
     };
   }, [refreshStatus, setStatus, setTheme]);
 
@@ -138,6 +163,19 @@ export default function App() {
         </main>
       </div>
       <NotificationCenter />
+      <ConfirmDialog
+        open={closeConfirmOpen}
+        title="确认退出"
+        impact="确认退出 DeBrowser 吗？"
+        note="退出后将关闭主程序并停止内置代理内核。"
+        confirmLabel={closing ? "正在退出..." : "确认退出"}
+        cancelLabel="取消"
+        danger
+        busy={closing}
+        zIndex={50}
+        onConfirm={handleConfirmClose}
+        onCancel={handleCancelClose}
+      />
     </div>
   );
 }
