@@ -380,9 +380,7 @@ func (s *SyncService) teardownMasterGone(sess *syncSession, reason string) {
 	}
 	if gone {
 		sess.forEachFollower(func(w *followerWorker) {
-			for _, mt := range w.mappedMasterTargets() {
-				w.enqueue(PageEvent{Kind: "targetclosed", Source: mt})
-			}
+			w.enqueueMasterGoneTargets()
 		})
 	}
 	s.teardown(sess, reason)

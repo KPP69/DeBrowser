@@ -244,8 +244,7 @@ func TestFollowerWorker_DrainPendingClosesCoversTargetClosedAfterFailed(t *testi
 	for i := 0; i < w.queue.cap; i++ {
 		w.enqueue(PageEvent{Kind: "keydown", Source: "M9", Key: "a", Code: "KeyA"})
 	}
-	w.enqueue(PageEvent{Kind: "targetclosed", Source: "M1"})
-	w.enqueue(PageEvent{Kind: "targetclosed", Source: "M2"})
+	w.enqueueMasterGoneTargets()
 
 	w.start(ctx)
 	waitFor(t, "both M1 and M2 follower tabs closed after overflow", func() bool {

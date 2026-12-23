@@ -259,9 +259,6 @@ func (w *followerWorker) takePendingCloses() []string {
 
 func (w *followerWorker) enqueue(ev PageEvent) bool {
 	if w.isFailed() {
-		if ev.Kind == "targetclosed" {
-			w.recordPendingClose(ev.Source)
-		}
 		return false
 	}
 	if w.queue.push(ev) {
@@ -272,6 +269,21 @@ func (w *followerWorker) enqueue(ev PageEvent) bool {
 		return false
 	}
 	return true
+}
+
+// enqueueMasterGoneTargets queues targetclosed for every currently mapped tab
+// when the master browser process exits. An already-failed follower remains
+// isolated; if a healthy follower's queue overflows mid-loop, remaining mapped
+// tabs are still recorded in pendingCloses so teardown drains them.
+func (w *followerWorker) enqueueMasterGoneTargets() {
+	if w.isFailed() {
+		return
+	}
+	for _, mt := range w.mappedMasterTargets() {
+		if !w.enqueue(PageEvent{Kind: "targetclosed", Source: mt}) {
+			w.recordPendingClose(mt)
+		}
+	}
 }
 
 func (w *followerWorker) mappedTarget(masterTarget string) (string, bool) {
