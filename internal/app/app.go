@@ -59,6 +59,8 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 	// native open-file dialog. Registration is a pure
 	// path record: no verification happens anywhere — not in the
 	// picker and not in the service.
+	service.BindBrowserKernelGuard(browserService, instanceService)
+
 	browserService.ExecutablePicker = func() (string, error) {
 		dlg := application.Get().Dialog.OpenFile()
 		dlg.SetTitle("选择浏览器可执行文件")

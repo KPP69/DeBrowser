@@ -44,14 +44,18 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	if err != nil {
 		return err
 	}
+	s.kernelMu.RLock()
 	s.rtMu.Lock()
 	if s.unverified[id] == unverifiedStartup {
 		s.rtMu.Unlock()
+		s.kernelMu.RUnlock()
 		s.tryRecoverUnverified(c, id)
+		s.kernelMu.RLock()
 		s.rtMu.Lock()
 	}
 	if t, busy := s.transient[id]; busy {
 		s.rtMu.Unlock()
+		s.kernelMu.RUnlock()
 		if t == model.StatusStarting {
 			return fmt.Errorf("实例正在启动中")
 		}
@@ -59,10 +63,12 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	}
 	if _, running := s.procs[id]; running {
 		s.rtMu.Unlock()
+		s.kernelMu.RUnlock()
 		return nil
 	}
 	if s.unverified[id] != 0 {
 		s.rtMu.Unlock()
+		s.kernelMu.RUnlock()
 		return fmt.Errorf("实例运行状态无法确认，不能启动")
 	}
 	s.transient[id] = model.StatusStarting
@@ -75,9 +81,11 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	}
 
 	if inst.KernelID == "" {
+		s.kernelMu.RUnlock()
 		return fail(fmt.Errorf("实例尚未关联浏览器内核，无法启动"))
 	}
 	reg, err := s.store.GetExternalBrowser(c, inst.KernelID)
+	s.kernelMu.RUnlock()
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return fail(fmt.Errorf("实例关联的浏览器内核登记不存在，无法启动"))

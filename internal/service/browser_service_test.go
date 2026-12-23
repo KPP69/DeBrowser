@@ -335,3 +335,65 @@ func TestUpdateBrowserPathRejectsBusyKernel(t *testing.T) {
 		t.Fatalf("updated path = %q, want %q", updated.ExecutablePath, fx.bravePath)
 	}
 }
+
+func TestUpdateBrowserPathRejectsInMemoryStartingAndUnknown(t *testing.T) {
+	fx := testBrowserFixture(t)
+	fx.svc.ExecutablePicker = func() (string, error) { return fx.chromePath, nil }
+	added, err := fx.svc.AddBrowserManually("")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := database.Open(fx.cfg.Layout.DatabaseFile)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	st := store.New(db)
+	instSvc, err := NewInstanceService(db, fx.cfg.Layout, nil)
+	if err != nil {
+		t.Fatalf("NewInstanceService: %v", err)
+	}
+	BindBrowserKernelGuard(fx.svc, instSvc)
+
+	inst, err := st.CreateInstance(t.Context(), model.Instance{
+		Name:        "mem-starting",
+		KernelID:    added.ID,
+		UserDataDir: "profiles/mem-starting",
+		Status:      model.StatusStopped,
+	})
+	if err != nil {
+		t.Fatalf("seed stopped instance: %v", err)
+	}
+
+	fx.svc.ExecutablePicker = func() (string, error) { return fx.bravePath, nil }
+
+	// In-memory StatusStarting (DB still stopped, no runtime row) must block UpdateBrowserPath.
+	instSvc.rtMu.Lock()
+	instSvc.transient[inst.ID] = model.StatusStarting
+	instSvc.rtMu.Unlock()
+	if _, err := fx.svc.UpdateBrowserPath("", added.ID); err == nil {
+		t.Fatal("UpdateBrowserPath succeeded while instance is in-memory StatusStarting")
+	}
+
+	// In-memory StatusUnknown hold (no runtime row) must also block UpdateBrowserPath.
+	instSvc.rtMu.Lock()
+	delete(instSvc.transient, inst.ID)
+	instSvc.unverified[inst.ID] = unverifiedStartup
+	instSvc.rtMu.Unlock()
+	if _, err := fx.svc.UpdateBrowserPath("", added.ID); err == nil {
+		t.Fatal("UpdateBrowserPath succeeded while instance is in-memory StatusUnknown")
+	}
+
+	// Clearing in-memory holds allows UpdateBrowserPath to succeed.
+	instSvc.rtMu.Lock()
+	delete(instSvc.unverified, inst.ID)
+	instSvc.rtMu.Unlock()
+	updated, err := fx.svc.UpdateBrowserPath("", added.ID)
+	if err != nil {
+		t.Fatalf("UpdateBrowserPath after clearing in-memory hold failed: %v", err)
+	}
+	if updated.ExecutablePath != fx.bravePath {
+		t.Fatalf("updated path = %q, want %q", updated.ExecutablePath, fx.bravePath)
+	}
+}

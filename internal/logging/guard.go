@@ -31,7 +31,7 @@ var deniedAttrKeys = map[string]bool{
 
 var (
 	urlUserinfoRe      = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
-	kvSecretRe         = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_])auth(?:orization)?|password|passwd|pwd|secret|token|(?:api|private|access)[-_ ]?key|set-cookie|cookie|credential|session(?:id)?)(?:\\?"|')?\s*[:=]\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
+	kvSecretRe         = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9])auth(?:orization)?|password|passwd|pwd|secret|token|(?:api|private|access)[-_ .]?key|set-cookie|cookie|credential|session(?:id)?)(?:\\?"|')?\s*[:=]\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
 	bearerRe           = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
 	authSchemeHeaderRe = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*(?:basic|bearer|token|digest)\s+)[A-Za-z0-9._~+/=-]{8,}`)
 	basicRe            = regexp.MustCompile(`(?i)(basic\s+)([A-Za-z0-9+/=]{12,})`)
@@ -75,8 +75,8 @@ func containsFoldASCII(s, needle string) bool {
 
 func isSensitiveMetaKeyLower(lk string) bool {
 	norm := lk
-	if strings.IndexByte(lk, '-') >= 0 {
-		norm = strings.ReplaceAll(lk, "-", "_")
+	if strings.ContainsAny(lk, "-.") {
+		norm = strings.NewReplacer("-", "_", ".", "_").Replace(lk)
 	}
 	for _, part := range sensitiveMetaKeyParts {
 		if strings.Contains(norm, part) {

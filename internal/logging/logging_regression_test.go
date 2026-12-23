@@ -346,6 +346,7 @@ func TestGuardAndEventRedaction_HyphenatedAndPrefixedKeys(t *testing.T) {
 			"x-api-key":   "sk-hyphen-12345",
 			"X-API-Key":   "sk-upper-67890",
 			"api-key":     "sk-plain-11111",
+			"api.key":     "sk-dot-meta-11111",
 			"private_key": "pk-secret-22222",
 			"access_key":  "ak-secret-33333",
 			"config_json": `{"secret":"cfg-44444"}`,
@@ -353,7 +354,7 @@ func TestGuardAndEventRedaction_HyphenatedAndPrefixedKeys(t *testing.T) {
 		},
 	}
 	sanitizeEvent(&ev)
-	for _, k := range []string{"x-api-key", "X-API-Key", "api-key", "private_key", "access_key", "config_json"} {
+	for _, k := range []string{"x-api-key", "X-API-Key", "api-key", "api.key", "private_key", "access_key", "config_json"} {
 		if _, exists := ev.Metadata[k]; exists {
 			t.Fatalf("sanitizeEvent did not strip sensitive key %q: got %q", k, ev.Metadata[k])
 		}
@@ -385,6 +386,9 @@ func TestGuardAndEventRedaction_HyphenatedAndPrefixedKeys(t *testing.T) {
 		{"private_key=pk-inline-9999", "pk-inline-9999"},
 		{"access_key=ak-inline-8888", "ak-inline-8888"},
 		{"api-key=sk-inline-7777", "sk-inline-7777"},
+		{"proxy_authorization=rawsecretvalue123", "rawsecretvalue123"},
+		{"proxy_auth=user:pass1234", "pass1234"},
+		{"api.key=sk-dot-12345", "sk-dot-12345"},
 	} {
 		got := ScrubErrorText(tc.input)
 		if strings.Contains(got, tc.secret) {

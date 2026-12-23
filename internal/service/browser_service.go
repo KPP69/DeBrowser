@@ -28,6 +28,16 @@ type BrowserService struct {
 	// ExecutablePicker opens the native file picker; injected by app assembly so
 	// the service layer stays GUI-free. Nil means manual picking is unavailable.
 	ExecutablePicker func() (string, error)
+	kernelGuard      func(kernelID string, fn func() error) error
+}
+
+// BindBrowserKernelGuard coordinates BrowserService kernel path updates with
+// InstanceService in-memory lifecycle states and serializes them against StartInstance.
+func BindBrowserKernelGuard(bs *BrowserService, is *InstanceService) {
+	if bs == nil || is == nil {
+		return
+	}
+	bs.kernelGuard = is.withKernelIdleLock
 }
 
 // BrowserView is the presentation record for one manually registered browser.
@@ -136,12 +146,19 @@ func (s *BrowserService) UpdateBrowserPath(operationID string, id string) (out B
 	} else if oerr != nil && !errors.Is(oerr, store.ErrNotFound) {
 		return BrowserView{}, oerr
 	}
-	if err := s.ensureKernelIdle(id); err != nil {
-		return BrowserView{}, err
-	}
 	op.Step("用户重新选择文件", logging.StatusSuccess, nil)
 	name := displayNameForPath(path)
-	if err := s.store.UpdateExternalBrowserPath(ctx, id, name, path); err != nil {
+	updateFn := func() error {
+		if err := s.ensureKernelIdleDB(id); err != nil {
+			return err
+		}
+		return s.store.UpdateExternalBrowserPath(ctx, id, name, path)
+	}
+	if s.kernelGuard != nil {
+		if err := s.kernelGuard(id, updateFn); err != nil {
+			return BrowserView{}, err
+		}
+	} else if err := updateFn(); err != nil {
 		return BrowserView{}, err
 	}
 	b.Name, b.ExecutablePath = name, path
@@ -149,6 +166,13 @@ func (s *BrowserService) UpdateBrowserPath(operationID string, id string) (out B
 }
 
 func (s *BrowserService) ensureKernelIdle(kernelID string) error {
+	if s.kernelGuard != nil {
+		return s.kernelGuard(kernelID, nil)
+	}
+	return s.ensureKernelIdleDB(kernelID)
+}
+
+func (s *BrowserService) ensureKernelIdleDB(kernelID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), browserCtxTimeout)
 	defer cancel()
 	instances, err := s.store.ListInstances(ctx)

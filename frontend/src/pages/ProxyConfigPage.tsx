@@ -39,6 +39,8 @@ export default function ProxyConfigPage() {
   const [coreStarting, setCoreStarting] = useState(false);
   const [coreStopping, setCoreStopping] = useState(false);
   const coreInFlightRef = useRef(0);
+  const coreStartingRef = useRef(false);
+  const coreStoppingRef = useRef(false);
   const runBusyRef = useRef(false);
   const testingRef = useRef(false);
   const addBusyRef = useRef(false);
@@ -165,8 +167,17 @@ export default function ProxyConfigPage() {
   };
 
   const toggleCore = () => {
-    if (isCoreToggleDisabled(busy, status, coreStarting, coreStopping)) return;
-    const meta = coreToggleMeta(status, coreStarting);
+    const isStarting = coreStarting || coreStartingRef.current;
+    const isStopping = coreStopping || coreStoppingRef.current;
+    if (isCoreToggleDisabled(busy, status, isStarting, isStopping)) return;
+    const meta = coreToggleMeta(status, isStarting);
+    if (meta.isStop) {
+      if (coreStoppingRef.current) return;
+      coreStoppingRef.current = true;
+    } else {
+      if (coreStartingRef.current || coreInFlightRef.current > 0) return;
+      coreStartingRef.current = true;
+    }
     void runOperation(
       {
         module: "代理",
@@ -181,8 +192,13 @@ export default function ProxyConfigPage() {
         },
         onFinally: async () => {
           coreInFlightRef.current = Math.max(0, coreInFlightRef.current - 1);
-          if (meta.isStop) setCoreStopping(false);
-          else setCoreStarting(false);
+          if (meta.isStop) {
+            coreStoppingRef.current = false;
+            setCoreStopping(false);
+          } else {
+            coreStartingRef.current = false;
+            setCoreStarting(false);
+          }
           await reload();
           if (coreInFlightRef.current === 0) setBusy(null);
         },

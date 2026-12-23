@@ -41,6 +41,7 @@ type InstanceService struct {
 
 	// Runtime state guarded by rtMu: live tracked watchers, in-flight
 	// starting/stopping transitions, and StatusUnknown safety holds.
+	kernelMu   sync.RWMutex
 	rtMu       sync.Mutex
 	procs      map[string]*procWatch
 	transient  map[string]model.InstanceStatus
@@ -439,4 +440,38 @@ func (s *InstanceService) notifyStateChange() {
 	if s.OnStateChange != nil {
 		s.OnStateChange()
 	}
+}
+
+// withKernelIdleLock serializes kernel path updates against StartInstance and
+// verifies both in-memory lifecycle states (StatusStarting, StatusStopping,
+// in-memory StatusUnknown holds) and persisted runtime rows before executing fn.
+// Lock order: kernelMu -> rtMu (never acquires fileLock).
+func (s *InstanceService) withKernelIdleLock(kernelID string, fn func() error) error {
+	s.kernelMu.Lock()
+	defer s.kernelMu.Unlock()
+
+	c, cancel := ctx()
+	defer cancel()
+	instances, err := s.store.ListInstances(c)
+	if err != nil {
+		return err
+	}
+	for _, inst := range instances {
+		if inst.KernelID != kernelID {
+			continue
+		}
+		eff := s.effectiveStatus(inst)
+		if eff != model.StatusStopped && eff != model.StatusError {
+			return fmt.Errorf("关联实例 %q 未处于已停止状态，无法修改内核路径", inst.Name)
+		}
+		if _, rerr := s.store.GetInstanceRuntime(c, inst.ID); rerr == nil {
+			return fmt.Errorf("关联实例 %q 仍存在未确认的运行记录，无法修改内核路径", inst.Name)
+		} else if !errors.Is(rerr, store.ErrNotFound) {
+			return rerr
+		}
+	}
+	if fn != nil {
+		return fn()
+	}
+	return nil
 }

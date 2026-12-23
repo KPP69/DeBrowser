@@ -25,7 +25,10 @@ func NewClient(port int, secret string) *Client {
 	return &Client{
 		base:   fmt.Sprintf("http://127.0.0.1:%d", port),
 		secret: secret,
-		http:   &http.Client{Timeout: 10 * time.Second},
+		http: &http.Client{
+			Timeout:   10 * time.Second,
+			Transport: &http.Transport{Proxy: nil},
+		},
 	}
 }
 

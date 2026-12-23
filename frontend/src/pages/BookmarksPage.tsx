@@ -76,7 +76,7 @@ export default function BookmarksPage() {
   };
 
   const runModal = async (key: string, action: string, fn: (opId: string) => Promise<string>) => {
-    if (modalBusyRef.current) return;
+    if (modalBusyRef.current || runBusyRef.current) return;
     modalBusyRef.current = true;
     setBusy(key);
     const opId = newOperationId();
