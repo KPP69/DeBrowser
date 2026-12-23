@@ -39,6 +39,7 @@ export default function ProxyConfigPage() {
   const [coreStarting, setCoreStarting] = useState(false);
   const [coreStopping, setCoreStopping] = useState(false);
   const coreInFlightRef = useRef(0);
+  const addBusyRef = useRef(false);
   const [addOpen, setAddOpen] = useState(false);
   const [confirmDeleteSource, setConfirmDeleteSource] = useState<SourceView | null>(null);
   const [testing, setTesting] = useState(false);
@@ -182,6 +183,8 @@ export default function ProxyConfigPage() {
   };
 
   const submitAdd = async (tab: AddSourceTab, name: string, url: string) => {
+    if (addBusyRef.current) return;
+    addBusyRef.current = true;
     setBusy("add");
     const opId = newOperationId();
     try {
@@ -197,6 +200,7 @@ export default function ProxyConfigPage() {
         throw new Error(message);
       }
     } finally {
+      addBusyRef.current = false;
       await reload();
       setBusy(null);
     }

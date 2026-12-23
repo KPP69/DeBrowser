@@ -56,7 +56,8 @@ export default function AddSourceDialog({ open, busy, submitting, onClose, onSub
       <SegmentedControl
         options={TAB_OPTIONS}
         value={tab}
-        onChange={(t) => { setTab(t); setError(null); }}
+        disabled={busy}
+        onChange={(t) => { if (busy) return; setTab(t); setError(null); }}
       />
       <div className="mt-4 space-y-3">
         <div>

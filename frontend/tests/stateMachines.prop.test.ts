@@ -9,7 +9,14 @@ import {
   type NotificationKind,
 } from "../src/lib/notifications.ts";
 import { useNotificationStore, type UnreadSeverity } from "../src/stores/useNotificationStore.ts";
-import { phaseControls, syncPrimaryToggleMeta } from "../src/pages/syncLogic.ts";
+import {
+  canRunSyncAction,
+  isSyncStopDisabled,
+  phaseControls,
+  refreshSelection,
+  syncPrimaryToggleMeta,
+  type SyncCandidateLike,
+} from "../src/pages/syncLogic.ts";
 import {
   planBatch,
   summarizeBatchSelection,
@@ -422,6 +429,70 @@ test("Sync page primary/secondary controls are strictly mutually exclusive acros
       // 6. Whenever controls.stop is true or starting is true, primary must be stop
       if (controls.stop || starting) {
         assert.equal(primary.isStop, true);
+      }
+
+      // 7. canRunSyncAction / isSyncStopDisabled agreement across busy/starting/stopping
+      for (const busy of [false, true]) {
+        for (const stopping of [false, true]) {
+          const stopAllowed = canRunSyncAction("stop", busy, starting, stopping);
+          const stopDisabled = isSyncStopDisabled(busy, starting, stopping, controls.stop);
+          if (controls.stop || starting) {
+            assert.equal(
+              stopDisabled,
+              !stopAllowed,
+              `seed=${seed} phase=${phaseCode} busy=${busy} starting=${starting} stopping=${stopping}: stopDisabled must mirror !canRunSyncAction("stop")`,
+            );
+          } else {
+            assert.equal(stopDisabled, true);
+          }
+          for (const other of ["start", "pause", "resume"]) {
+            assert.equal(canRunSyncAction(other, busy, starting, stopping), !busy);
+          }
+        }
+      }
+    }
+  }
+});
+
+test("refreshSelection never produces master-as-follower or incapable selections across random polls", () => {
+  for (const seed of SEEDS) {
+    const rand = mulberry32(seed + 909);
+    for (let trial = 0; trial < 200; trial++) {
+      const count = Math.floor(rand() * 10);
+      const candidates: SyncCandidateLike[] = [];
+      for (let i = 0; i < count; i++) {
+        candidates.push({ instanceId: `inst-${i}`, cdpAvailable: rand() < 0.65 });
+      }
+      const capable = new Set(candidates.filter((c) => c.cdpAvailable).map((c) => c.instanceId));
+      const allIds = [...candidates.map((c) => c.instanceId), "ghost-1", ""];
+      const prevMaster = allIds[Math.floor(rand() * allIds.length)];
+      const prevFollowers = allIds.filter((id) => id !== "" && rand() < 0.45);
+      const sessionActive = rand() < 0.35;
+      const sessionMasterId = candidates.length > 0 ? candidates[0].instanceId : "inst-0";
+
+      const next = refreshSelection(
+        { masterId: prevMaster, followerIds: prevFollowers },
+        candidates,
+        sessionActive,
+        sessionMasterId,
+      );
+
+      if (next.masterId !== "") {
+        assert.equal(
+          next.followerIds.includes(next.masterId),
+          false,
+          `seed=${seed} trial=${trial}: master must never appear in followerIds`,
+        );
+      }
+      if (sessionActive) {
+        assert.equal(next.masterId, sessionMasterId);
+      } else {
+        if (next.masterId !== "") {
+          assert.ok(capable.has(next.masterId), `seed=${seed} trial=${trial}: idle master must be capable`);
+        }
+        for (const f of next.followerIds) {
+          assert.ok(capable.has(f), `seed=${seed} trial=${trial}: idle follower ${f} must be capable`);
+        }
       }
     }
   }

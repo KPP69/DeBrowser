@@ -57,6 +57,9 @@ export default function InstancesPage() {
   const [formInitial, setFormInitial] = useState<FormState>(EMPTY_FORM);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete>(null);
   const [busy, setBusy] = useState(false);
+  const formBusyRef = useRef(false);
+  const deleteBusyRef = useRef(false);
+  const batchCreateBusyRef = useRef(false);
   const [actingIds, setActingIds] = useState<ReadonlySet<string>>(() => new Set());
   const actingRef = useRef<Set<string>>(new Set());
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -104,6 +107,8 @@ export default function InstancesPage() {
   };
 
   const handleFormSubmit = async (values: FormState) => {
+    if (formBusyRef.current) return;
+    formBusyRef.current = true;
     setBusy(true);
     const opId = newOperationId();
     const action = values.id ? "instance.update" : "instance.create";
@@ -160,6 +165,7 @@ export default function InstancesPage() {
       notifyError(`保存实例失败：${message}`, { operationId: opId, important: true });
       recordOperationFeedback(opId, false, `保存实例失败：${message}`, "浏览器实例", action);
     } finally {
+      formBusyRef.current = false;
       setBusy(false);
     }
   };
@@ -193,7 +199,8 @@ export default function InstancesPage() {
   };
 
   const confirmDelete = () => {
-    if (!pendingDelete) return;
+    if (!pendingDelete || deleteBusyRef.current || batchBusyRef.current) return;
+    deleteBusyRef.current = true;
     const { instance, withProfile } = pendingDelete;
     return runOperation(
       {
@@ -205,7 +212,10 @@ export default function InstancesPage() {
           setPendingDelete(null);
           await refresh();
         },
-        onFinally: () => setBusy(false),
+        onFinally: () => {
+          deleteBusyRef.current = false;
+          setBusy(false);
+        },
       },
       async (opId) => {
         if (withProfile) {
@@ -269,7 +279,7 @@ export default function InstancesPage() {
   };
 
   const submitBatchCreate = async () => {
-    if (!batchCreate) return;
+    if (!batchCreate || batchCreateBusyRef.current) return;
     if (!browsersLoaded) {
       setBatchCreateError("内核列表尚未加载完成，无法创建。请等待加载完成或重新加载页面。");
       return;
@@ -278,6 +288,7 @@ export default function InstancesPage() {
       setBatchCreateError("请选择实例内核。");
       return;
     }
+    batchCreateBusyRef.current = true;
     setBatchCreateBusy(true);
     try {
       const fresh = await InstanceService.ListInstances();
@@ -311,6 +322,7 @@ export default function InstancesPage() {
     } catch (err) {
       setBatchCreateError(errText(err));
     } finally {
+      batchCreateBusyRef.current = false;
       setBatchCreateBusy(false);
     }
   };

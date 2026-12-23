@@ -30,6 +30,7 @@ export default function BookmarksPage() {
   const [dragId, setDragId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const loadedRef = useRef(false);
+  const modalBusyRef = useRef(false);
   const reloadGuard = useRef(createSeqGuard()).current;
 
   const reload = useCallback(async (onFail?: (message: string) => void): Promise<boolean> => {
@@ -67,6 +68,8 @@ export default function BookmarksPage() {
     runOperation({ module: "书签管理", action, onStart: () => setBusy(key), onFinally: () => setBusy(null) }, fn);
 
   const runModal = async (key: string, action: string, fn: (opId: string) => Promise<string>) => {
+    if (modalBusyRef.current) return;
+    modalBusyRef.current = true;
     setBusy(key);
     const opId = newOperationId();
     try {
@@ -78,6 +81,7 @@ export default function BookmarksPage() {
       recordOperationFeedback(opId, false, `${action}失败：${message}`, "书签管理", action);
       throw new Error(message);
     } finally {
+      modalBusyRef.current = false;
       setBusy(null);
     }
   };

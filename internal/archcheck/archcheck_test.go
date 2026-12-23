@@ -1998,40 +1998,81 @@ func TestGoTestsNoTightWallClockBounds(t *testing.T) {
 
 var seqGuardDeclRe = regexp.MustCompile(`\bconst\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*useRef\s*\(\s*createSeqGuard\s*\(`)
 var useEffectStartRe = regexp.MustCompile(`useEffect\s*\(\s*\(\s*\)\s*=>\s*`)
-var directCleanupRe = regexp.MustCompile(`^\(\s*\)\s*=>\s*(?:\{[^}]*\}|[^\n;]+)`)
-var returnCleanupRe = regexp.MustCompile(`(?s)\breturn\s*\(\s*\)\s*=>\s*(?:\{[^}]*\}|[^\n;]+)`)
+var directArrowPrefixRe = regexp.MustCompile(`^\(\s*\)\s*=>\s*`)
+var returnArrowPrefixRe = regexp.MustCompile(`\breturn\s*\(\s*\)\s*=>\s*`)
+
+// scanBalancedBraces returns the slice length of a '{...}' block starting at s[0],
+// skipping JS string ('...', "...", `...`) and escaped characters so literal braces
+// inside strings do not corrupt depth tracking.
+func scanBalancedBraces(s string) int {
+	if len(s) == 0 || s[0] != '{' {
+		return -1
+	}
+	depth := 0
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"', '`':
+			quote = c
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return -1
+}
+
+// extractArrowBody extracts either a balanced '{...}' block or a single-expression
+// arrow body up to the next newline/semicolon.
+func extractArrowBody(rest string) string {
+	if len(rest) == 0 {
+		return ""
+	}
+	if rest[0] == '{' {
+		if end := scanBalancedBraces(rest); end > 0 {
+			return rest[:end]
+		}
+		return ""
+	}
+	if idx := strings.IndexAny(rest, "\n;"); idx >= 0 {
+		return rest[:idx]
+	}
+	return rest
+}
 
 func extractUseEffectCleanups(src string) []string {
 	var blocks []string
 	locs := useEffectStartRe.FindAllStringIndex(src, -1)
 	for _, loc := range locs {
 		rest := src[loc[1]:]
-		if m := directCleanupRe.FindString(rest); m != "" {
-			blocks = append(blocks, m)
+		if m := directArrowPrefixRe.FindStringIndex(rest); m != nil {
+			if body := extractArrowBody(rest[m[1]:]); body != "" {
+				blocks = append(blocks, rest[:m[1]]+body)
+			}
 			continue
 		}
-		if len(rest) == 0 || rest[0] != '{' {
-			continue
-		}
-		depth := 0
-		end := -1
-		for i := 0; i < len(rest); i++ {
-			switch rest[i] {
-			case '{':
-				depth++
-			case '}':
-				depth--
-				if depth == 0 {
-					end = i + 1
+		if end := scanBalancedBraces(rest); end > 0 {
+			effectBody := rest[:end]
+			for _, rloc := range returnArrowPrefixRe.FindAllStringIndex(effectBody, -1) {
+				if body := extractArrowBody(effectBody[rloc[1]:]); body != "" {
+					blocks = append(blocks, effectBody[rloc[0]:rloc[1]]+body)
 				}
 			}
-			if end > 0 {
-				break
-			}
-		}
-		if end > 0 {
-			body := rest[:end]
-			blocks = append(blocks, returnCleanupRe.FindAllString(body, -1)...)
 		}
 	}
 	return blocks
@@ -2113,6 +2154,23 @@ export function Demo() {
 }`
 		if got := checkFrontendSeqGuardInvalidation("frontend/src/pages/Good.tsx", ok); len(got) != 0 {
 			t.Fatalf("expected valid unmount invalidate to pass, got %v", got)
+		}
+		nestedOk := `import { useEffect, useRef } from "react";
+import { createSeqGuard } from "../lib/seqGuard";
+export function Demo() {
+  const reqGuard = useRef(createSeqGuard()).current;
+  useEffect(() => {
+    const marker = "}";
+    return () => {
+      if (marker) {
+        reqGuard.invalidate();
+      }
+    };
+  }, [reqGuard]);
+  return null;
+}`
+		if got := checkFrontendSeqGuardInvalidation("frontend/src/pages/NestedGood.tsx", nestedOk); len(got) != 0 {
+			t.Fatalf("expected nested-brace cleanup with literal brace to pass, got %v", got)
 		}
 	})
 }
@@ -2224,7 +2282,7 @@ func TestPortableOnlyNoNSISInstaller(t *testing.T) {
 	if _, err := os.Stat(nsisDir); err == nil {
 		t.Errorf("build/windows/nsis must not exist (DeBrowser is portable-only)")
 	}
-	for _, rel := range []string{"Taskfile.yml", "build/windows/Taskfile.yml"} {
+	for _, rel := range []string{"Taskfile.yml", "build/Taskfile.yml", "build/windows/Taskfile.yml", ".github/workflows/ci.yml"} {
 		data, err := os.ReadFile(filepath.Join(root, rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
