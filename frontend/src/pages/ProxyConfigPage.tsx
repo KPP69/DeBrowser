@@ -167,6 +167,7 @@ export default function ProxyConfigPage() {
   };
 
   const toggleCore = () => {
+    if (runBusyRef.current || addBusyRef.current) return;
     const isStarting = coreStarting || coreStartingRef.current;
     const isStopping = coreStopping || coreStoppingRef.current;
     if (isCoreToggleDisabled(busy, status, isStarting, isStopping)) return;

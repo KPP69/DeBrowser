@@ -394,6 +394,7 @@ export default function InstancesPage() {
           onOpenProfilePicker={(cur) => void picker.openProfilePicker(cur)}
           onClearProfileNote={() => picker.setProfileNote(null)}
           onNavigate={(page) => {
+            if (formBusyRef.current || busy) return;
             setFormOpen(false);
             setEditing(null);
             setPage(page);

@@ -50,8 +50,11 @@ func Discover(ctx context.Context, port int) (string, error) {
 	if port <= 0 || port > 65535 {
 		return "", fmt.Errorf("调试端口无效")
 	}
+	tr := &http.Transport{Proxy: nil}
+	defer tr.CloseIdleConnections()
 	hc := &http.Client{
-		Timeout: 5 * time.Second,
+		Timeout:   5 * time.Second,
+		Transport: tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

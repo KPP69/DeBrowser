@@ -141,7 +141,7 @@ export default function InstanceFormDialog({
           ) : browsers.length === 0 ? (
             <p className="mt-1 text-xs text-(--text-faint)">
               尚未登记任何浏览器内核。
-              <button type="button" className="text-(--accent) underline underline-offset-2" onClick={() => onNavigate("kernels")}>
+              <button type="button" disabled={busy} className="text-(--accent) underline underline-offset-2 disabled:opacity-40 disabled:cursor-not-allowed" onClick={() => onNavigate("kernels")}>
                 前往「浏览器内核」页面添加
               </button>
             </p>
@@ -161,7 +161,7 @@ export default function InstanceFormDialog({
           {proxyNodes.length === 0 && (
             <p className="mt-1 text-xs text-(--text-faint)">
               尚未导入任何代理节点。
-              <button type="button" className="text-(--accent) underline underline-offset-2" onClick={() => onNavigate("proxyconfig")}>
+              <button type="button" disabled={busy} className="text-(--accent) underline underline-offset-2 disabled:opacity-40 disabled:cursor-not-allowed" onClick={() => onNavigate("proxyconfig")}>
                 前往「代理配置」页面添加
               </button>
             </p>

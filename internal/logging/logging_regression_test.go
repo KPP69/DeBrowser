@@ -257,6 +257,10 @@ func TestGuardWave3ScrubRegressions(t *testing.T) {
 		"preauth: ok",
 		"reauth=true",
 		"Basic validation failed",
+		"SQLITE_AUTH: authorization denied",
+		"get_auth: connection refused",
+		"no_auth=true",
+		"use_auth: false",
 	} {
 		if got := scrubCredentials(safe); got != safe {
 			t.Fatalf("safe text falsely modified: in=%q out=%q", safe, got)
@@ -389,6 +393,8 @@ func TestGuardAndEventRedaction_HyphenatedAndPrefixedKeys(t *testing.T) {
 		{"proxy_authorization=rawsecretvalue123", "rawsecretvalue123"},
 		{"proxy_auth=user:pass1234", "pass1234"},
 		{"api.key=sk-dot-12345", "sk-dot-12345"},
+		{"secret_key=sk-secret-55555", "sk-secret-55555"},
+		{"session_id=sess-66666", "sess-66666"},
 	} {
 		got := ScrubErrorText(tc.input)
 		if strings.Contains(got, tc.secret) {
