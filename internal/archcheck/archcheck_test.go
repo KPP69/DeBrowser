@@ -2080,8 +2080,9 @@ export function Demo() {
 }
 
 // TestFrontendInstanceStatusMatchesBackendModel locks the cross-layer enum contract
-// between internal/model/model.go (InstanceStatus constants) and
-// frontend/src/pages/instancesLogic.ts (STATUS_LABEL keys) so neither side can drift.
+// bidirectionally between internal/model/model.go (InstanceStatus constants),
+// frontend/src/pages/instancesLogic.ts (STATUS_LABEL keys), and
+// frontend/src/components/instances/InstanceTable.tsx (STATUS_TONE keys).
 func TestFrontendInstanceStatusMatchesBackendModel(t *testing.T) {
 	root := repoRoot(t)
 	modelBytes, err := os.ReadFile(filepath.Join(root, "internal", "model", "model.go"))
@@ -2092,26 +2093,57 @@ func TestFrontendInstanceStatusMatchesBackendModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read instancesLogic.ts: %v", err)
 	}
+	tableBytes, err := os.ReadFile(filepath.Join(root, "frontend", "src", "components", "instances", "InstanceTable.tsx"))
+	if err != nil {
+		t.Fatalf("read InstanceTable.tsx: %v", err)
+	}
 	reStatus := regexp.MustCompile(`Status[A-Za-z]+\s+InstanceStatus\s*=\s*"([a-z]+)"`)
 	matches := reStatus.FindAllStringSubmatch(string(modelBytes), -1)
 	if len(matches) < 5 {
 		t.Fatalf("expected >= 5 InstanceStatus constants in model.go, found %d", len(matches))
 	}
-	feText := string(feBytes)
-	labelIdx := strings.Index(feText, "export const STATUS_LABEL")
-	if labelIdx < 0 {
-		t.Fatalf("STATUS_LABEL not found in instancesLogic.ts")
-	}
-	labelBlock := feText[labelIdx:]
-	if end := strings.Index(labelBlock, "};"); end > 0 {
-		labelBlock = labelBlock[:end+2]
-	}
+	backendStatuses := make(map[string]bool, len(matches))
 	for _, m := range matches {
-		status := m[1]
-		if !strings.Contains(labelBlock, status+":") && !strings.Contains(labelBlock, `"`+status+`":`) {
-			t.Errorf("backend InstanceStatus %q missing from frontend STATUS_LABEL in instancesLogic.ts", status)
+		backendStatuses[m[1]] = true
+	}
+
+	extractMapKeys := func(text, anchor, fileName string) map[string]bool {
+		idx := strings.Index(text, anchor)
+		if idx < 0 {
+			t.Fatalf("%s not found in %s", anchor, fileName)
+		}
+		block := text[idx:]
+		if open := strings.Index(block, "{"); open >= 0 {
+			block = block[open+1:]
+		}
+		if end := strings.Index(block, "};"); end >= 0 {
+			block = block[:end]
+		}
+		reKey := regexp.MustCompile(`(?m)^\s*"?([a-z]+)"?\s*:`)
+		keys := make(map[string]bool)
+		for _, km := range reKey.FindAllStringSubmatch(block, -1) {
+			keys[km[1]] = true
+		}
+		return keys
+	}
+
+	checkBidirectional := func(feKeys map[string]bool, mapName, fileName string) {
+		for status := range backendStatuses {
+			if !feKeys[status] {
+				t.Errorf("backend InstanceStatus %q missing from frontend %s in %s", status, mapName, fileName)
+			}
+		}
+		for status := range feKeys {
+			if !backendStatuses[status] {
+				t.Errorf("frontend %s key %q in %s has no matching backend InstanceStatus in model.go", mapName, status, fileName)
+			}
 		}
 	}
+
+	labelKeys := extractMapKeys(string(feBytes), "export const STATUS_LABEL", "instancesLogic.ts")
+	toneKeys := extractMapKeys(string(tableBytes), "const STATUS_TONE", "InstanceTable.tsx")
+	checkBidirectional(labelKeys, "STATUS_LABEL", "instancesLogic.ts")
+	checkBidirectional(toneKeys, "STATUS_TONE", "InstanceTable.tsx")
 }
 
 // TestFrontendDialogsHaveAccessibleName ensures no <Modal hideTitle omits a non-empty

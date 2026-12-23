@@ -56,7 +56,7 @@ function renderTable(over: Partial<InstanceTableProps> = {}) {
         allSelected={false}
         batchBusy={false}
         browsersLoaded={true}
-        actingId={null}
+        actingIds={new Set()}
         proxyBindings={bindings}
         onToggleSelected={record("toggleSelected")}
         onToggleSelectAll={record("toggleSelectAll")}
@@ -229,6 +229,18 @@ test("actions column uses 3-part layout (primary button, aria-hidden divider, se
       assert.equal(deleteBtn.tagName, "BUTTON");
       assert.ok(deleteBtn.className.includes("h-7") && deleteBtn.className.includes("w-7") && deleteBtn.className.includes("enabled:hover:bg-(--danger-bg)"));
     }
+  } finally {
+    cleanup(root, container);
+  }
+});
+
+test("actingIds disables multiple rows independently without unlocking earlier in-flight rows", () => {
+  const { container, root } = renderTable({ actingIds: new Set(["i1", "i2"]) });
+  try {
+    const startBtn = buttonByTitle(container, "启动");
+    const stopBtn = buttonByTitle(container, "关闭");
+    assert.equal(startBtn.disabled, true, "first in-flight row remains disabled");
+    assert.equal(stopBtn.disabled, true, "second in-flight row is also disabled");
   } finally {
     cleanup(root, container);
   }

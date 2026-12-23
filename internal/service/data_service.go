@@ -17,9 +17,10 @@ import (
 // DataService backs storage stats, log capacity settings, client event
 // recording, and managed directory actions surfaced on the settings page.
 type DataService struct {
-	db   *database.DB
-	logs *logging.System
-	app  *AppService
+	db    *database.DB
+	store *store.Store
+	logs  *logging.System
+	app   *AppService
 
 	// openDir opens a managed directory in the OS file manager.
 	openDir func(dir string) error
@@ -27,8 +28,13 @@ type DataService struct {
 
 // NewDataService builds the service.
 func NewDataService(db *database.DB, logs *logging.System, app *AppService) *DataService {
+	var st *store.Store
+	if db != nil {
+		st = store.New(db)
+	}
 	return &DataService{
 		db:      db,
+		store:   st,
 		logs:    logs,
 		app:     app,
 		openDir: platformOpenDirectory,
@@ -81,8 +87,15 @@ func (s *DataService) GetDataView() (DataView, error) {
 			view.DatabaseBytes += fi.Size()
 		}
 	}
-	if n, err := store.New(s.db).CountInstances(ctx); err == nil {
-		view.InstanceCount = n
+	st := s.store
+	if st == nil && s.db != nil {
+		st = store.New(s.db)
+		defer func() { _ = st.Close() }()
+	}
+	if st != nil {
+		if n, err := st.CountInstances(ctx); err == nil {
+			view.InstanceCount = n
+		}
 	}
 	var usedBytes int64
 	for _, st := range s.logs.Stats() {

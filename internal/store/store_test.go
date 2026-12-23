@@ -167,3 +167,33 @@ func TestConcurrentAccess(t *testing.T) {
 		t.Errorf("instances = %d, want %d", len(instances), workers*perWorker)
 	}
 }
+
+func TestStore_CloseReleasesCachedStatements(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	for range 20 {
+		if _, err := s.CountInstances(ctx); err != nil {
+			t.Fatalf("CountInstances: %v", err)
+		}
+	}
+	cq, ok := s.q.(*cachedQuerier)
+	if !ok {
+		t.Fatalf("expected *cachedQuerier, got %T", s.q)
+	}
+	cq.mu.RLock()
+	before := len(cq.stmts)
+	cq.mu.RUnlock()
+	if before != 1 {
+		t.Fatalf("expected 1 cached statement for repeated CountInstances, got %d", before)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Store.Close: %v", err)
+	}
+	cq.mu.RLock()
+	after := len(cq.stmts)
+	cq.mu.RUnlock()
+	if after != 0 {
+		t.Fatalf("expected 0 cached statements after Close, got %d", after)
+	}
+}

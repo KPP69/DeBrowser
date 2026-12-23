@@ -82,6 +82,20 @@ func (c *cachedQuerier) QueryRowContext(ctx context.Context, query string, args 
 	return st.QueryRowContext(ctx, args...)
 }
 
+func (c *cachedQuerier) Close() error {
+	c.mu.Lock()
+	stmts := c.stmts
+	c.stmts = make(map[string]*sql.Stmt)
+	c.mu.Unlock()
+	var firstErr error
+	for _, st := range stmts {
+		if err := st.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 type Store struct {
 	db *database.DB // nil when bound to a transaction
 	q  querier
@@ -91,6 +105,14 @@ type Store struct {
 // New returns a Store over db.
 func New(db *database.DB) *Store {
 	return &Store{db: db, q: newCachedQuerier(db.SQL())}
+}
+
+// Close releases any cached prepared statements held by this Store.
+func (s *Store) Close() error {
+	if cq, ok := s.q.(*cachedQuerier); ok {
+		return cq.Close()
+	}
+	return nil
 }
 
 // WithTx runs fn with a transaction-bound Store: every repository call
@@ -164,7 +186,7 @@ func queryList[T any](ctx context.Context, q querier, op string, scan func(rowSc
 		return nil, fmt.Errorf("store: %s: %w", op, err)
 	}
 	defer func() { _ = rows.Close() }()
-	out := make([]T, 0, 16)
+	out := make([]T, 0, 64)
 	for rows.Next() {
 		v, err := scan(rows)
 		if err != nil {

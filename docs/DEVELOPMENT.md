@@ -112,30 +112,9 @@ cd ..
 
 ## 7. CI
 
-CI 在 GitHub Actions 的 `windows-latest` 上运行（job `build-windows`），包含 18 个步骤：
+CI 定义以 [.github/workflows/ci.yml](../.github/workflows/ci.yml) 为唯一真源（`windows-latest` / `build-windows`），覆盖 `gofmt`、Wails bindings 一致性、前端 typecheck/test/build、`go vet`、`go test -race ./...`（含 `internal/archcheck`）、短时 Fuzz、Benchmark 冒烟、图标生成与 `wails3 build` 产物上传。
 
-1. Check out repository
-2. Set up Go 1.26.10
-3. Set up Node.js 22
-4. `gofmt` 检查
-5. 安装 Wails CLI v3.0.0
-6. `npm ci`
-7. 生成 bindings
-8. 校验 bindings 与已提交版本一致
-9. 前端类型检查
-10. 前端单元测试
-11. 前端生产构建
-12. `go vet`
-13. `go test -race -p 2 -timeout 10m ./...`（含 `internal/archcheck` 架构与前端守卫）
-14. Go 短时 Fuzz 检查（6 个 `Fuzz*` 目标，含 `FuzzGuardQuotedSecretsAndLongTokens`，均以 `-fuzztime=3000x -parallel=1` 运行）
-15. Go Benchmark 冒烟检查（`-benchtime=50ms`）
-16. 从 `build/appicon.png` 生成 `build/windows/icon.ico`
-17. `wails3 build`（Windows x64）
-18. 上传产物 `DeBrowser-windows-amd64`
-
-触发条件：全部分支推送（`branches: ["**"]`）、所有 Pull Request，以及手动触发（`workflow_dispatch`）；非 `main` 分支按分支自动取消旧排队运行。
-
-任何内容都不会自动发布；发布是人工批准的步骤。CI 全绿只说明自动化检查通过，不等于 Windows 11 实机验收通过。
+全部分支推送、PR 及手动触发均自动运行（非 `main` 分支自动取消旧排队任务）；发布仍需人工批准，CI 全绿不替代 Windows 11 实机验收。
 
 ## 8. Windows 构建与打包
 

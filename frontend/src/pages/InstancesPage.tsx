@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TriangleAlert } from "lucide-react";
 import { InstanceService, ProxyService } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { Instance } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
@@ -57,7 +57,8 @@ export default function InstancesPage() {
   const [formInitial, setFormInitial] = useState<FormState>(EMPTY_FORM);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete>(null);
   const [busy, setBusy] = useState(false);
-  const [actingId, setActingId] = useState<string | null>(null);
+  const [actingIds, setActingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const actingRef = useRef<Set<string>>(new Set());
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{ verb: string; done: number; total: number; current: string } | null>(null);
@@ -163,14 +164,19 @@ export default function InstancesPage() {
   };
 
   const runAction = async (inst: Instance, kind: "start" | "stop") => {
+    if (actingRef.current.has(inst.id)) return;
     await runOperation(
       {
         module: "浏览器实例",
         action: kind === "start" ? "instance.start" : "instance.stop",
         errorPrefix: `${kind === "start" ? "启动" : "关闭"}实例失败：`,
-        onStart: () => setActingId(inst.id),
+        onStart: () => {
+          actingRef.current.add(inst.id);
+          setActingIds(new Set(actingRef.current));
+        },
         onFinally: async () => {
-          setActingId(null);
+          actingRef.current.delete(inst.id);
+          setActingIds(new Set(actingRef.current));
           await refreshInstances();
         },
       },
@@ -342,7 +348,7 @@ export default function InstancesPage() {
         allSelected={allSelected}
         batchBusy={batchBusy}
         browsersLoaded={browsersLoaded}
-        actingId={actingId}
+        actingIds={actingIds}
         proxyBindings={proxyBindings}
         onToggleSelected={(id, checked) => setSelectedIds((p) => toggleSet(p, id, checked))}
         onToggleSelectAll={(checked) => setSelectedIds(checked ? new Set(displayInstances.map((i) => i.id)) : new Set())}

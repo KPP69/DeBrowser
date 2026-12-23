@@ -28,7 +28,7 @@ export interface InstanceTableProps {
   allSelected: boolean;
   batchBusy: boolean;
   browsersLoaded: boolean;
-  actingId: string | null;
+  actingIds: ReadonlySet<string>;
   proxyBindings: BindingView[];
   onToggleSelected: (id: string, checked: boolean) => void;
   onToggleSelectAll: (checked: boolean) => void;
@@ -47,7 +47,7 @@ export default function InstanceTable({
   allSelected,
   batchBusy,
   browsersLoaded,
-  actingId,
+  actingIds,
   proxyBindings,
   onToggleSelected,
   onToggleSelectAll,
@@ -130,7 +130,7 @@ export default function InstanceTable({
                           variant="soft-danger"
                           size="sm"
                           title="关闭"
-                          disabled={batchBusy || transitioning || actingId === inst.id || inst.status === "stopping"}
+                          disabled={batchBusy || transitioning || actingIds.has(inst.id) || inst.status === "stopping"}
                           onClick={() => void onRunAction(inst, "stop")}
                         >
                           <Square size={13} /> 关闭
@@ -140,7 +140,7 @@ export default function InstanceTable({
                           variant="soft-accent"
                           size="sm"
                           title="启动"
-                          disabled={batchBusy || active || transitioning || actingId === inst.id}
+                          disabled={batchBusy || active || transitioning || actingIds.has(inst.id)}
                           onClick={() => void onRunAction(inst, "start")}
                         >
                           <Play size={13} /> 启动
