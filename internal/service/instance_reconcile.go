@@ -165,7 +165,7 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		return
 	}
 	s.rtMu.Lock()
-	alreadyActive := s.procs[inst.ID] != nil || s.transient[inst.ID] != "" || s.unverified[inst.ID] == unverifiedSession
+	alreadyActive := s.procs[inst.ID] != nil || s.transient[inst.ID] != ""
 	s.rtMu.Unlock()
 	if alreadyActive {
 		return

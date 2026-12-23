@@ -75,7 +75,15 @@ func (t *pageTracker) Session(targetID string) (string, bool) {
 }
 
 func (t *pageTracker) targetOfSessionLocked(sessionID string) string {
-	return t.bySession[sessionID]
+	if tid, ok := t.bySession[sessionID]; ok {
+		return tid
+	}
+	for id, sid := range t.sessions {
+		if sid == sessionID {
+			return id
+		}
+	}
+	return ""
 }
 
 func (t *pageTracker) TargetOfSession(sessionID string) (string, bool) {
