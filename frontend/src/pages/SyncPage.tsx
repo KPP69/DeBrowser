@@ -42,6 +42,8 @@ export default function SyncPage() {
   const [stopping, setStopping] = useState(false);
   const [windowsArranged, setWindowsArranged] = useState(false);
   const inFlightRef = useRef(0);
+  const startingRef = useRef(false);
+  const stoppingRef = useRef(false);
   const refreshFailedRef = useRef(false);
   const refreshGuard = useRef(createSeqGuard()).current;
   const monitorsGuard = useRef(createSeqGuard()).current;
@@ -136,14 +138,16 @@ export default function SyncPage() {
   }, [refresh, appPage]);
 
   const run = async (action: string, fn: (op: string) => Promise<unknown>, okMessage: string) => {
-    if (!canRunSyncAction(action, busy, starting, stopping)) return;
+    if (!canRunSyncAction(action, inFlightRef.current > 0, startingRef.current, stoppingRef.current)) return;
+    inFlightRef.current += 1;
+    if (action === "start") startingRef.current = true;
+    if (action === "stop") stoppingRef.current = true;
     await runOperation(
       {
         module: "sync",
         action,
         successMessage: okMessage,
         onStart: () => {
-          inFlightRef.current += 1;
           setBusy(true);
           if (action === "start") setStarting(true);
           if (action === "stop") setStopping(true);
@@ -154,8 +158,14 @@ export default function SyncPage() {
         },
         onFinally: () => {
           inFlightRef.current = Math.max(0, inFlightRef.current - 1);
-          if (action === "start") setStarting(false);
-          if (action === "stop") setStopping(false);
+          if (action === "start") {
+            startingRef.current = false;
+            setStarting(false);
+          }
+          if (action === "stop") {
+            stoppingRef.current = false;
+            setStopping(false);
+          }
           setBusy(inFlightRef.current > 0);
           void refresh();
         },

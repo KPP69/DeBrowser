@@ -38,6 +38,10 @@ export default function ProxyNodePicker({
     return nodes.filter((n) => n.name.toLowerCase().includes(q));
   }, [nodes, query]);
 
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
+
   // 点击组件外或按 Escape 关闭菜单。
   useEffect(() => {
     if (!open) return;
@@ -64,6 +68,7 @@ export default function ProxyNodePicker({
   }, [open, isTopLayer]);
 
   const choose = (nodeId: string) => {
+    if (disabled) return;
     setOpen(false);
     setQuery("");
     onChange(nodeId);
@@ -79,12 +84,12 @@ export default function ProxyNodePicker({
         disabled={disabled}
         aria-label={ariaLabel}
         className="flex w-full items-center gap-2 rounded-md border border-(--border) bg-(--input-bg) px-2.5 py-1.5 text-left text-sm text-(--text-main) outline-none transition enabled:hover:bg-(--hover-bg) disabled:opacity-40 disabled:cursor-not-allowed"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => { if (!disabled) setOpen((v) => !v); }}
       >
         <span className="min-w-0 flex-1 truncate">{selected ? selected.name : "未设置"}</span>
         <ChevronDown size={14} className="shrink-0 text-(--text-faint)" />
       </button>
-      {open && (
+      {open && !disabled && (
         <div className="absolute right-0 z-30 mt-1 w-64 max-w-[80vw] overflow-hidden rounded-md border border-(--border-strong) bg-(--panel-bg) shadow-xl">
           <div className="border-b border-(--border) p-2">
             <div className="relative">
@@ -102,7 +107,7 @@ export default function ProxyNodePicker({
               />
             </div>
           </div>
-          <button type="button" className={rowCls} onClick={() => choose("")}>
+          <button type="button" disabled={disabled} className={rowCls} onClick={() => choose("")}>
             <span className="min-w-0 flex-1 truncate">未设置</span>
             {value === "" && <Check size={14} className="shrink-0 text-(--accent)" />}
           </button>
@@ -111,7 +116,7 @@ export default function ProxyNodePicker({
               <p className="px-3 py-2 text-sm text-(--text-faint)">无匹配结果</p>
             ) : (
               filtered.map((n) => (
-                <button key={n.id} type="button" className={rowCls} onClick={() => choose(n.id)}>
+                <button key={n.id} type="button" disabled={disabled} className={rowCls} onClick={() => choose(n.id)}>
                   <span className="min-w-0 flex-1 truncate">{n.name}</span>
                   {value === n.id && <Check size={14} className="shrink-0 text-(--accent)" />}
                 </button>

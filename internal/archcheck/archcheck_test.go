@@ -2001,30 +2001,209 @@ var useEffectStartRe = regexp.MustCompile(`useEffect\s*\(\s*\(\s*\)\s*=>\s*`)
 var directArrowPrefixRe = regexp.MustCompile(`^\(\s*\)\s*=>\s*`)
 var returnArrowPrefixRe = regexp.MustCompile(`\breturn\s*\(\s*\)\s*=>\s*`)
 
-// scanBalancedBraces returns the slice length of a '{...}' block starting at s[0],
-// skipping JS string ('...', "...", `...`) and escaped characters so literal braces
-// inside strings do not corrupt depth tracking.
-func scanBalancedBraces(s string) int {
-	if len(s) == 0 || s[0] != '{' {
-		return -1
+// sanitizeJSForBraceScan replaces JS/TS comments, string/regex bodies, and
+// template-literal text segments with spaces (preserving newlines and template
+// `${...}` expressions) in a single lexical pass. This keeps byte offsets exact
+// while preventing quotes, slashes, or braces inside literals/comments from
+// corrupting brace depth or stripping code.
+func sanitizeJSForBraceScan(src string) string {
+	out := []byte(src)
+	n := len(src)
+	var tmplExprDepth []int // brace depth inside active template `${...}` expressions
+	canStartRegex := true
+
+	isIdentByte := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
 	}
-	depth := 0
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if quote != 0 {
-			if c == '\\' && i+1 < len(s) {
-				i++
+	isRegexKeyword := func(word string) bool {
+		switch word {
+		case "return", "case", "throw", "typeof", "void", "delete", "in", "of", "instanceof", "new", "yield", "await", "else":
+			return true
+		}
+		return false
+	}
+
+	scanTemplateChunk := func(start int) int {
+		i := start
+		for i < n {
+			c := src[i]
+			if c == '\\' && i+1 < n {
+				out[i] = ' '
+				if src[i+1] != '\n' {
+					out[i+1] = ' '
+				}
+				i += 2
 				continue
 			}
-			if c == quote {
-				quote = 0
+			if c == '`' {
+				out[i] = ' '
+				canStartRegex = false
+				return i + 1
+			}
+			if c == '$' && i+1 < n && src[i+1] == '{' {
+				out[i] = ' '
+				out[i+1] = ' '
+				tmplExprDepth = append(tmplExprDepth, 1)
+				canStartRegex = true
+				return i + 2
+			}
+			if c != '\n' {
+				out[i] = ' '
+			}
+			i++
+		}
+		return i
+	}
+
+	for i := 0; i < n; {
+		c := src[i]
+		// Comments
+		if c == '/' && i+1 < n && src[i+1] == '/' {
+			for i < n && src[i] != '\n' {
+				out[i] = ' '
+				i++
 			}
 			continue
 		}
+		if c == '/' && i+1 < n && src[i+1] == '*' {
+			out[i], out[i+1] = ' ', ' '
+			i += 2
+			for i < n {
+				if src[i] == '*' && i+1 < n && src[i+1] == '/' {
+					out[i], out[i+1] = ' ', ' '
+					i += 2
+					break
+				}
+				if src[i] != '\n' {
+					out[i] = ' '
+				}
+				i++
+			}
+			continue
+		}
+		// Strings
+		if c == '\'' || c == '"' {
+			q := c
+			out[i] = ' '
+			i++
+			for i < n {
+				if src[i] == '\\' && i+1 < n {
+					out[i] = ' '
+					if src[i+1] != '\n' {
+						out[i+1] = ' '
+					}
+					i += 2
+					continue
+				}
+				ch := src[i]
+				if ch != '\n' {
+					out[i] = ' '
+				}
+				i++
+				if ch == q {
+					break
+				}
+			}
+			canStartRegex = false
+			continue
+		}
+		// Template literal start
+		if c == '`' {
+			out[i] = ' '
+			i = scanTemplateChunk(i + 1)
+			continue
+		}
+		// Regex literal
+		if c == '/' && canStartRegex {
+			out[i] = ' '
+			i++
+			inClass := false
+			for i < n {
+				ch := src[i]
+				if ch == '\n' {
+					break
+				}
+				if ch == '\\' && i+1 < n {
+					out[i] = ' '
+					if src[i+1] != '\n' {
+						out[i+1] = ' '
+					}
+					i += 2
+					continue
+				}
+				out[i] = ' '
+				i++
+				if ch == '[' {
+					inClass = true
+				} else if ch == ']' {
+					inClass = false
+				} else if ch == '/' && !inClass {
+					for i < n && ((src[i] >= 'a' && src[i] <= 'z') || (src[i] >= 'A' && src[i] <= 'Z')) {
+						out[i] = ' '
+						i++
+					}
+					break
+				}
+			}
+			canStartRegex = false
+			continue
+		}
+		// Braces (including template `${...}` resumption)
+		if c == '{' {
+			if len(tmplExprDepth) > 0 {
+				tmplExprDepth[len(tmplExprDepth)-1]++
+			}
+			canStartRegex = true
+			i++
+			continue
+		}
+		if c == '}' {
+			if len(tmplExprDepth) > 0 {
+				top := len(tmplExprDepth) - 1
+				tmplExprDepth[top]--
+				if tmplExprDepth[top] == 0 {
+					tmplExprDepth = tmplExprDepth[:top]
+					out[i] = ' '
+					i = scanTemplateChunk(i + 1)
+					continue
+				}
+			}
+			canStartRegex = true
+			i++
+			continue
+		}
+		// Identifiers/keywords
+		if isIdentByte(c) {
+			start := i
+			for i < n && isIdentByte(src[i]) {
+				i++
+			}
+			canStartRegex = isRegexKeyword(src[start:i])
+			continue
+		}
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			i++
+			continue
+		}
+		// Punctuation that can precede a regex literal
 		switch c {
-		case '\'', '"', '`':
-			quote = c
+		case '(', '[', ',', ':', ';', '=', '!', '&', '|', '?', '+', '-', '*', '%', '^', '~', '<', '>':
+			canStartRegex = true
+		default:
+			canStartRegex = false
+		}
+		i++
+	}
+	return string(out)
+}
+
+func scanBalancedBraces(sanitized string) int {
+	if len(sanitized) == 0 || sanitized[0] != '{' {
+		return -1
+	}
+	depth := 0
+	for i := 0; i < len(sanitized); i++ {
+		switch sanitized[i] {
 		case '{':
 			depth++
 		case '}':
@@ -2055,11 +2234,11 @@ func extractArrowBody(rest string) string {
 	return rest
 }
 
-func extractUseEffectCleanups(src string) []string {
+func extractUseEffectCleanups(sanitized string) []string {
 	var blocks []string
-	locs := useEffectStartRe.FindAllStringIndex(src, -1)
+	locs := useEffectStartRe.FindAllStringIndex(sanitized, -1)
 	for _, loc := range locs {
-		rest := src[loc[1]:]
+		rest := sanitized[loc[1]:]
 		if m := directArrowPrefixRe.FindStringIndex(rest); m != nil {
 			if body := extractArrowBody(rest[m[1]:]); body != "" {
 				blocks = append(blocks, rest[:m[1]]+body)
@@ -2068,9 +2247,23 @@ func extractUseEffectCleanups(src string) []string {
 		}
 		if end := scanBalancedBraces(rest); end > 0 {
 			effectBody := rest[:end]
-			for _, rloc := range returnArrowPrefixRe.FindAllStringIndex(effectBody, -1) {
-				if body := extractArrowBody(effectBody[rloc[1]:]); body != "" {
-					blocks = append(blocks, effectBody[rloc[0]:rloc[1]]+body)
+			// Only match `return () => ...` at brace depth 1 (direct statement of
+			// the useEffect callback body), ignoring nested helper functions.
+			depth := 0
+			for i := 0; i < len(effectBody); i++ {
+				switch effectBody[i] {
+				case '{':
+					depth++
+				case '}':
+					depth--
+				default:
+					if depth == 1 && effectBody[i] == 'r' && (i == 0 || !((effectBody[i-1] >= 'a' && effectBody[i-1] <= 'z') || (effectBody[i-1] >= 'A' && effectBody[i-1] <= 'Z') || (effectBody[i-1] >= '0' && effectBody[i-1] <= '9') || effectBody[i-1] == '_' || effectBody[i-1] == '$')) {
+						if m := returnArrowPrefixRe.FindStringIndex(effectBody[i:]); m != nil && m[0] == 0 {
+							if body := extractArrowBody(effectBody[i+m[1]:]); body != "" {
+								blocks = append(blocks, effectBody[i:i+m[1]]+body)
+							}
+						}
+					}
 				}
 			}
 		}
@@ -2082,7 +2275,7 @@ func checkFrontendSeqGuardInvalidation(relSlash, content string) []string {
 	if relSlash == "frontend/src/lib/seqGuard.ts" || !strings.Contains(content, "createSeqGuard(") {
 		return nil
 	}
-	noComments := lineCommentRe.ReplaceAllString(blockCommentRe.ReplaceAllString(content, ""), "")
+	noComments := sanitizeJSForBraceScan(content)
 	matches := seqGuardDeclRe.FindAllStringSubmatch(noComments, -1)
 	if len(matches) == 0 {
 		return []string{relSlash + ": calls createSeqGuard( without recognizable `const <name> = useRef(createSeqGuard(` binding; ensure it is invalidated on unmount"}
@@ -2171,6 +2364,35 @@ export function Demo() {
 }`
 		if got := checkFrontendSeqGuardInvalidation("frontend/src/pages/NestedGood.tsx", nestedOk); len(got) != 0 {
 			t.Fatalf("expected nested-brace cleanup with literal brace to pass, got %v", got)
+		}
+		nestedDead := `import { useEffect, useRef } from "react";
+import { createSeqGuard } from "../lib/seqGuard";
+export function Demo() {
+  const reqGuard = useRef(createSeqGuard()).current;
+  useEffect(() => {
+    const neverCalled = () => { return () => reqGuard.invalidate(); };
+    void neverCalled;
+  }, [reqGuard]);
+  return null;
+}`
+		if got := checkFrontendSeqGuardInvalidation("frontend/src/pages/DeadNested.tsx", nestedDead); len(got) == 0 {
+			t.Fatal("expected nested dead return cleanup inside helper to fail, got none")
+		}
+		lexerEdgeOk := "import { useEffect, useRef } from \"react\";\n" +
+			"import { createSeqGuard } from \"../lib/seqGuard\";\n" +
+			"export function Demo(cond: boolean) {\n" +
+			"  const reqGuard = useRef(createSeqGuard()).current;\n" +
+			"  useEffect(() => {\n" +
+			"    const s = `${cond ? `}` : \"\"}`;\n" +
+			"    const r1 = /\"/; const r2 = /}/;\n" +
+			"    const s2 = \" // }\";\n" +
+			"    void s; void r1; void r2; void s2;\n" +
+			"    return () => { if (cond) { reqGuard.invalidate(); } };\n" +
+			"  }, [reqGuard, cond]);\n" +
+			"  return null;\n" +
+			"}"
+		if got := checkFrontendSeqGuardInvalidation("frontend/src/pages/LexerEdge.tsx", lexerEdgeOk); len(got) != 0 {
+			t.Fatalf("expected nested template / regex / comment-in-string cleanup to pass, got %v", got)
 		}
 	})
 }

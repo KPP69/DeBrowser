@@ -228,3 +228,20 @@ func TestStore_CloseConcurrentWithQueriesDoesNotLeak(t *testing.T) {
 		t.Fatalf("expected 0 cached statements after Close, got %d", remaining)
 	}
 }
+
+func TestStore_ClosedFailsClosedWhileDBStillOpen(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := s.ListBookmarkNodes(ctx); err == nil {
+		t.Fatal("expected ListBookmarkNodes on closed store to fail, got nil")
+	}
+	if err := s.DeleteBookmarkNode(ctx, "nonexistent"); err == nil {
+		t.Fatal("expected DeleteBookmarkNode on closed store to fail, got nil")
+	}
+	if _, err := s.GetInstance(ctx, "nonexistent"); err == nil {
+		t.Fatal("expected GetInstance on closed store to fail, got nil")
+	}
+}

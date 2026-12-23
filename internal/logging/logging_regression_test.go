@@ -299,3 +299,40 @@ func TestGuardWave3ScrubRegressions(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubCredentials_AuthorizationSchemes(t *testing.T) {
+	cases := []struct {
+		name   string
+		input  string
+		secret string
+	}{
+		{
+			name:   "bearer_jwt",
+			input:  "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+			secret: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+		},
+		{
+			name:   "token_scheme",
+			input:  "Authorization: Token gh_1234567890abcdef123456",
+			secret: "gh_1234567890abcdef123456",
+		},
+		{
+			name:   "digest_scheme",
+			input:  "Authorization: Digest c2VjcmV0X2RpZ2VzdF90b2tlbg==",
+			secret: "c2VjcmV0X2RpZ2VzdF90b2tlbg==",
+		},
+		{
+			name:   "basic_scheme",
+			input:  "Authorization: Basic dXNlcjpwYXNzMTIzNDU2",
+			secret: "dXNlcjpwYXNzMTIzNDU2",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScrubErrorText(tc.input)
+			if strings.Contains(got, tc.secret) {
+				t.Fatalf("secret leaked in scrubbed output: %q", got)
+			}
+		})
+	}
+}

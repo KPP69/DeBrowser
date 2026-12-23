@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,6 +32,7 @@ type File struct {
 	roots     map[string]any
 	maxID     int
 	nodeCount int
+	seenIDs   map[string]struct{}
 }
 
 // Parse decodes and validates a single-value Chromium Bookmarks JSON document,
@@ -61,11 +63,11 @@ func Parse(data []byte) (*File, error) {
 	if hint < 64 {
 		hint = 64
 	}
-	maxID, count, err := validateRoots(roots, hint)
+	maxID, seenIDs, err := validateRoots(roots, hint)
 	if err != nil {
 		return nil, err
 	}
-	return &File{doc: doc, roots: roots, maxID: maxID, nodeCount: count}, nil
+	return &File{doc: doc, roots: roots, maxID: maxID, nodeCount: len(seenIDs), seenIDs: seenIDs}, nil
 }
 
 func (f *File) validate() error {
@@ -76,29 +78,30 @@ func (f *File) validate() error {
 	if hint < 64 {
 		hint = 64
 	}
-	_, count, err := validateRoots(f.roots, hint)
+	_, seenIDs, err := validateRoots(f.roots, hint)
 	if err == nil {
-		f.nodeCount = count
+		f.nodeCount = len(seenIDs)
+		f.seenIDs = seenIDs
 	}
 	return err
 }
 
-func validateRoots(roots map[string]any, hint int) (int, int, error) {
+func validateRoots(roots map[string]any, hint int) (int, map[string]struct{}, error) {
 	maxID := 0
 	seenIDs := make(map[string]struct{}, hint)
 	for key, raw := range roots {
 		node, ok := raw.(map[string]any)
 		if !ok {
-			return 0, 0, fmt.Errorf("chromebookmarks: root %q is not an object", key)
+			return 0, nil, fmt.Errorf("chromebookmarks: root %q is not an object", key)
 		}
 		if err := validateNode(node, &maxID, seenIDs); err != nil {
-			return 0, 0, fmt.Errorf("chromebookmarks: root %q: %w", key, err)
+			return 0, nil, fmt.Errorf("chromebookmarks: root %q: %w", key, err)
 		}
 		if TypeOf(node) != "folder" {
-			return 0, 0, fmt.Errorf("chromebookmarks: root %q is not a folder", key)
+			return 0, nil, fmt.Errorf("chromebookmarks: root %q is not a folder", key)
 		}
 	}
-	return maxID, len(seenIDs), nil
+	return maxID, seenIDs, nil
 }
 
 // validateNode recursively validates node structure, enforces unique non-empty
@@ -283,8 +286,27 @@ func newURLNode(name, url, id string) map[string]any {
 }
 
 func (f *File) nextID() string {
-	f.maxID++
-	return strconv.Itoa(f.maxID)
+	if f.seenIDs == nil {
+		f.seenIDs = make(map[string]struct{})
+	}
+	if f.maxID >= 0 && f.maxID < math.MaxInt {
+		for f.maxID < math.MaxInt {
+			f.maxID++
+			id := strconv.Itoa(f.maxID)
+			if _, exists := f.seenIDs[id]; !exists {
+				f.seenIDs[id] = struct{}{}
+				return id
+			}
+		}
+	}
+	for cand := 1; cand < math.MaxInt; cand++ {
+		id := strconv.Itoa(cand)
+		if _, exists := f.seenIDs[id]; !exists {
+			f.seenIDs[id] = struct{}{}
+			return id
+		}
+	}
+	return newGUID()
 }
 
 // NewFolder builds a fresh folder node with a document-unique id.
@@ -702,7 +724,8 @@ func Save(profileDir string, f *File) error {
 	backupPath := filepath.Join(profileDir, backupName)
 
 	staged, err := writeStagingFunc(profileDir, "Bookmarks.tmp-*", true, func(w io.Writer) error {
-		if err := writeIndentedJSON(w, f.doc); err != nil {
+		lw := &limitWriter{w: w, remaining: maxBookmarksFileBytes}
+		if err := writeIndentedJSON(lw, f.doc); err != nil {
 			return fmt.Errorf("chromebookmarks: serialize: %w", err)
 		}
 		return nil
@@ -727,4 +750,18 @@ func Save(profileDir string, f *File) error {
 		_ = dir.Close()
 	}
 	return nil
+}
+
+type limitWriter struct {
+	w         io.Writer
+	remaining int64
+}
+
+func (l *limitWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > l.remaining {
+		return 0, fmt.Errorf("Bookmarks exceeds maximum size of %d bytes", maxBookmarksFileBytes)
+	}
+	n, err := l.w.Write(p)
+	l.remaining -= int64(n)
+	return n, err
 }

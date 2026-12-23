@@ -358,3 +358,69 @@ func TestReadRegularBookmarksFileRejectsOversize(t *testing.T) {
 		t.Fatal("Save succeeded when original Bookmarks file exceeds size limit")
 	}
 }
+
+func TestNextID_NoOverflowAtMaxInt(t *testing.T) {
+	raw := `{"version":1,"roots":{"bookmark_bar":{"id":"9223372036854775807","name":"Bar","type":"folder","children":[]}}}`
+	f, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	n1 := f.NewBookmark("One", "https://example.com/1")
+	n2 := f.NewBookmark("Two", "https://example.com/2")
+	id1 := nodeID(n1)
+	id2 := nodeID(n2)
+	if strings.HasPrefix(id1, "-") || strings.HasPrefix(id2, "-") {
+		t.Fatalf("nextID wrapped to negative: id1=%q id2=%q", id1, id2)
+	}
+	if id1 == id2 || id1 == "9223372036854775807" || id2 == "9223372036854775807" {
+		t.Fatalf("nextID collision: id1=%q id2=%q", id1, id2)
+	}
+	AppendChild(f.Root("bookmark_bar"), n1)
+	AppendChild(f.Root("bookmark_bar"), n2)
+	dir := t.TempDir()
+	if err := Save(dir, f); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	reloaded, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load after Save: %v", err)
+	}
+	if len(Children(reloaded.Root("bookmark_bar"))) != 2 {
+		t.Fatalf("expected 2 children after reload")
+	}
+}
+
+func TestSave_RejectsOversizedDocumentWithoutOverwriting(t *testing.T) {
+	dir := t.TempDir()
+	orig, err := Parse([]byte(fixture))
+	if err != nil {
+		t.Fatalf("Parse fixture: %v", err)
+	}
+	if err := Save(dir, orig); err != nil {
+		t.Fatalf("initial Save: %v", err)
+	}
+	before, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatalf("ReadFile before: %v", err)
+	}
+
+	big, err := Parse([]byte(fixture))
+	if err != nil {
+		t.Fatalf("Parse fixture for big: %v", err)
+	}
+	bar := big.Root("bookmark_bar")
+	bigURL := "https://example.com/" + strings.Repeat("a", 1024*1024)
+	for i := 0; i < 34; i++ {
+		AppendChild(bar, big.NewBookmark("big", bigURL))
+	}
+	if err := Save(dir, big); err == nil {
+		t.Fatal("expected Save to reject document > maxBookmarksFileBytes, got nil")
+	}
+	after, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatalf("ReadFile after: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatal("oversized Save modified existing Bookmarks file")
+	}
+}

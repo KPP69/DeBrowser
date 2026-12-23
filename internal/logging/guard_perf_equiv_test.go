@@ -13,7 +13,8 @@ func referenceScrubCredentials(s string) string {
 		return ""
 	}
 	s = urlUserinfoRe.ReplaceAllString(s, "$1***@")
-	s = basicAuthHeaderRe.ReplaceAllString(s, "${1}***")
+	s = authSchemeHeaderRe.ReplaceAllString(s, "${1}***")
+	s = bearerRe.ReplaceAllString(s, "${1}***")
 	s = basicRe.ReplaceAllStringFunc(s, func(m string) string {
 		idx := strings.LastIndexAny(m, " \t\r\n")
 		if idx < 0 {
@@ -25,7 +26,6 @@ func referenceScrubCredentials(s string) string {
 		return m
 	})
 	s = kvSecretRe.ReplaceAllString(s, "${1}=***")
-	s = bearerRe.ReplaceAllString(s, "${1}***")
 	s = longTokenRe.ReplaceAllStringFunc(s, func(tok string) string {
 		if isPathLike(tok) {
 			return tok
@@ -40,7 +40,7 @@ func TestProp_GuardFastPathMatchesRegexOracle(t *testing.T) {
 		"plain message ", "https://user:pass@example.com/a/b ", "http://host:8080/ok ",
 		"password=hunter2 ", `{"access_token":"abc123456"} `, `"client_secret":"xyz" `,
 		"Authorization: Basic dXNlcjpwYXNzMTIz ", "basic authentication required ",
-		"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig ",
+		"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig ", "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig ", "Authorization: Token gh_1234567890abcdef ",
 		"api_key=12345 ", "sessionid=deadbeef ", "cookie: sid=123 ",
 		"oauth:ok ", "preauth=1 ", "reauth:2 ",
 		"/home/user/projects/DeBrowser/data/profiles/inst1 ",

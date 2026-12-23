@@ -71,6 +71,9 @@ func (c *cachedQuerier) stmt(ctx context.Context, query string) (*sql.Stmt, erro
 func (c *cachedQuerier) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	st, err := c.stmt(ctx, query)
 	if err != nil {
+		if errors.Is(err, sql.ErrConnDone) {
+			return nil, err
+		}
 		return c.db.ExecContext(ctx, query, args...)
 	}
 	return st.ExecContext(ctx, args...)
@@ -79,6 +82,9 @@ func (c *cachedQuerier) ExecContext(ctx context.Context, query string, args ...a
 func (c *cachedQuerier) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	st, err := c.stmt(ctx, query)
 	if err != nil {
+		if errors.Is(err, sql.ErrConnDone) {
+			return nil, err
+		}
 		return c.db.QueryContext(ctx, query, args...)
 	}
 	return st.QueryContext(ctx, args...)
@@ -87,6 +93,11 @@ func (c *cachedQuerier) QueryContext(ctx context.Context, query string, args ...
 func (c *cachedQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
 	st, err := c.stmt(ctx, query)
 	if err != nil {
+		if errors.Is(err, sql.ErrConnDone) {
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			return c.db.QueryRowContext(cancelled, query, args...)
+		}
 		return c.db.QueryRowContext(ctx, query, args...)
 	}
 	return st.QueryRowContext(ctx, args...)
