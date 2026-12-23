@@ -98,8 +98,8 @@ func TestProxyStartStop_NonBlockingCancel(t *testing.T) {
 // exceeding proxyMaxFetchedBytes return an explicit error rather than being
 // silently truncated.
 func TestProxyFetch_NoSilentTruncation(t *testing.T) {
-	allowLoopbackSubscriptionForTest = true
-	t.Cleanup(func() { allowLoopbackSubscriptionForTest = false })
+	allowLoopbackSubscriptionForTest.Store(true)
+	t.Cleanup(func() { allowLoopbackSubscriptionForTest.Store(false) })
 	oversized := bytes.Repeat([]byte("a"), proxyMaxFetchedBytes+1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -368,16 +368,29 @@ func TestProxyFetch_RejectsLoopbackPrivateAndLinkLocalIP(t *testing.T) {
 	targets := []string{
 		"http://127.0.0.1/sub.yaml",
 		"http://[::1]/sub.yaml",
+		"http://[::ffff:127.0.0.1]/sub.yaml",
+		"http://0.0.0.0/sub.yaml",
+		"http://0.1.2.3/sub.yaml",
+		"http://[::ffff:0.1.2.3]/sub.yaml",
+		"http://[::]/sub.yaml",
 		"http://10.0.0.1/sub.yaml",
+		"http://100.64.0.1/sub.yaml",
+		"http://100.100.100.200/latest/meta-data/",
 		"http://172.16.0.1/sub.yaml",
 		"http://192.168.1.1/sub.yaml",
+		"http://198.18.0.1/sub.yaml",
+		"http://240.0.0.1/sub.yaml",
+		"http://255.255.255.255/sub.yaml",
+		"http://[64:ff9b::127.0.0.1]/sub.yaml",
+		"http://[64:ff9b:1::127.0.0.1]/sub.yaml",
+		"http://[::127.0.0.1]/sub.yaml",
+		"http://[2002:7f00:0001::]/sub.yaml",
 		"http://[fc00::1]/sub.yaml",
 		"http://[fd12:3456:789a::1]/sub.yaml",
+		"http://[fec0::1]/sub.yaml",
 		"http://169.254.169.254/latest/meta-data/",
 		"http://[fe80::1]/sub.yaml",
 		"http://[fd00:ec2::254]/latest/meta-data/",
-		"http://0.0.0.0/sub.yaml",
-		"http://[::]/sub.yaml",
 	}
 	for _, target := range targets {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -409,5 +422,21 @@ func TestParseProxyNodes_RejectsDeeplyNestedYAML(t *testing.T) {
 
 	if _, err := parseProxyNodes([]byte(b.String())); err == nil || !strings.Contains(err.Error(), "嵌套深度") {
 		t.Fatalf("expected nesting depth error for depth=%d, got %v", depth, err)
+	}
+}
+
+func TestIsSafeSourceFileName(t *testing.T) {
+	for _, bad := range []string{
+		"", ".", "..", "../evil.yaml", `..\evil.yaml`, `a\b.yaml`, "a/b.yaml",
+		"C:foo.yaml", `C:\Windows\evil.yaml`, "foo.", "foo ", "CON", "NUL.yaml", "com1.yaml", "bad\x00.yaml",
+	} {
+		if isSafeSourceFileName(bad) {
+			t.Fatalf("isSafeSourceFileName(%q) = true, want false", bad)
+		}
+	}
+	for _, good := range []string{"abc-123.yaml", "source_1.yml"} {
+		if !isSafeSourceFileName(good) {
+			t.Fatalf("isSafeSourceFileName(%q) = false, want true", good)
+		}
 	}
 }

@@ -423,6 +423,30 @@ func (s *ProxyService) ListSources() ([]SourceView, error) {
 	return out, nil
 }
 
+var windowsReservedDeviceNames = map[string]struct{}{
+	"CON": {}, "PRN": {}, "AUX": {}, "NUL": {},
+	"COM1": {}, "COM2": {}, "COM3": {}, "COM4": {}, "COM5": {}, "COM6": {}, "COM7": {}, "COM8": {}, "COM9": {},
+	"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {}, "LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
+}
+
 func isSafeSourceFileName(name string) bool {
-	return name != "" && name != "." && name != ".." && filepath.Base(name) == name
+	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
+		return false
+	}
+	if strings.ContainsAny(name, `/\:`) || strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	stem := strings.ToUpper(name)
+	if dot := strings.IndexByte(stem, '.'); dot >= 0 {
+		stem = stem[:dot]
+	}
+	if _, reserved := windowsReservedDeviceNames[stem]; reserved {
+		return false
+	}
+	return true
 }

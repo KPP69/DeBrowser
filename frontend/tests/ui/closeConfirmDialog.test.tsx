@@ -1,8 +1,9 @@
 // UI regression tests for main window close confirmation dialog in App.tsx:
 // 1. App emits app:ready on mount so backend knows the UI can handle close prompts.
-// 2. Receiving app:close-requested opens the confirmation dialog (确认退出).
+// 2. Receiving app:close-requested opens the confirmation dialog and emits app:close-prompt-ack.
 // 3. Clicking 取消 or pressing Escape closes the dialog without emitting app:confirm-close.
 // 4. Clicking 确认退出 emits app:confirm-close exactly once (double-click guarded).
+// 5. If Events.Emit(app:confirm-close) rejects, closing state recovers so the dialog is never trapped.
 /** @jsxRuntime automatic */
 import "./setup.js";
 import { test } from "node:test";
@@ -69,7 +70,7 @@ function findButtonByText(container: HTMLElement, text: string): HTMLButtonEleme
   );
 }
 
-test("App close confirmation: cancel, Escape, and single-emit confirm flow", async () => {
+test("App close confirmation: ack, cancel, Escape, and single-emit confirm flow", async () => {
   resetStores();
   const emittedEvents: string[] = [];
 
@@ -101,12 +102,17 @@ test("App close confirmation: cancel, Escape, and single-emit confirm flow", asy
     );
     assert.equal(container.querySelector('[role="dialog"]'), null, "dialog should be closed initially");
 
-    // 2. Backend sends app:close-requested -> dialog opens.
+    // 2. Backend sends app:close-requested -> dialog opens and emits app:close-prompt-ack.
     dispatchBackendEvent(AppEvents.CloseRequested);
     await flush(2);
     const dialog = container.querySelector('[role="dialog"]');
     assert.ok(dialog, "close confirmation dialog should open on app:close-requested");
     assert.ok(dialog.textContent?.includes("确认退出 DeBrowser 吗？"), "dialog should display confirmation text");
+    assert.equal(
+      emittedEvents.filter((e) => e === AppEvents.ClosePromptAck).length,
+      1,
+      "opening close dialog must emit app:close-prompt-ack",
+    );
 
     // 3. Clicking 取消 closes dialog without emitting app:confirm-close.
     const cancelBtn = findButtonByText(container, "取消");
@@ -156,6 +162,67 @@ test("App close confirmation: cancel, Escape, and single-emit confirm flow", asy
       findButtonByText(container, "正在退出...")?.disabled,
       "confirm button should enter disabled busy state after confirmation",
     );
+  } finally {
+    unmountApp(root, container);
+    resetStores();
+  }
+});
+
+test("App close confirmation recovers cleanly when Events.Emit(app:confirm-close) rejects", async () => {
+  resetStores();
+  let rejectConfirm = true;
+  let confirmAttempts = 0;
+
+  setTransport({
+    call: async (_o: unknown, _m: unknown, _w: unknown, args: unknown) => {
+      const payload = (args ?? {}) as { methodID?: number; name?: string };
+      if (payload.name === AppEvents.ConfirmClose) {
+        confirmAttempts += 1;
+        if (rejectConfirm) {
+          throw new Error("transport disconnected");
+        }
+        return false;
+      }
+      if (typeof payload.name === "string") {
+        return false;
+      }
+      if (payload.methodID === GET_SETTINGS_ID) {
+        return { theme: "light" };
+      }
+      if (payload.methodID === GET_STATUS_ID) {
+        return { version: "test", runningCount: 0, totalCount: 0 };
+      }
+      return [];
+    },
+  });
+
+  const { container, root } = mountApp();
+  try {
+    await flush();
+    dispatchBackendEvent(AppEvents.CloseRequested);
+    await flush(2);
+
+    const confirmBtn = findButtonByText(container, "确认退出");
+    assert.ok(confirmBtn);
+    act(() => {
+      confirmBtn.click();
+    });
+    await flush(4);
+
+    assert.equal(confirmAttempts, 1);
+    assert.equal(findButtonByText(container, "确认退出")?.disabled, false, "confirm button must re-enable after emit failure");
+    assert.equal(findButtonByText(container, "取消")?.disabled, false, "cancel button must re-enable after emit failure");
+    assert.ok(
+      useNotificationStore.getState().toasts.some((t) => t.summary.includes("退出请求发送失败")),
+      "emit failure should surface an error toast",
+    );
+
+    // Escape must dismiss the dialog once recovered.
+    act(() => {
+      document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await flush(2);
+    assert.equal(container.querySelector('[role="dialog"]'), null, "Escape must dismiss dialog after emit failure recovery");
   } finally {
     unmountApp(root, container);
     resetStores();

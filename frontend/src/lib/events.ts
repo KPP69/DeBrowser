@@ -6,6 +6,7 @@ export const AppEvents = {
   SyncChanged: "sync:changed",
   FrontendReady: "app:ready",
   CloseRequested: "app:close-requested",
+  ClosePromptAck: "app:close-prompt-ack",
   ConfirmClose: "app:confirm-close",
 } as const;
 
@@ -25,13 +26,16 @@ export function subscribeEvent(eventName: string, handler: () => void): () => vo
 }
 
 /**
- * Emit a custom event to the Wails backend safely (swallows transport
- * errors when running outside the Wails WebView runtime, e.g. in jsdom).
+ * Emit a custom event to the Wails backend safely. Resolves to true when
+ * dispatched without error, or false if the transport rejects or is unavailable.
  */
-export function emitEvent(eventName: string, data: unknown = null): void {
+export function emitEvent(eventName: string, data: unknown = null): Promise<boolean> {
   try {
-    void Events.Emit(eventName, data).catch(() => {});
+    return Events.Emit(eventName, data).then(
+      () => true,
+      () => false,
+    );
   } catch {
-    // No-op outside the Wails WebView runtime.
+    return Promise.resolve(false);
   }
 }

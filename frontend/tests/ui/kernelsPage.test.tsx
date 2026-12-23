@@ -361,3 +361,53 @@ test("KernelsPage surfaces error toast when removing a referenced kernel fails a
     cleanup(root, container);
   }
 });
+
+test("KernelsPage ignores synchronous double-click on 确认移除登记 via busyRef guard", async () => {
+  calls.length = 0;
+  let resolveRemove!: () => void;
+  const browsers: BrowserView[] = [
+    {
+      id: "k-dup",
+      name: "Edge 132",
+      executablePath: "C:\\Program Files\\Edge\\msedge.exe",
+      source: "manual",
+    },
+  ];
+
+  handler = (methodID) => {
+    if (methodID === LIST_BROWSERS_ID) return [...browsers];
+    if (methodID === REMOVE_BROWSER_REGISTRATION_ID) {
+      return new Promise<null>((resolve) => {
+        resolveRemove = () => resolve(null);
+      });
+    }
+    return null;
+  };
+
+  const { container, root } = mountKernelsPage();
+  try {
+    await flush();
+    act(() => {
+      findButton(container, "移除登记").click();
+    });
+    await flush();
+
+    const confirmBtn = findButton(document.body, "确认移除登记");
+    act(() => {
+      confirmBtn.click();
+      confirmBtn.click();
+    });
+    await flush();
+
+    assert.equal(
+      calls.filter((c) => c.methodID === REMOVE_BROWSER_REGISTRATION_ID).length,
+      1,
+      "synchronous double-click must invoke RemoveBrowserRegistration only once",
+    );
+
+    resolveRemove();
+    await flush();
+  } finally {
+    cleanup(root, container);
+  }
+});

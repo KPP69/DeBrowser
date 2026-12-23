@@ -9,8 +9,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/mihomo"
@@ -34,26 +36,60 @@ func unwrapURLErr(err error) error {
 }
 
 var (
-	awsIPv6IMDS = net.ParseIP("fd00:ec2::254")
 	// allowLoopbackSubscriptionForTest is strictly for unit tests using
-	// httptest.NewServer. Production code always blocks loopback and
-	// private (RFC1918 / IPv6 ULA) addresses.
-	allowLoopbackSubscriptionForTest bool
+	// httptest.NewServer. Production code always blocks loopback and all
+	// non-global (private, CGNAT, link-local, transition, reserved) IPs.
+	allowLoopbackSubscriptionForTest atomic.Bool
+
+	// disallowedSubscriptionPrefixes blocks all IANA special-purpose,
+	// private, CGNAT (incl. 100.100.100.200 cloud IMDS), NAT64, 6to4,
+	// documentation, benchmarking, and reserved ranges after IPv4 unmapping.
+	disallowedSubscriptionPrefixes = []netip.Prefix{
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{0, 0, 0, 0}), 8),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 0, 0, 0}), 8),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("169.254.0.0/16"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("198.51.100.0/24"),
+		netip.MustParsePrefix("203.0.113.0/24"),
+		netip.MustParsePrefix("224.0.0.0/4"),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{240, 0, 0, 0}), 4),
+		netip.MustParsePrefix("::/128"),
+		netip.MustParsePrefix("::/96"),
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("100::/64"),
+		netip.MustParsePrefix("2001:db8::/32"),
+		netip.MustParsePrefix("2002::/16"),
+		netip.MustParsePrefix("fc00::/7"),
+		netip.MustParsePrefix("fe80::/10"),
+		netip.MustParsePrefix("fec0::/10"),
+		netip.MustParsePrefix("ff00::/8"),
+	}
 )
 
 func isDisallowedSubscriptionIP(ip net.IP) bool {
-	if ip == nil {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return true
 	}
-	if ip.IsLoopback() {
-		return !allowLoopbackSubscriptionForTest
+	addr = addr.Unmap()
+	if addr.IsLoopback() {
+		return !allowLoopbackSubscriptionForTest.Load()
 	}
-	return ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() ||
-		ip.IsMulticast() ||
-		ip.IsUnspecified() ||
-		ip.Equal(awsIPv6IMDS)
+	if addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return true
+	}
+	for _, prefix := range disallowedSubscriptionPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func checkSubscriptionRedirect(req *http.Request, via []*http.Request) error {

@@ -19,6 +19,7 @@ export default function KernelsPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const loadedRef = useRef(false);
+  const busyRef = useRef(false);
   const reloadGuard = useRef(createSeqGuard()).current;
 
   const reload = useCallback(async (): Promise<string | null> => {
@@ -50,8 +51,10 @@ export default function KernelsPage() {
   useEffect(() => { retryLoad(); }, [retryLoad]);
   useEffect(() => () => reloadGuard.invalidate(), [reloadGuard]);
 
-  const run = (key: string, action: string, fn: (opId: string) => Promise<string | void>) =>
-    runOperation(
+  const run = (key: string, action: string, fn: (opId: string) => Promise<string | void>) => {
+    if (busyRef.current) return Promise.resolve({ ok: false as const, cancelled: true });
+    busyRef.current = true;
+    return runOperation(
       {
         module: "浏览器内核",
         action,
@@ -60,10 +63,14 @@ export default function KernelsPage() {
         onSuccess: async () => {
           if (await reload()) notifyWarning("列表刷新失败，请重新加载。");
         },
-        onFinally: () => setBusy(null),
+        onFinally: () => {
+          busyRef.current = false;
+          setBusy(null);
+        },
       },
       fn,
     );
+  };
 
   const confirmRemoveRegistration = () => {
     const target = pendingRemove;
@@ -152,7 +159,7 @@ export default function KernelsPage() {
         danger
         busy={pendingRemove !== null && busy === `remove-${pendingRemove.id}`}
         onCancel={() => {
-          if (busy == null) setPendingRemove(null);
+          if (!busyRef.current && busy == null) setPendingRemove(null);
         }}
         onConfirm={confirmRemoveRegistration}
       />

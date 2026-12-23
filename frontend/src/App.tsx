@@ -38,6 +38,7 @@ const PAGE_COMPONENTS: Record<PageKey, ComponentType> = {
 };
 
 const PAGE_KEYS = Object.keys(PAGE_COMPONENTS) as PageKey[];
+const CLOSE_CONFIRM_TIMEOUT_MS = 3000;
 
 export default function App() {
   const page = useAppStore((state) => state.page);
@@ -48,6 +49,28 @@ export default function App() {
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [closing, setClosing] = useState(false);
   const closingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const closeFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearCloseFallbackTimer = useCallback(() => {
+    if (closeFallbackTimerRef.current !== null) {
+      clearTimeout(closeFallbackTimerRef.current);
+      closeFallbackTimerRef.current = null;
+    }
+  }, []);
+
+  const resetClosingState = useCallback(
+    (showError: boolean) => {
+      clearCloseFallbackTimer();
+      closingRef.current = false;
+      if (!mountedRef.current) return;
+      setClosing(false);
+      if (showError) {
+        notifyError("退出请求发送失败，请重试。");
+      }
+    },
+    [clearCloseFallbackTimer],
+  );
 
   const handleCancelClose = useCallback(() => {
     if (closingRef.current) return;
@@ -58,8 +81,18 @@ export default function App() {
     if (closingRef.current) return;
     closingRef.current = true;
     setClosing(true);
-    emitEvent(AppEvents.ConfirmClose);
-  }, []);
+    clearCloseFallbackTimer();
+    closeFallbackTimerRef.current = setTimeout(() => {
+      if (closingRef.current) {
+        resetClosingState(true);
+      }
+    }, CLOSE_CONFIRM_TIMEOUT_MS);
+    void emitEvent(AppEvents.ConfirmClose).then((ok) => {
+      if (!ok && closingRef.current) {
+        resetClosingState(true);
+      }
+    });
+  }, [clearCloseFallbackTimer, resetClosingState]);
 
   // 已访问页面保持挂载：切走再切回时筛选、勾选与内部滚动都还在。
   // 每个页面仍占满主区域，隐藏的页面用 display:none 保留状态。
@@ -93,6 +126,7 @@ export default function App() {
   }, [setStatus]);
 
   useEffect(() => {
+    mountedRef.current = true;
     let cancelled = false;
     refreshStatus();
     // 加载已保存的设置（主题），启动后立即应用；若期间用户已手动切换主题则忽略迟到回写。
@@ -118,17 +152,20 @@ export default function App() {
         setStatus(event.data);
       }
     });
-    // 订阅后端主窗口关闭请求，并通知后端前端已就绪可接管关闭确认。
+    // 订阅后端主窗口关闭请求，回执弹窗已打开，并通知后端前端已就绪。
     const cancelCloseRequest = subscribeEvent(AppEvents.CloseRequested, () => {
       setCloseConfirmOpen(true);
+      void emitEvent(AppEvents.ClosePromptAck);
     });
-    emitEvent(AppEvents.FrontendReady);
+    void emitEvent(AppEvents.FrontendReady);
     return () => {
+      mountedRef.current = false;
       cancelled = true;
+      clearCloseFallbackTimer();
       if (typeof cancelStatus === "function") cancelStatus();
       cancelCloseRequest();
     };
-  }, [refreshStatus, setStatus, setTheme]);
+  }, [clearCloseFallbackTimer, refreshStatus, setStatus, setTheme]);
 
   // 页面访问记录（统一记录系统）：打开/离开页面写入运行记录。
   const prevPage = useRef<PageKey | null>(null);
@@ -172,7 +209,7 @@ export default function App() {
         cancelLabel="取消"
         danger
         busy={closing}
-        zIndex={50}
+        zIndex={60}
         onConfirm={handleConfirmClose}
         onCancel={handleCancelClose}
       />

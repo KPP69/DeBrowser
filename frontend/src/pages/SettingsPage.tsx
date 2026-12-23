@@ -302,7 +302,7 @@ export default function SettingsPage() {
             <span className="w-40 shrink-0 text-(--text-main)">程序目录</span>
             <span className="min-w-0 flex-1 text-(--text-dim)">
               {appName}{" "}
-              {appVersion ? <span className="font-mono tabular-nums">v{appVersion}</span> : "加载中…"} · 便携模式
+              {appVersion ? <span className="font-mono tabular-nums">v{appVersion}</span> : "加载中…"}
             </span>
             <Button
               variant="secondary"

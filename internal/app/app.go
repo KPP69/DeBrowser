@@ -30,18 +30,23 @@ import (
 const (
 	eventFrontendReady  = "app:ready"
 	eventCloseRequested = "app:close-requested"
+	eventClosePromptAck = "app:close-prompt-ack"
 	eventConfirmClose   = "app:confirm-close"
+
+	closePromptAckTimeout = 1500 * time.Millisecond
 )
 
 // App owns the Wails application and its background loops.
 type App struct {
-	wails         *application.App
-	window        *application.WebviewWindow
-	cancel        context.CancelFunc
-	loops         []<-chan struct{}
-	log           *slog.Logger
-	frontendReady atomic.Bool
-	allowClose    atomic.Bool
+	wails            *application.App
+	window           *application.WebviewWindow
+	cancel           context.CancelFunc
+	loops            []<-chan struct{}
+	log              *slog.Logger
+	frontendReady    atomic.Bool
+	allowClose       atomic.Bool
+	closePromptSeq   atomic.Uint64
+	closePromptAcked atomic.Uint64
 }
 
 // New builds the Wails application around the given services. The
@@ -110,10 +115,14 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 	// Close-confirmation handshake: once the frontend has mounted and
 	// signaled readiness, intercept window close attempts and ask the
 	// frontend to show a confirmation modal instead of closing immediately.
-	// If the frontend has not mounted yet (e.g. startup failure), let the
-	// window close normally so the user is never trapped.
+	// If the frontend has not mounted yet or fails to acknowledge the close
+	// prompt within closePromptAckTimeout (e.g. WebView2 crash/reload),
+	// fall back to quitting so the user is never trapped.
 	a.wails.Event.On(eventFrontendReady, func(_ *application.CustomEvent) {
 		a.frontendReady.Store(true)
+	})
+	a.wails.Event.On(eventClosePromptAck, func(_ *application.CustomEvent) {
+		a.closePromptAcked.Store(a.closePromptSeq.Load())
 	})
 	a.wails.Event.On(eventConfirmClose, func(_ *application.CustomEvent) {
 		if !a.allowClose.CompareAndSwap(false, true) {
@@ -126,8 +135,26 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 			return
 		}
 		e.Cancel()
+		seq := a.closePromptSeq.Add(1)
 		a.wails.Event.Emit(eventCloseRequested, nil)
 		lifecycle.SafeGo(a.log, "app:focus-window", a.focusWindow)
+		lifecycle.SafeGo(a.log, "app:close-prompt-fallback", func() {
+			timer := time.NewTimer(closePromptAckTimeout)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
+			if a.closePromptAcked.Load() >= seq || a.allowClose.Load() {
+				return
+			}
+			a.frontendReady.Store(false)
+			a.log.Warn("frontend did not acknowledge close prompt; falling back to quit")
+			if a.allowClose.CompareAndSwap(false, true) {
+				a.wails.Quit()
+			}
+		})
 	})
 
 	// Emit a fresh status snapshot on the typed event channel every
