@@ -15,10 +15,10 @@ export const AppEvents = {
  * function (no-op when running outside the Wails WebView runtime,
  * e.g. in jsdom unit tests).
  */
-export function subscribeEvent(eventName: string, handler: () => void): () => void {
+export function subscribeEvent(eventName: string, handler: (data?: unknown) => void): () => void {
   try {
-    return Events.On(eventName, () => {
-      handler();
+    return Events.On(eventName, (event) => {
+      handler(event?.data);
     });
   } catch {
     return () => {};

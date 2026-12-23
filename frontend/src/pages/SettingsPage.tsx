@@ -86,41 +86,52 @@ export default function SettingsPage() {
   }, [refresh]);
   useEffect(() => () => refreshGuard.invalidate(), [refreshGuard]);
 
+  const savingThemeRef = useRef(false);
+  const openingDirRef = useRef(false);
+  const capSavingRef = useRef(false);
+
   const changeTheme = async (next: Theme) => {
-    if (next === theme || savingTheme) return;
+    if (next === theme || savingThemeRef.current || savingTheme) return;
+    savingThemeRef.current = true;
     const prev = theme;
-    const ok = await runOperation(
-      {
-        module: "系统设置",
-        action: "settings.update_theme",
-        errorPrefix: "保存主题失败：",
-        recordVoid: true,
-        onStart: () => {
-          setSavingTheme(true);
-          setTheme(next);
+    try {
+      const ok = await runOperation(
+        {
+          module: "系统设置",
+          action: "settings.update_theme",
+          errorPrefix: "保存主题失败：",
+          recordVoid: true,
+          onStart: () => {
+            setSavingTheme(true);
+            setTheme(next);
+          },
+          onFinally: () => setSavingTheme(false),
         },
-        onFinally: () => setSavingTheme(false),
-      },
-      async (opId) => {
-        await AppService.SaveTheme(opId, next);
-      },
-    );
-    if (!ok) setTheme(prev);
+        async (opId) => {
+          await AppService.SaveTheme(opId, next);
+        },
+      );
+      if (!ok) setTheme(prev);
+    } finally {
+      savingThemeRef.current = false;
+    }
   };
 
   const openDirectory = useCallback(
     async (target: DirectoryTarget) => {
-      if (openingDir) return;
+      if (openingDirRef.current) return;
+      openingDirRef.current = true;
       setOpeningDir(target);
       try {
         await DataService.OpenDirectory(target);
       } catch (err: unknown) {
         notifyError(`打开目录失败：${errText(err)}`);
       } finally {
+        openingDirRef.current = false;
         setOpeningDir(null);
       }
     },
-    [openingDir],
+    [],
   );
 
   const openCapacityDialog = useCallback(() => {
@@ -133,7 +144,7 @@ export default function SettingsPage() {
   }, [view]);
 
   const confirmCapacity = useCallback(() => {
-    if (capSaving) return;
+    if (capSavingRef.current || capSaving) return;
     let bytes: number;
     if (capChoice === "custom") {
       const mb = Number(capCustomMB);
@@ -145,6 +156,7 @@ export default function SettingsPage() {
     } else {
       bytes = capChoice;
     }
+    capSavingRef.current = true;
     void runOperation(
       {
         module: "系统设置",
@@ -158,7 +170,10 @@ export default function SettingsPage() {
           setCapacityDialog(false);
           refresh();
         },
-        onFinally: () => setCapSaving(false),
+        onFinally: () => {
+          capSavingRef.current = false;
+          setCapSaving(false);
+        },
       },
       async (opId) => {
         await DataService.SetLogCapacity(opId, bytes);

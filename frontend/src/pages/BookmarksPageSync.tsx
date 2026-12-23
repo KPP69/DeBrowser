@@ -72,11 +72,19 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
     return () => loadGuard.invalidate();
   }, [loadInstances, loadGuard]);
 
-  const run: RunFn = (action, fn) =>
-    runOperation(
-      { module: "书签管理", action, recordVoid: true, onStart: () => setBusy(true), onFinally: () => setBusy(false) },
-      fn,
-    );
+  const runBusyRef = useRef(false);
+  const run: RunFn = async (action, fn) => {
+    if (runBusyRef.current) return false;
+    runBusyRef.current = true;
+    try {
+      return await runOperation(
+        { module: "书签管理", action, recordVoid: true, onStart: () => setBusy(true), onFinally: () => setBusy(false) },
+        fn,
+      );
+    } finally {
+      runBusyRef.current = false;
+    }
+  };
 
   return (
     <DialogLayer open onClose={() => { if (!effectiveBusy) onClose(); }}>
@@ -135,6 +143,7 @@ function SyncBookmarksTab(props: {
   const [instQuery, setInstQuery] = useState("");
   const [syncGate, setSyncGate] = useState<{ stage: "confirm" | "closing"; running: InstanceStatusLike[] } | null>(null);
   const closingRef = useRef(false);
+  const checkingRef = useRef(false);
   const checkGuard = useRef(createSeqGuard()).current;
 
   useEffect(() => () => checkGuard.invalidate(), [checkGuard]);
@@ -164,7 +173,8 @@ function SyncBookmarksTab(props: {
     });
 
   const handleStartSync = async () => {
-    if (props.busy || props.checking) return;
+    if (checkingRef.current || props.busy || props.checking) return;
+    checkingRef.current = true;
     const seq = checkGuard.next();
     props.onCheckingChange(true);
     try {
@@ -185,6 +195,7 @@ function SyncBookmarksTab(props: {
       if (!checkGuard.isCurrent(seq)) return;
       notifyError("检查所选实例状态失败：" + errText(err), { important: true });
     } finally {
+      checkingRef.current = false;
       if (checkGuard.isCurrent(seq)) props.onCheckingChange(false);
     }
   };

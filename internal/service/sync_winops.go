@@ -101,6 +101,7 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 		screen  winmgr.Rect
 	}
 	wins := make([]winRef, 0, len(instanceIDs))
+	pendingSaved := make(map[uintptr]savedWindow, len(instanceIDs))
 	seen := make(map[string]bool, len(instanceIDs))
 	for _, id := range instanceIDs {
 		if seen[id] {
@@ -115,15 +116,20 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 		if err != nil {
 			return err
 		}
-		s.savedMu.Lock()
-		if _, kept := s.savedPlacements[hwnd]; !kept {
-			s.savedPlacements[hwnd] = savedWindow{
+		if _, dup := pendingSaved[hwnd]; !dup {
+			pendingSaved[hwnd] = savedWindow{
 				InstanceID: id, PID: info.PID, CreatedAt: info.ProcessCreateAt, Placement: pl,
 			}
 		}
-		s.savedMu.Unlock()
 		wins = append(wins, winRef{hwnd: hwnd, current: pl, screen: scr})
 	}
+	s.savedMu.Lock()
+	for hwnd, sw := range pendingSaved {
+		if _, kept := s.savedPlacements[hwnd]; !kept {
+			s.savedPlacements[hwnd] = sw
+		}
+	}
+	s.savedMu.Unlock()
 	rects := winmgr.ArrangeRects(*work, len(wins))
 	for i, w := range wins {
 		restore, screen := planArrange(w.current, w.screen, rects[i])

@@ -69,6 +69,11 @@ jobs:
             Write-Error "Generated bindings differ from the committed ones. Run 'wails3 generate bindings -clean=true -ts -i' locally and commit the result."
             exit 1
           }
+          $untracked = git status --porcelain -- frontend/bindings
+          if ($untracked) {
+            Write-Error "Untracked generated binding files detected:`n$untracked`nRun 'wails3 generate bindings -clean=true -ts -i' locally and commit the result."
+            exit 1
+          }
 
       - name: Frontend type check
         working-directory: frontend

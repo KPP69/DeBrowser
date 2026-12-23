@@ -1,7 +1,9 @@
 package logging
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -334,5 +336,59 @@ func TestScrubCredentials_AuthorizationSchemes(t *testing.T) {
 				t.Fatalf("secret leaked in scrubbed output: %q", got)
 			}
 		})
+	}
+}
+
+func TestGuardAndEventRedaction_HyphenatedAndPrefixedKeys(t *testing.T) {
+	ev := Event{
+		EventType: EventTypeRuntime,
+		Metadata: map[string]string{
+			"x-api-key":   "sk-hyphen-12345",
+			"X-API-Key":   "sk-upper-67890",
+			"api-key":     "sk-plain-11111",
+			"private_key": "pk-secret-22222",
+			"access_key":  "ak-secret-33333",
+			"config_json": `{"secret":"cfg-44444"}`,
+			"safe_field":  "visible",
+		},
+	}
+	sanitizeEvent(&ev)
+	for _, k := range []string{"x-api-key", "X-API-Key", "api-key", "private_key", "access_key", "config_json"} {
+		if _, exists := ev.Metadata[k]; exists {
+			t.Fatalf("sanitizeEvent did not strip sensitive key %q: got %q", k, ev.Metadata[k])
+		}
+	}
+	if ev.Metadata["safe_field"] != "visible" {
+		t.Fatalf("safe_field modified: %q", ev.Metadata["safe_field"])
+	}
+
+	var buf bytes.Buffer
+	h := newGuardHandler(slog.NewJSONHandler(&buf, nil))
+	logger := slog.New(h)
+	logger.Info("headers",
+		"x-api-key", "sk-slog-123",
+		"private_key", "pk-slog-456",
+		"access_key", "ak-slog-789",
+		"config_json", `{"token":"cfg-slog-000"}`,
+	)
+	out := buf.String()
+	for _, leaked := range []string{"sk-slog-123", "pk-slog-456", "ak-slog-789", "cfg-slog-000"} {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("guardHandler leaked %q in %s", leaked, out)
+		}
+	}
+
+	for _, tc := range []struct {
+		input  string
+		secret string
+	}{
+		{"private_key=pk-inline-9999", "pk-inline-9999"},
+		{"access_key=ak-inline-8888", "ak-inline-8888"},
+		{"api-key=sk-inline-7777", "sk-inline-7777"},
+	} {
+		got := ScrubErrorText(tc.input)
+		if strings.Contains(got, tc.secret) {
+			t.Fatalf("ScrubErrorText(%q) leaked %q: %q", tc.input, tc.secret, got)
+		}
 	}
 }

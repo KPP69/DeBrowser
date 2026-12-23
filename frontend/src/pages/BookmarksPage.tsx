@@ -64,8 +64,16 @@ export default function BookmarksPage() {
   useEffect(() => { void reload((msg) => notifyError("加载书签失败：" + msg)); }, [reload]);
   useEffect(() => () => reloadGuard.invalidate(), [reloadGuard]);
 
-  const run = (key: string, action: string, fn: (opId: string) => Promise<string | void>) =>
-    runOperation({ module: "书签管理", action, onStart: () => setBusy(key), onFinally: () => setBusy(null) }, fn);
+  const runBusyRef = useRef(false);
+  const run = async (key: string, action: string, fn: (opId: string) => Promise<string | void>) => {
+    if (runBusyRef.current || modalBusyRef.current) return false;
+    runBusyRef.current = true;
+    try {
+      return await runOperation({ module: "书签管理", action, onStart: () => setBusy(key), onFinally: () => setBusy(null) }, fn);
+    } finally {
+      runBusyRef.current = false;
+    }
+  };
 
   const runModal = async (key: string, action: string, fn: (opId: string) => Promise<string>) => {
     if (modalBusyRef.current) return;
@@ -97,7 +105,7 @@ export default function BookmarksPage() {
   const editExcludedFolderIds = useMemo(() => (editNode ? descendantIds(nodes, editNode.id) : null), [nodes, editNode]);
 
   const onDropRow = async (target: { id: string; kind: string; name: string; parentId?: string | null }, position: "before" | "into" | "after") => {
-    if (busy) { setDragId(null); return; }
+    if (runBusyRef.current || modalBusyRef.current || busy) { setDragId(null); return; }
     const dragged = nodes.find((n) => n.id === dragId);
     setDragId(null);
     if (!dragged || dragged.id === target.id) return;

@@ -120,7 +120,7 @@ export default function InstanceFormDialog({
       title={editing ? "编辑实例" : "新建实例"}
       onClose={onClose}
       onSubmit={() => { if (!busy) void submit(); }}
-      footer={<ModalFooter cancelDisabled={false} submitDisabled={busy} submitLabel="保存" onCancel={onCancel} onSubmit={() => void submit()} />}
+      footer={<ModalFooter cancelDisabled={busy} submitDisabled={busy} submitLabel="保存" onCancel={onCancel} onSubmit={() => void submit()} />}
     >
       <div className="space-y-3">
         <div>

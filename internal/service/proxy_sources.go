@@ -445,6 +445,7 @@ func isSafeSourceFileName(name string) bool {
 	if dot := strings.IndexByte(stem, '.'); dot >= 0 {
 		stem = stem[:dot]
 	}
+	stem = strings.TrimRight(stem, " ")
 	if _, reserved := windowsReservedDeviceNames[stem]; reserved {
 		return false
 	}

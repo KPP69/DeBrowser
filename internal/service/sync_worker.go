@@ -146,12 +146,13 @@ type followerWorker struct {
 	started  bool
 	stopOnce sync.Once
 
-	mu       sync.Mutex
-	failed   bool
-	failMsg  string
-	mapping  map[string]string
-	creating map[string]*targetCreation
-	inputs   map[string]*targetInputs
+	mu            sync.Mutex
+	failed        bool
+	failMsg       string
+	mapping       map[string]string
+	pendingCloses map[string]struct{}
+	creating      map[string]*targetCreation
+	inputs        map[string]*targetInputs
 
 	masterVP   [2]float64
 	followerVP [2]float64
@@ -229,11 +230,44 @@ func (w *followerWorker) clearPending() { w.queue.clear() }
 
 func (w *followerWorker) clearPendingNonClose() { w.queue.clearNonClose() }
 
+func (w *followerWorker) recordPendingClose(masterTarget string) {
+	if masterTarget == "" {
+		return
+	}
+	w.mu.Lock()
+	if w.pendingCloses == nil {
+		w.pendingCloses = make(map[string]struct{})
+	}
+	w.pendingCloses[masterTarget] = struct{}{}
+	w.mu.Unlock()
+	w.requestRelease()
+}
+
+func (w *followerWorker) takePendingCloses() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.pendingCloses) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(w.pendingCloses))
+	for mt := range w.pendingCloses {
+		out = append(out, mt)
+	}
+	w.pendingCloses = nil
+	return out
+}
+
 func (w *followerWorker) enqueue(ev PageEvent) bool {
 	if w.isFailed() {
+		if ev.Kind == "targetclosed" {
+			w.recordPendingClose(ev.Source)
+		}
 		return false
 	}
 	if w.queue.push(ev) {
+		if ev.Kind == "targetclosed" {
+			w.recordPendingClose(ev.Source)
+		}
 		w.markFailed("同步事件队列已满，无法保证操作顺序")
 		return false
 	}
@@ -381,6 +415,7 @@ func (w *followerWorker) dispatchLoop(ctx context.Context) {
 			w.drainPendingCloses()
 			return
 		case <-w.control:
+			w.flushPendingCloses()
 			w.releaseAllInputs(ctx)
 			continue
 		default:
@@ -395,6 +430,7 @@ func (w *followerWorker) dispatchLoop(ctx context.Context) {
 				w.drainPendingCloses()
 				return
 			case <-w.control:
+				w.flushPendingCloses()
 				w.releaseAllInputs(ctx)
 			case <-w.queue.notifyCh():
 			}
@@ -402,6 +438,7 @@ func (w *followerWorker) dispatchLoop(ctx context.Context) {
 		}
 		select {
 		case <-w.control:
+			w.flushPendingCloses()
 			w.releaseAllInputs(ctx)
 			if w.isFailed() && ev.Kind != "targetclosed" {
 				continue
@@ -459,22 +496,50 @@ func (w *followerWorker) closeMappedTarget(ctx context.Context, masterTarget str
 	w.track.Forget(ft)
 }
 
+func (w *followerWorker) flushPendingCloses() {
+	targets := w.takePendingCloses()
+	if len(targets) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	for _, mt := range targets {
+		tctx, tcancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		w.closeMappedTarget(tctx, mt)
+		tcancel()
+	}
+}
+
 // drainPendingCloses runs as the dispatch loop exits, using an independent
 // context to execute queued targetclosed events and release held inputs before
 // w.client.Close() without replaying other queued events.
 func (w *followerWorker) drainPendingCloses() {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
+	closed := make(map[string]struct{})
+	closeOne := func(masterTarget string) {
+		if masterTarget == "" {
+			return
+		}
+		if _, dup := closed[masterTarget]; dup {
+			return
+		}
+		closed[masterTarget] = struct{}{}
+		tctx, tcancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		w.closeMappedTarget(tctx, masterTarget)
+		tcancel()
+	}
 	for {
 		ev, ok := w.queue.tryPop()
 		if !ok {
 			break
 		}
 		if ev.Kind == "targetclosed" {
-			tctx, tcancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-			w.closeMappedTarget(tctx, ev.Source)
-			tcancel()
+			closeOne(ev.Source)
 		}
+	}
+	for _, mt := range w.takePendingCloses() {
+		closeOne(mt)
 	}
 	w.releaseAllInputs(ctx)
 }
@@ -638,6 +703,9 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 			Type: "mouseWheel", X: x, Y: y, DeltaX: ev.DeltaX, DeltaY: ev.DeltaY, Modifiers: ev.Modifiers(),
 		})
 	case "keydown", "keyup":
+		if ev.Composing {
+			return // IME composition text is committed via compositionend/input
+		}
 		if ev.Code == "ContextMenu" {
 			return // menu key opens native context menu on follower
 		}

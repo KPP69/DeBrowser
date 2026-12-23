@@ -152,10 +152,10 @@ export default function App() {
         setStatus(event.data);
       }
     });
-    // 订阅后端主窗口关闭请求，回执弹窗已打开，并通知后端前端已就绪。
-    const cancelCloseRequest = subscribeEvent(AppEvents.CloseRequested, () => {
+    // 订阅后端主窗口关闭请求，携带序号回执弹窗已打开，并通知后端前端已就绪。
+    const cancelCloseRequest = subscribeEvent(AppEvents.CloseRequested, (seq) => {
       setCloseConfirmOpen(true);
-      void emitEvent(AppEvents.ClosePromptAck);
+      void emitEvent(AppEvents.ClosePromptAck, seq ?? 0);
     });
     void emitEvent(AppEvents.FrontendReady);
     return () => {

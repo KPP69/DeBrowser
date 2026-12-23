@@ -73,12 +73,14 @@ function findButtonByText(container: HTMLElement, text: string): HTMLButtonEleme
 test("App close confirmation: ack, cancel, Escape, and single-emit confirm flow", async () => {
   resetStores();
   const emittedEvents: string[] = [];
+  const emittedEventPayloads: Array<{ name: string; data: unknown }> = [];
 
   setTransport({
     call: async (_o: unknown, _m: unknown, _w: unknown, args: unknown) => {
-      const payload = (args ?? {}) as { methodID?: number; name?: string };
+      const payload = (args ?? {}) as { methodID?: number; name?: string; data?: unknown };
       if (typeof payload.name === "string") {
         emittedEvents.push(payload.name);
+        emittedEventPayloads.push({ name: payload.name, data: payload.data });
         return false;
       }
       if (payload.methodID === GET_SETTINGS_ID) {
@@ -102,17 +104,15 @@ test("App close confirmation: ack, cancel, Escape, and single-emit confirm flow"
     );
     assert.equal(container.querySelector('[role="dialog"]'), null, "dialog should be closed initially");
 
-    // 2. Backend sends app:close-requested -> dialog opens and emits app:close-prompt-ack.
-    dispatchBackendEvent(AppEvents.CloseRequested);
+    // 2. Backend sends app:close-requested with seq=2 -> dialog opens and echoes seq=2 in app:close-prompt-ack.
+    dispatchBackendEvent(AppEvents.CloseRequested, 2);
     await flush(2);
     const dialog = container.querySelector('[role="dialog"]');
     assert.ok(dialog, "close confirmation dialog should open on app:close-requested");
     assert.ok(dialog.textContent?.includes("确认退出 DeBrowser 吗？"), "dialog should display confirmation text");
-    assert.equal(
-      emittedEvents.filter((e) => e === AppEvents.ClosePromptAck).length,
-      1,
-      "opening close dialog must emit app:close-prompt-ack",
-    );
+    const ackEvents = emittedEventPayloads.filter((e) => e.name === AppEvents.ClosePromptAck);
+    assert.equal(ackEvents.length, 1, "opening close dialog must emit app:close-prompt-ack");
+    assert.equal(ackEvents[0].data, 2, "app:close-prompt-ack must echo close request sequence");
 
     // 3. Clicking 取消 closes dialog without emitting app:confirm-close.
     const cancelBtn = findButtonByText(container, "取消");

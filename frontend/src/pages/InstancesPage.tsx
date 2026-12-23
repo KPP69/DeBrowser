@@ -80,7 +80,7 @@ export default function InstancesPage() {
   }, [instances]);
 
   const closeForm = () => {
-    if (busy) return;
+    if (formBusyRef.current || busy) return;
     setFormOpen(false);
     setEditing(null);
   };
@@ -329,7 +329,7 @@ export default function InstancesPage() {
 
   const allSelected = displayInstances.length > 0 && displayInstances.every((i) => selectedIds.has(i.id));
   const selectionSummary = summarizeBatchSelection(displayInstances, selectedIds);
-  const closeBatchCreate = () => { if (!batchCreateBusy) setBatchCreate(null); };
+  const closeBatchCreate = () => { if (!batchCreateBusyRef.current && !batchCreateBusy) setBatchCreate(null); };
 
   return (
     <PageShell variant="standard">

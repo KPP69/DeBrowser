@@ -172,7 +172,7 @@ DeBrowser 书签资源库的树。
 
 迁移是本地数据库风险最高的时刻，升级前保护数据：
 
-- 存在待执行迁移且数据库已有已应用迁移时，在第一个待执行迁移前把备份写入 `data/backups/`：`debrowser-pre-migration-<UTC>-from-v<current>-to-v<target>.db`。
+- 存在待执行迁移且数据库已有已应用迁移时，在第一个待执行迁移前把备份写入 `data/backups/`：`debrowser-pre-migration-<UTC>-<suffix>-from-v<current>-to-v<target>.db`。
 - 备份使用 `VACUUM INTO` 产生事务一致的快照（包含仍在 WAL 中的数据），不直接复制 `.db` 文件。
 - 快照在迁移继续前经 `PRAGMA integrity_check` 验证；备份失败则中止迁移并明确报错，既有数据库不受影响。
 - 全新数据库跳过备份。

@@ -122,6 +122,9 @@ func (s *BrowserService) UpdateBrowserPath(operationID string, id string) (out B
 		}
 		return BrowserView{}, gerr
 	}
+	if err := s.ensureKernelIdle(id); err != nil {
+		return BrowserView{}, err
+	}
 	path, err := s.pickExecutable()
 	if err != nil {
 		return BrowserView{}, err
@@ -133,6 +136,9 @@ func (s *BrowserService) UpdateBrowserPath(operationID string, id string) (out B
 	} else if oerr != nil && !errors.Is(oerr, store.ErrNotFound) {
 		return BrowserView{}, oerr
 	}
+	if err := s.ensureKernelIdle(id); err != nil {
+		return BrowserView{}, err
+	}
 	op.Step("用户重新选择文件", logging.StatusSuccess, nil)
 	name := displayNameForPath(path)
 	if err := s.store.UpdateExternalBrowserPath(ctx, id, name, path); err != nil {
@@ -140,6 +146,29 @@ func (s *BrowserService) UpdateBrowserPath(operationID string, id string) (out B
 	}
 	b.Name, b.ExecutablePath = name, path
 	return manualBrowserView(b), nil
+}
+
+func (s *BrowserService) ensureKernelIdle(kernelID string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), browserCtxTimeout)
+	defer cancel()
+	instances, err := s.store.ListInstances(ctx)
+	if err != nil {
+		return err
+	}
+	for _, inst := range instances {
+		if inst.KernelID != kernelID {
+			continue
+		}
+		if inst.Status != model.StatusStopped && inst.Status != model.StatusError {
+			return fmt.Errorf("关联实例 %q 未处于已停止状态，无法修改内核路径", inst.Name)
+		}
+		if _, rerr := s.store.GetInstanceRuntime(ctx, inst.ID); rerr == nil {
+			return fmt.Errorf("关联实例 %q 仍存在未确认的运行记录，无法修改内核路径", inst.Name)
+		} else if !errors.Is(rerr, store.ErrNotFound) {
+			return rerr
+		}
+	}
+	return nil
 }
 
 // RemoveBrowserRegistration deletes only the database record (never the

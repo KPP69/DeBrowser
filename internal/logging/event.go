@@ -78,7 +78,8 @@ func streamFor(category string) (Category, bool) {
 
 var sensitiveMetaKeyParts = []string{
 	"password", "passwd", "pwd", "secret", "token", "cookie",
-	"credential", "auth", "api_key", "apikey", "vault", "url",
+	"credential", "auth", "api_key", "apikey", "private_key", "privatekey",
+	"access_key", "accesskey", "config_json", "configjson", "vault", "url",
 }
 
 // sanitizeEvent scrubs free-text fields and drops sensitive metadata keys

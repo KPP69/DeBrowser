@@ -121,8 +121,34 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 	a.wails.Event.On(eventFrontendReady, func(_ *application.CustomEvent) {
 		a.frontendReady.Store(true)
 	})
-	a.wails.Event.On(eventClosePromptAck, func(_ *application.CustomEvent) {
-		a.closePromptAcked.Store(a.closePromptSeq.Load())
+	a.wails.Event.On(eventClosePromptAck, func(ev *application.CustomEvent) {
+		var ackSeq uint64
+		if ev != nil {
+			switch v := ev.Data.(type) {
+			case float64:
+				if v > 0 {
+					ackSeq = uint64(v)
+				}
+			case int:
+				if v > 0 {
+					ackSeq = uint64(v)
+				}
+			case uint64:
+				ackSeq = v
+			}
+		}
+		if ackSeq == 0 {
+			return
+		}
+		for {
+			cur := a.closePromptAcked.Load()
+			if ackSeq <= cur {
+				return
+			}
+			if a.closePromptAcked.CompareAndSwap(cur, ackSeq) {
+				return
+			}
+		}
 	})
 	a.wails.Event.On(eventConfirmClose, func(_ *application.CustomEvent) {
 		if !a.allowClose.CompareAndSwap(false, true) {
@@ -136,7 +162,7 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 		}
 		e.Cancel()
 		seq := a.closePromptSeq.Add(1)
-		a.wails.Event.Emit(eventCloseRequested, nil)
+		a.wails.Event.Emit(eventCloseRequested, seq)
 		lifecycle.SafeGo(a.log, "app:focus-window", a.focusWindow)
 		lifecycle.SafeGo(a.log, "app:close-prompt-fallback", func() {
 			timer := time.NewTimer(closePromptAckTimeout)

@@ -39,6 +39,8 @@ export default function ProxyConfigPage() {
   const [coreStarting, setCoreStarting] = useState(false);
   const [coreStopping, setCoreStopping] = useState(false);
   const coreInFlightRef = useRef(0);
+  const runBusyRef = useRef(false);
+  const testingRef = useRef(false);
   const addBusyRef = useRef(false);
   const [addOpen, setAddOpen] = useState(false);
   const [confirmDeleteSource, setConfirmDeleteSource] = useState<SourceView | null>(null);
@@ -115,33 +117,43 @@ export default function ProxyConfigPage() {
   const bindingByInstance = useMemo(() => new Map(bindings.map((b) => [b.instanceId, b])), [bindings]);
 
   const run = async (key: string, action: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string, important?: boolean) => {
-    if (busy) return;
-    await runOperation(
-      {
-        module: "代理",
-        action,
-        successMessage: label,
-        errorPrefix: errorPrefix ?? `${label}失败：`,
-        ignoreError,
-        important,
-        onStart: () => setBusy(key),
-        onFinally: async () => { await reload(); setBusy(null); },
-      },
-      fn,
-    );
+    if (runBusyRef.current || busy) return;
+    runBusyRef.current = true;
+    try {
+      await runOperation(
+        {
+          module: "代理",
+          action,
+          successMessage: label,
+          errorPrefix: errorPrefix ?? `${label}失败：`,
+          ignoreError,
+          important,
+          onStart: () => setBusy(key),
+          onFinally: async () => { await reload(); setBusy(null); },
+        },
+        fn,
+      );
+    } finally {
+      runBusyRef.current = false;
+    }
   };
 
   const runTest = async () => {
     const nodeIds = nodes.map((n) => n.id);
-    if (testing || nodeIds.length === 0) return;
-    await runOperation(
-      { module: "代理", action: "proxy.node_test", errorPrefix: "测速失败：", important: true, onStart: () => setTesting(true), onFinally: () => setTesting(false) },
-      async (opId) => {
-        const results = (await ProxyService.TestNodes(opId, nodeIds)) ?? [];
-        setTestResults((prev) => ({ ...prev, ...Object.fromEntries(results.map((r) => [r.nodeId, r])) }));
-        return `测速完成：${results.filter((r) => r.ok).length}/${nodeIds.length} 个节点可用`;
-      },
-    );
+    if (testingRef.current || testing || nodeIds.length === 0) return;
+    testingRef.current = true;
+    try {
+      await runOperation(
+        { module: "代理", action: "proxy.node_test", errorPrefix: "测速失败：", important: true, onStart: () => setTesting(true), onFinally: () => setTesting(false) },
+        async (opId) => {
+          const results = (await ProxyService.TestNodes(opId, nodeIds)) ?? [];
+          setTestResults((prev) => ({ ...prev, ...Object.fromEntries(results.map((r) => [r.nodeId, r])) }));
+          return `测速完成：${results.filter((r) => r.ok).length}/${nodeIds.length} 个节点可用`;
+        },
+      );
+    } finally {
+      testingRef.current = false;
+    }
   };
 
   const updateSource = (src: SourceView) => {

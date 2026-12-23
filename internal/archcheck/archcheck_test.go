@@ -314,23 +314,64 @@ var allowLANTrueRe = regexp.MustCompile(`allow-lan:\s*true`)
 
 func checkLoopbackOnlyFile(relSlash string, file *ast.File) []string {
 	var errs []string
+	netAliases := map[string]bool{"net": true}
+	httpAliases := map[string]bool{"http": true}
+	for _, imp := range file.Imports {
+		path, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			continue
+		}
+		alias := ""
+		if imp.Name != nil && imp.Name.Name != "_" && imp.Name.Name != "." {
+			alias = imp.Name.Name
+		}
+		switch path {
+		case "net":
+			if alias != "" {
+				netAliases[alias] = true
+			}
+		case "net/http":
+			if alias != "" {
+				httpAliases[alias] = true
+			}
+		}
+	}
+	checkAddrArg := func(api string, arg ast.Expr) {
+		addrLit, ok := arg.(*ast.BasicLit)
+		if !ok || addrLit.Kind != token.STRING {
+			errs = append(errs, relSlash+": "+api+" must bind explicit 127.0.0.1 literal")
+			return
+		}
+		addr := strings.Trim(addrLit.Value, "`\"")
+		if !strings.HasPrefix(addr, "127.0.0.1:") {
+			errs = append(errs, relSlash+": "+api+"("+strconv.Quote(addr)+") must bind 127.0.0.1 only")
+		}
+	}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.CallExpr:
 			if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
-				if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "net" && sel.Sel.Name == "Listen" && len(node.Args) >= 2 {
-					if netLit, ok := node.Args[0].(*ast.BasicLit); ok && netLit.Kind == token.STRING {
+				if ident, ok := sel.X.(*ast.Ident); ok && netAliases[ident.Name] {
+					switch {
+					case sel.Sel.Name == "Listen" && len(node.Args) >= 2:
+						if netLit, ok := node.Args[0].(*ast.BasicLit); ok && netLit.Kind == token.STRING {
+							network := strings.Trim(netLit.Value, "`\"")
+							if strings.HasPrefix(network, "tcp") {
+								checkAddrArg("net.Listen("+strconv.Quote(network)+", ...)", node.Args[1])
+							}
+						}
+					case sel.Sel.Name == "ListenTCP":
+						errs = append(errs, relSlash+": net.ListenTCP is forbidden; use net.Listen(\"tcp\", \"127.0.0.1:...\")")
+					}
+				}
+				if ident, ok := sel.X.(*ast.Ident); ok && httpAliases[ident.Name] && (sel.Sel.Name == "ListenAndServe" || sel.Sel.Name == "ListenAndServeTLS") && len(node.Args) >= 1 {
+					checkAddrArg("http."+sel.Sel.Name, node.Args[0])
+				}
+				if sel.Sel.Name == "Listen" && len(node.Args) >= 3 {
+					if netLit, ok := node.Args[1].(*ast.BasicLit); ok && netLit.Kind == token.STRING {
 						network := strings.Trim(netLit.Value, "`\"")
 						if strings.HasPrefix(network, "tcp") {
-							addrLit, ok := node.Args[1].(*ast.BasicLit)
-							if !ok || addrLit.Kind != token.STRING {
-								errs = append(errs, relSlash+": net.Listen("+strconv.Quote(network)+", ...) must bind explicit 127.0.0.1 literal")
-							} else {
-								addr := strings.Trim(addrLit.Value, "`\"")
-								if !strings.HasPrefix(addr, "127.0.0.1:") {
-									errs = append(errs, relSlash+": net.Listen("+strconv.Quote(network)+", "+strconv.Quote(addr)+") must bind 127.0.0.1 only")
-								}
-							}
+							checkAddrArg("ListenConfig.Listen("+strconv.Quote(network)+", ...)", node.Args[2])
 						}
 					}
 				}
@@ -551,6 +592,10 @@ func f() {
 		}{
 			{"allow_lan_no_space", `package mihomo; var _ = "allow-lan:true"`},
 			{"ipv6_wildcard", `package mihomo; var _ = "external-controller: [::]:9090"`},
+			{"http_listen_and_serve", `package mihomo; import "net/http"; func g() { _ = http.ListenAndServe(":8080", nil) }`},
+			{"net_listen_tcp", `package mihomo; import "net"; func g() { _, _ = net.ListenTCP("tcp", &net.TCPAddr{Port: 8080}) }`},
+			{"listen_config_listen", `package mihomo; import ("context"; "net"); func g() { var lc net.ListenConfig; _, _ = lc.Listen(context.Background(), "tcp", ":8080") }`},
+			{"aliased_net_listen", `package mihomo; import n "net"; func g() { _, _ = n.Listen("tcp", ":8080") }`},
 		} {
 			tf, err := parser.ParseFile(token.NewFileSet(), "internal/mihomo/"+tc.name+".go", tc.src, 0)
 			if err != nil {

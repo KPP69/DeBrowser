@@ -391,6 +391,12 @@ func TestProxyFetch_RejectsLoopbackPrivateAndLinkLocalIP(t *testing.T) {
 		"http://169.254.169.254/latest/meta-data/",
 		"http://[fe80::1]/sub.yaml",
 		"http://[fd00:ec2::254]/latest/meta-data/",
+		"http://[2001::1]/sub.yaml",
+		"http://[2001:2::1]/sub.yaml",
+		"http://[2001:10::1]/sub.yaml",
+		"http://[2001:20::1]/sub.yaml",
+		"http://[3fff::1]/sub.yaml",
+		"http://[5f00::1]/sub.yaml",
 	}
 	for _, target := range targets {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -428,7 +434,7 @@ func TestParseProxyNodes_RejectsDeeplyNestedYAML(t *testing.T) {
 func TestIsSafeSourceFileName(t *testing.T) {
 	for _, bad := range []string{
 		"", ".", "..", "../evil.yaml", `..\evil.yaml`, `a\b.yaml`, "a/b.yaml",
-		"C:foo.yaml", `C:\Windows\evil.yaml`, "foo.", "foo ", "CON", "NUL.yaml", "com1.yaml", "bad\x00.yaml",
+		"C:foo.yaml", `C:\Windows\evil.yaml`, "foo.", "foo ", "CON", "NUL.yaml", "com1.yaml", "CON .yaml", "NUL .txt", "bad\x00.yaml",
 	} {
 		if isSafeSourceFileName(bad) {
 			t.Fatalf("isSafeSourceFileName(%q) = true, want false", bad)
