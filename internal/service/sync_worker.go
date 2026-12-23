@@ -99,12 +99,15 @@ func (q *syncQueue) clearNonClose() {
 		ev := q.items[idx]
 		q.items[idx] = PageEvent{}
 		if ev.Kind == "targetclosed" {
-			q.items[kept] = ev
+			dst := (q.head + kept) % q.cap
+			q.items[dst] = ev
 			kept++
 		}
 	}
-	q.head = 0
 	q.count = kept
+	if q.count == 0 {
+		q.head = 0
+	}
 	hasItems := q.count > 0
 	q.mu.Unlock()
 	if hasItems {

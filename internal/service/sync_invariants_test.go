@@ -137,8 +137,11 @@ func TestFormal_SyncSession_PauseMatrixAndVisibleGen(t *testing.T) {
 	track.visibleGen = 5
 	track.mu.Unlock()
 	sess.refreshActive()
-	if sess.pausedLocked() || sess.activeTarget != "t1" || sess.visibleGen != 5 {
-		t.Fatalf("expected active t1 unpaused at gen 5, got paused=%v active=%q gen=%d", sess.pausedLocked(), sess.activeTarget, sess.visibleGen)
+	sess.mu.Lock()
+	paused1, active1, gen1 := sess.pausedLocked(), sess.activeTarget, sess.visibleGen
+	sess.mu.Unlock()
+	if paused1 || active1 != "t1" || gen1 != 5 {
+		t.Fatalf("expected active t1 unpaused at gen 5, got paused=%v active=%q gen=%d", paused1, active1, gen1)
 	}
 	// Simulate stale snapshot (gen < sess.visibleGen): must be ignored.
 	track.mu.Lock()
@@ -146,7 +149,10 @@ func TestFormal_SyncSession_PauseMatrixAndVisibleGen(t *testing.T) {
 	track.visibleGen = 4
 	track.mu.Unlock()
 	sess.refreshActive()
-	if sess.pausedLocked() || sess.activeTarget != "t1" {
-		t.Fatalf("stale visibleGen=4 erroneously overwrote gen=5 state: paused=%v active=%q", sess.pausedLocked(), sess.activeTarget)
+	sess.mu.Lock()
+	paused2, active2 := sess.pausedLocked(), sess.activeTarget
+	sess.mu.Unlock()
+	if paused2 || active2 != "t1" {
+		t.Fatalf("stale visibleGen=4 erroneously overwrote gen=5 state: paused=%v active=%q", paused2, active2)
 	}
 }

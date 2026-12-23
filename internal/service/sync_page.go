@@ -348,6 +348,7 @@ func (t *pageTracker) onBindingCalled(ev cdp.Event) {
 	}
 	if pageEv.Kind == "visibility" {
 		t.visible[targetID] = pageEv.Visible
+		t.visibleGen++
 	}
 	t.mu.Unlock()
 	pageEv.Source = targetID
