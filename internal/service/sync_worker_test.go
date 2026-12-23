@@ -219,3 +219,38 @@ func TestFollowerWorker_DrainPendingClosesCoversOverflowTargetClosed(t *testing.
 		return !stillMapped && f.closes.Load() >= 1
 	})
 }
+
+func TestFollowerWorker_DrainPendingClosesCoversTargetClosedAfterFailed(t *testing.T) {
+	f := newFakeBrowserCDP(t)
+	client := dialFake(t, f)
+	w := newFollowerWorker("f1", client, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	t.Cleanup(w.close)
+
+	ft1, err := w.ensureTarget(ctx, "M1", "https://example.test/1")
+	if err != nil {
+		t.Fatalf("ensureTarget M1: %v", err)
+	}
+	w.pairWith("M1", ft1)
+	ft2, err := w.ensureTarget(ctx, "M2", "https://example.test/2")
+	if err != nil {
+		t.Fatalf("ensureTarget M2: %v", err)
+	}
+	w.pairWith("M2", ft2)
+
+	// Fill syncQueue to capacity so M1's targetclosed triggers overflow + markFailed,
+	// and M2's targetclosed arrives when w.isFailed() is already true (teardownMasterGone pattern).
+	for i := 0; i < w.queue.cap; i++ {
+		w.enqueue(PageEvent{Kind: "keydown", Source: "M9", Key: "a", Code: "KeyA"})
+	}
+	w.enqueue(PageEvent{Kind: "targetclosed", Source: "M1"})
+	w.enqueue(PageEvent{Kind: "targetclosed", Source: "M2"})
+
+	w.start(ctx)
+	waitFor(t, "both M1 and M2 follower tabs closed after overflow", func() bool {
+		_, ok1 := w.mappedTarget("M1")
+		_, ok2 := w.mappedTarget("M2")
+		return !ok1 && !ok2 && f.closes.Load() >= 2
+	})
+}

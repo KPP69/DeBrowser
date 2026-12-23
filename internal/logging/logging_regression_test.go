@@ -395,6 +395,13 @@ func TestGuardAndEventRedaction_HyphenatedAndPrefixedKeys(t *testing.T) {
 		{"api.key=sk-dot-12345", "sk-dot-12345"},
 		{"secret_key=sk-secret-55555", "sk-secret-55555"},
 		{"session_id=sess-66666", "sess-66666"},
+		{"proxy-auth: Digest abcd1234", "abcd1234"},
+		{"proxy_auth: Basic dXNlcjph", "dXNlcjph"},
+		{"proxy-auth: Token abcd1234", "abcd1234"},
+		{"auth: Digest abcd1234", "abcd1234"},
+		{"x_proxy_auth=mysecret999", "mysecret999"},
+		{"Authorization: NTLM TlRMTVNTUAABAAAAB4IIog", "TlRMTVNTUAABAAAAB4IIog"},
+		{"authorization: Bearer short7", "short7"},
 	} {
 		got := ScrubErrorText(tc.input)
 		if strings.Contains(got, tc.secret) {

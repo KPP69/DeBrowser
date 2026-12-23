@@ -118,8 +118,11 @@ export default function ProxyConfigPage() {
 
   const bindingByInstance = useMemo(() => new Map(bindings.map((b) => [b.instanceId, b])), [bindings]);
 
+  const hasCoreBusy = () => coreStartingRef.current || coreStoppingRef.current || coreInFlightRef.current > 0;
+  const hasAnyBusyRef = () => runBusyRef.current || addBusyRef.current || hasCoreBusy();
+
   const run = async (key: string, action: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string, important?: boolean) => {
-    if (runBusyRef.current || busy) return;
+    if (hasAnyBusyRef() || busy) return;
     runBusyRef.current = true;
     try {
       await runOperation(
@@ -131,7 +134,10 @@ export default function ProxyConfigPage() {
           ignoreError,
           important,
           onStart: () => setBusy(key),
-          onFinally: async () => { await reload(); setBusy(null); },
+          onFinally: async () => {
+            await reload();
+            if (!addBusyRef.current && !hasCoreBusy()) setBusy(null);
+          },
         },
         fn,
       );
@@ -201,7 +207,7 @@ export default function ProxyConfigPage() {
             setCoreStarting(false);
           }
           await reload();
-          if (coreInFlightRef.current === 0) setBusy(null);
+          if (coreInFlightRef.current === 0 && !runBusyRef.current && !addBusyRef.current) setBusy(null);
         },
       },
       async (opId) => {
@@ -212,7 +218,7 @@ export default function ProxyConfigPage() {
   };
 
   const submitAdd = async (tab: AddSourceTab, name: string, url: string) => {
-    if (addBusyRef.current) return;
+    if (hasAnyBusyRef() || busy) return;
     addBusyRef.current = true;
     setBusy("add");
     const opId = newOperationId();
@@ -229,9 +235,12 @@ export default function ProxyConfigPage() {
         throw new Error(message);
       }
     } finally {
-      addBusyRef.current = false;
-      await reload();
-      setBusy(null);
+      try {
+        await reload();
+      } finally {
+        addBusyRef.current = false;
+        if (!runBusyRef.current && !hasCoreBusy()) setBusy(null);
+      }
     }
   };
 

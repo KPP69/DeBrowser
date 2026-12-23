@@ -2560,3 +2560,56 @@ func TestPortableOnlyNoNSISInstaller(t *testing.T) {
 		}
 	}
 }
+
+// TestFrontendEventsMatchBackend locks the custom Wails event name contract
+// bidirectionally between internal/app/app.go and frontend/src/lib/events.ts.
+func TestFrontendEventsMatchBackend(t *testing.T) {
+	root := repoRoot(t)
+	appBytes, err := os.ReadFile(filepath.Join(root, "internal", "app", "app.go"))
+	if err != nil {
+		t.Fatalf("read app.go: %v", err)
+	}
+	feBytes, err := os.ReadFile(filepath.Join(root, "frontend", "src", "lib", "events.ts"))
+	if err != nil {
+		t.Fatalf("read events.ts: %v", err)
+	}
+
+	backendEvents := make(map[string]bool)
+	reConst := regexp.MustCompile(`event[A-Za-z0-9]+\s*=\s*"([a-z0-9:_-]+)"`)
+	for _, m := range reConst.FindAllStringSubmatch(string(appBytes), -1) {
+		backendEvents[m[1]] = true
+	}
+	reEmit := regexp.MustCompile(`Event\.Emit\(\s*"([a-z0-9:_-]+)"`)
+	for _, m := range reEmit.FindAllStringSubmatch(string(appBytes), -1) {
+		backendEvents[m[1]] = true
+	}
+	if len(backendEvents) < 7 {
+		t.Fatalf("expected >= 7 backend custom events in app.go, found %d", len(backendEvents))
+	}
+
+	feText := string(feBytes)
+	idx := strings.Index(feText, "export const AppEvents")
+	if idx < 0 {
+		t.Fatal("export const AppEvents not found in frontend/src/lib/events.ts")
+	}
+	block := feText[idx:]
+	if end := strings.Index(block, "} as const;"); end >= 0 {
+		block = block[:end]
+	}
+	feEvents := make(map[string]bool)
+	reVal := regexp.MustCompile(`:\s*"([a-z0-9:_-]+)"`)
+	for _, m := range reVal.FindAllStringSubmatch(block, -1) {
+		feEvents[m[1]] = true
+	}
+
+	for ev := range backendEvents {
+		if !feEvents[ev] {
+			t.Errorf("backend custom event %q in internal/app/app.go missing from AppEvents in frontend/src/lib/events.ts", ev)
+		}
+	}
+	for ev := range feEvents {
+		if !backendEvents[ev] {
+			t.Errorf("frontend AppEvents entry %q in frontend/src/lib/events.ts has no matching custom event in internal/app/app.go", ev)
+		}
+	}
+}

@@ -174,7 +174,15 @@ func Dial(ctx context.Context, wsURL string) (*Client, error) {
 	if err := ValidateLoopbackWSURL(wsURL, 0); err != nil {
 		return nil, err
 	}
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	tr := &http.Transport{Proxy: nil}
+	defer tr.CloseIdleConnections()
+	hc := &http.Client{
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPClient: hc})
 	if err != nil {
 		return nil, fmt.Errorf("连接浏览器调试通道失败：%w", err)
 	}

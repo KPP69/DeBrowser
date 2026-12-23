@@ -184,7 +184,7 @@ export default function SettingsPage() {
 
   const hasCleanupErrors = view?.logHasCleanupErrors ?? false;
   const closeCapacity = () => {
-    if (!capSaving) setCapacityDialog(false);
+    if (!capSavingRef.current && !capSaving) setCapacityDialog(false);
   };
   const usedPct =
     view && view.logCapacityLimitBytes > 0

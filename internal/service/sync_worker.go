@@ -259,6 +259,9 @@ func (w *followerWorker) takePendingCloses() []string {
 
 func (w *followerWorker) enqueue(ev PageEvent) bool {
 	if w.isFailed() {
+		if ev.Kind == "targetclosed" {
+			w.recordPendingClose(ev.Source)
+		}
 		return false
 	}
 	if w.queue.push(ev) {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,5 +114,30 @@ func TestCallWriteFailureTriggersShutdown(t *testing.T) {
 	case <-c.Done():
 	case <-time.After(3 * time.Second):
 		t.Fatal("Call write failure did not trigger connection shutdown")
+	}
+}
+
+func TestDialRefusesRedirects(t *testing.T) {
+	var targetHit atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHit.Store(true)
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	t.Cleanup(target.Close)
+
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	t.Cleanup(redirect.Close)
+
+	wsURL := "ws" + strings.TrimPrefix(redirect.URL, "http") + "/devtools/browser/test"
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if c, err := Dial(ctx, wsURL); err == nil {
+		c.Close()
+		t.Fatal("expected Dial to reject HTTP 302 redirect")
+	}
+	if targetHit.Load() {
+		t.Fatal("Dial followed HTTP 302 redirect to a different endpoint")
 	}
 }

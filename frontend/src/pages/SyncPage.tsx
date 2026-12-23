@@ -298,7 +298,7 @@ export default function SyncPage() {
                       <input
                         type="radio"
                         name="sync-master"
-                        disabled={sessionActive || !c.cdpAvailable}
+                        disabled={sessionActive || starting || busy || !c.cdpAvailable}
                         checked={selection.masterId === c.instanceId}
                         onChange={() => setSelection({ masterId: c.instanceId, followerIds: selectionRef.current.followerIds.filter((f) => f !== c.instanceId) })}
                       />
@@ -306,7 +306,7 @@ export default function SyncPage() {
                     <td className="py-1.5 pr-2">
                       <input
                         type="checkbox"
-                        disabled={sessionActive || !c.cdpAvailable || selection.masterId === c.instanceId}
+                        disabled={sessionActive || starting || busy || !c.cdpAvailable || selection.masterId === c.instanceId}
                         checked={selection.followerIds.includes(c.instanceId)}
                         onChange={(e) => toggleFollower(c.instanceId, e.target.checked)}
                       />

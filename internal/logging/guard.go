@@ -31,9 +31,9 @@ var deniedAttrKeys = map[string]bool{
 
 var (
 	urlUserinfoRe      = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
-	kvSecretRe         = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_])(?:proxy[-_ .]?)?auth(?:orization)?|password|passwd|pwd|secret|token|(?:api|private|access|secret)[-_ .]?key|set-cookie|cookie|credential|session(?:[-_.]?id)?)(?:\\?"|')?\s*[:=]\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
+	kvSecretRe         = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_])(?:(?:x[-_.]?)?proxy[-_ .]?)?auth(?:orization)?|password|passwd|pwd|secret|token|(?:api|private|access|secret)[-_ .]?key|set-cookie|cookie|credential|session(?:[-_.]?id)?)(?:\\?"|')?\s*[:=]\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
 	bearerRe           = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
-	authSchemeHeaderRe = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*(?:basic|bearer|token|digest)\s+)[A-Za-z0-9._~+/=-]{8,}`)
+	authSchemeHeaderRe = regexp.MustCompile(`(?i)((?:(?:^|[^A-Za-z0-9_])(?:(?:x[-_.]?)?proxy[-_ .]?)?auth(?:orization)?)\s*[:=]\s*(?:basic|bearer|token|digest|ntlm|negotiate)\s+)[A-Za-z0-9._~+/=-]+`)
 	basicRe            = regexp.MustCompile(`(?i)(basic\s+)([A-Za-z0-9+/=]{12,})`)
 	longTokenRe        = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
 )
@@ -203,7 +203,7 @@ func scrubCredentials(s string) string {
 	if strings.IndexByte(s, '@') >= 0 && strings.Contains(s, "://") {
 		s = urlUserinfoRe.ReplaceAllString(s, "$1***@")
 	}
-	if len(s) >= 20 && containsFoldASCII(s, "authorization") {
+	if strings.ContainsAny(s, ":=") && containsFoldASCII(s, "auth") {
 		s = authSchemeHeaderRe.ReplaceAllString(s, "${1}***")
 	}
 	if len(s) >= 15 && containsFoldASCII(s, "bearer") {
