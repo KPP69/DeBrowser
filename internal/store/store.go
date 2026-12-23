@@ -27,9 +27,10 @@ type querier interface {
 // Store groups the repositories over one database handle (or one
 // transaction, inside WithTx).
 type cachedQuerier struct {
-	db    *sql.DB
-	mu    sync.RWMutex
-	stmts map[string]*sql.Stmt
+	db     *sql.DB
+	mu     sync.RWMutex
+	closed bool
+	stmts  map[string]*sql.Stmt
 }
 
 func newCachedQuerier(db *sql.DB) *cachedQuerier {
@@ -38,6 +39,10 @@ func newCachedQuerier(db *sql.DB) *cachedQuerier {
 
 func (c *cachedQuerier) stmt(ctx context.Context, query string) (*sql.Stmt, error) {
 	c.mu.RLock()
+	if c.closed {
+		c.mu.RUnlock()
+		return nil, sql.ErrConnDone
+	}
 	st := c.stmts[query]
 	c.mu.RUnlock()
 	if st != nil {
@@ -48,6 +53,11 @@ func (c *cachedQuerier) stmt(ctx context.Context, query string) (*sql.Stmt, erro
 		return nil, err
 	}
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		_ = prepared.Close()
+		return nil, sql.ErrConnDone
+	}
 	if existing := c.stmts[query]; existing != nil {
 		c.mu.Unlock()
 		_ = prepared.Close()
@@ -84,8 +94,9 @@ func (c *cachedQuerier) QueryRowContext(ctx context.Context, query string, args 
 
 func (c *cachedQuerier) Close() error {
 	c.mu.Lock()
+	c.closed = true
 	stmts := c.stmts
-	c.stmts = make(map[string]*sql.Stmt)
+	c.stmts = nil
 	c.mu.Unlock()
 	var firstErr error
 	for _, st := range stmts {

@@ -138,10 +138,18 @@ func (s *ProxyService) ServiceShutdown() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state = coreStopped
-	if s.manager == nil {
-		return nil
+	var firstErr error
+	if s.manager != nil {
+		if err := s.manager.Stop(); err != nil {
+			firstErr = err
+		}
 	}
-	return s.manager.Stop()
+	if s.store != nil {
+		if err := s.store.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // --- views ---

@@ -94,6 +94,7 @@ export default function InstanceTable({
             {displayInstances.map((inst) => {
               const active = ACTIVE_STATUSES.has(inst.status);
               const transitioning = inst.status === "starting" || inst.status === "stopping";
+              const rowActing = actingIds.has(inst.id);
               const binding = bindingMap.get(inst.id);
               const tone = STATUS_TONE[inst.status] ?? "neutral";
               return (
@@ -104,7 +105,7 @@ export default function InstanceTable({
                       aria-label={`选择实例 ${inst.name}`}
                       className="h-4 w-4 accent-(--accent)"
                       checked={selectedIds.has(inst.id)}
-                      disabled={batchBusy}
+                      disabled={batchBusy || rowActing}
                       onChange={(e) => onToggleSelected(inst.id, e.target.checked)}
                     />
                   </td>
@@ -152,7 +153,7 @@ export default function InstanceTable({
                           variant="ghost-icon"
                           size="icon"
                           title={browsersLoaded ? "编辑" : "内核列表加载完成后可编辑"}
-                          disabled={batchBusy || !browsersLoaded || transitioning}
+                          disabled={batchBusy || rowActing || !browsersLoaded || transitioning}
                           onClick={() => onEdit(inst)}
                         >
                           <Pencil size={14} />
@@ -162,7 +163,7 @@ export default function InstanceTable({
                           size="icon"
                           dangerHover
                           title={active ? "实例运行期间不能删除" : "删除实例"}
-                          disabled={batchBusy || active}
+                          disabled={batchBusy || rowActing || active}
                           onClick={() => onDelete(inst)}
                         >
                           <Trash2 size={14} />

@@ -158,7 +158,7 @@ DeBrowser 采用模块化单体：单个 Go 二进制内嵌 React 前端，通�
 5. 按依赖顺序构建服务：`AppService` → `InstanceService`（重启对账）→ `BrowserService` → `BookmarkService` → `DataService` → `SyncService` → `ProxyService`（经 `service.WireProxy` 接线代理端口查询钩子）。
 6. `app` 组装 Wails 并启动 `lifecycle` 治理的后台循环（状态事件 10 秒、激活监视 500 毫秒）。
 
-关闭按逆序排空：停应用与后台循环 → 清理同步会话（释放 CDP 与窗口钩子）→ 排空进程监视协程（不触碰已运行浏览器）→ 停止自有 Mihomo 核心 → 关闭数据库 → 释放实例锁 → 关闭日志。
+关闭按逆序排空：停应用与后台循环 → 清理同步会话（释放 CDP 与窗口钩子）→ 停止自有 Mihomo 核心 → 排空进程监视协程（不触碰已运行浏览器）→ 释放各服务缓存语句并关闭数据库 → 关闭日志 → 释放实例锁。
 
 ### 6.2 浏览器实例与进程
 

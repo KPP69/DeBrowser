@@ -36,11 +36,6 @@ tasks:
     cmds:
       - task: "{{.GOOS}}:build"
 
-  package:
-    summary: 'Packages a production build (Windows: NSIS installer)'
-    cmds:
-      - task: "{{.GOOS}}:package"
-
   run:
     summary: Runs the built application
     cmds:

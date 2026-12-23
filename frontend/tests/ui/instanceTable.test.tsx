@@ -234,13 +234,19 @@ test("actions column uses 3-part layout (primary button, aria-hidden divider, se
   }
 });
 
-test("actingIds disables multiple rows independently without unlocking earlier in-flight rows", () => {
+test("actingIds disables multiple rows independently including checkbox, edit, and delete", () => {
   const { container, root } = renderTable({ actingIds: new Set(["i1", "i2"]) });
   try {
     const startBtn = buttonByTitle(container, "启动");
     const stopBtn = buttonByTitle(container, "关闭");
-    assert.equal(startBtn.disabled, true, "first in-flight row remains disabled");
-    assert.equal(stopBtn.disabled, true, "second in-flight row is also disabled");
+    assert.equal(startBtn.disabled, true, "first in-flight row primary button disabled");
+    assert.equal(stopBtn.disabled, true, "second in-flight row primary button disabled");
+    const box1 = container.querySelector('input[aria-label="选择实例 甲"]') as HTMLInputElement;
+    assert.equal(box1.disabled, true, "in-flight row checkbox disabled");
+    const editButtons = [...container.querySelectorAll('button[title="编辑"]')] as HTMLButtonElement[];
+    assert.equal(editButtons[0]?.disabled, true, "in-flight row edit button disabled");
+    const deleteBtn1 = container.querySelector('button[title="删除实例"]') as HTMLButtonElement;
+    assert.equal(deleteBtn1.disabled, true, "in-flight row delete button disabled");
   } finally {
     cleanup(root, container);
   }

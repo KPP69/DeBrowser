@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import { BookmarkService } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { BookmarkNode } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
-import { runOperation } from "../lib/operations";
+import { newOperationId, recordOperationFeedback, runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard, toggleSet } from "../lib/seqGuard";
-import { notifyError, notifyWarning } from "../stores/useNotificationStore";
+import { notifyError, notifySuccess, notifyWarning } from "../stores/useNotificationStore";
 import { buildTree, descendantIds, folderOptions, searchVisibleIds, selectionScope, siblingIds, visibleRows } from "./bookmarksLogic";
 import SyncDialog from "./BookmarksPageSync";
 import BookmarkTree from "../components/bookmarks/BookmarkTree";
@@ -65,6 +65,22 @@ export default function BookmarksPage() {
 
   const run = (key: string, action: string, fn: (opId: string) => Promise<string | void>) =>
     runOperation({ module: "书签管理", action, onStart: () => setBusy(key), onFinally: () => setBusy(null) }, fn);
+
+  const runModal = async (key: string, action: string, fn: (opId: string) => Promise<string>) => {
+    setBusy(key);
+    const opId = newOperationId();
+    try {
+      const msg = await fn(opId);
+      notifySuccess(msg, { operationId: opId });
+      recordOperationFeedback(opId, true, msg, "书签管理", action);
+    } catch (e) {
+      const message = errText(e);
+      recordOperationFeedback(opId, false, `${action}失败：${message}`, "书签管理", action);
+      throw new Error(message);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const tree = useMemo(() => buildTree(nodes), [nodes]);
   const searchSet = useMemo(() => searchVisibleIds(nodes, libQuery), [nodes, libQuery]);
@@ -171,7 +187,7 @@ export default function BookmarksPage() {
           busy={busy !== null}
           onClose={() => setCreateOpen(false)}
           onSubmit={async (input) => {
-            await run("create", "新建书签资源", async (opId) => {
+            await runModal("create", "新建书签资源", async (opId) => {
               await BookmarkService.CreateLibraryNode(opId, input);
               setCreateOpen(false);
               await reload();
@@ -188,7 +204,7 @@ export default function BookmarksPage() {
           busy={busy !== null}
           onClose={() => setEditNode(null)}
           onSubmit={async (input) => {
-            await run("edit", "编辑书签资源", async (opId) => {
+            await runModal("edit", "编辑书签资源", async (opId) => {
               await BookmarkService.UpdateLibraryNode(opId, input);
               setEditNode(null);
               await reload();

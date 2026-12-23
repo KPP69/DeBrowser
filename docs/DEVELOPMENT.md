@@ -116,14 +116,13 @@ CI 定义以 [.github/workflows/ci.yml](../.github/workflows/ci.yml) 为唯一�
 
 全部分支推送、PR 及手动触发均自动运行（非 `main` 分支自动取消旧排队任务）；发布仍需人工批准，CI 全绿不替代 Windows 11 实机验收。
 
-## 8. Windows 构建与打包
+## 8. Windows 便携构建
 
 ```powershell
-task build      # Windows x64 生产构建
-task package    # NSIS 安装包（需要 makensis；尚未纳入 CI）
+task build      # Windows x64 便携可执行文件生产构建
 ```
 
-构建产物包含应用可执行文件与内嵌前端资源。
+DeBrowser 仅采用单文件便携式交付（无 NSIS 安装包），构建产物包含应用可执行文件与内嵌前端资源。
 
 **Mihomo 不随应用打包**：首次启动代理核心时，从 Mihomo 官方 GitHub 发布下载 v1.19.34，校验压缩包与可执行文件双重 SHA-256 后安装到 `data/mihomo/`。构建环境不需要预置核心。
 
@@ -140,6 +139,6 @@ task package    # NSIS 安装包（需要 makensis；尚未纳入 CI）
 ## 10. 已知限制
 
 - Windows 11 x64 only；macOS/Linux 仅支持 `GOOS=windows` 交叉编译与 `go vet` 检查，完整测试与构建需在 Windows 上运行。
-- 项目尚未发布正式版本；没有安装包或便携包产物，`task package` 未纳入 CI。
+- 项目尚未发布正式版本；仅提供便携可执行文件构建（无安装包）。
 - 开发/测试数据库不保证跨测试版本兼容；更换测试版本时可以直接删除 `data/debrowser.db` 重建。
 - 书签树未做虚拟化，数据量很大时滚动性能有限。

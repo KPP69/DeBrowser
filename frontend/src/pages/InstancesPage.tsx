@@ -61,6 +61,7 @@ export default function InstancesPage() {
   const actingRef = useRef<Set<string>>(new Set());
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
+  const batchBusyRef = useRef(false);
   const [batchProgress, setBatchProgress] = useState<{ verb: string; done: number; total: number; current: string } | null>(null);
   const [batchDeletePlan, setBatchDeletePlan] = useState<BatchPlanItem[] | null>(null);
   const [batchCreate, setBatchCreate] = useState<BatchCreateState | null>(null);
@@ -164,7 +165,7 @@ export default function InstancesPage() {
   };
 
   const runAction = async (inst: Instance, kind: "start" | "stop") => {
-    if (actingRef.current.has(inst.id)) return;
+    if (batchBusyRef.current || actingRef.current.has(inst.id)) return;
     await runOperation(
       {
         module: "浏览器实例",
@@ -218,6 +219,8 @@ export default function InstancesPage() {
   };
 
   const executeBatch = async (action: BatchAction, plan: BatchPlanItem[]) => {
+    if (batchBusyRef.current) return;
+    batchBusyRef.current = true;
     setBatchBusy(true);
     const verb = BATCH_VERB[action];
     const okNames: string[] = [];
@@ -227,6 +230,10 @@ export default function InstancesPage() {
     try {
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
+        if (actingRef.current.has(item.id)) {
+          skipped.push({ name: item.name, reason: "正在执行单行操作" });
+          continue;
+        }
         setBatchProgress({ verb, done: i, total: items.length, current: item.name });
         const opId = newOperationId();
         try {
@@ -246,6 +253,7 @@ export default function InstancesPage() {
       setSelectedIds(new Set());
       notifyBatchResult(`批量${verb}完成`, okNames, skipped, failed);
     } finally {
+      batchBusyRef.current = false;
       setBatchProgress(null);
       setBatchBusy(false);
     }

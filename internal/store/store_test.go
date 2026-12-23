@@ -197,3 +197,34 @@ func TestStore_CloseReleasesCachedStatements(t *testing.T) {
 		t.Fatalf("expected 0 cached statements after Close, got %d", after)
 	}
 }
+
+func TestStore_CloseConcurrentWithQueriesDoesNotLeak(t *testing.T) {
+	st := newTestStore(t)
+	cq := st.q.(*cachedQuerier)
+
+	ctx := context.Background()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 100; i++ {
+			_, _ = st.CountInstances(ctx)
+		}
+	}()
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	<-done
+
+	// Subsequent query after Close must not re-populate the statement cache.
+	_, _ = st.CountInstances(ctx)
+	cq.mu.RLock()
+	closed := cq.closed
+	remaining := len(cq.stmts)
+	cq.mu.RUnlock()
+	if !closed {
+		t.Fatal("expected cachedQuerier.closed to be true after Close")
+	}
+	if remaining != 0 {
+		t.Fatalf("expected 0 cached statements after Close, got %d", remaining)
+	}
+}

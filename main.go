@@ -225,6 +225,23 @@ func run() error {
 		}
 	}
 
+	// Release cached prepared statements held by read/CRUD services before closing db.
+	for _, closer := range []struct {
+		name string
+		fn   func() error
+	}{
+		{"data", dataService.ServiceShutdown},
+		{"bookmark", bookmarkService.ServiceShutdown},
+		{"browser", browserService.ServiceShutdown},
+	} {
+		if serr := closer.fn(); serr != nil {
+			logger.Error("shutdown "+closer.name+" service failed", "error", serr)
+			if runErr == nil {
+				runErr = serr
+			}
+		}
+	}
+
 	// The app has fully stopped and its background loops are drained:
 	// nothing can touch the database any more, so close it now.
 	dbClosed = true

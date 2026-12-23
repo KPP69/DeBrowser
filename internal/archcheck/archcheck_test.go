@@ -38,7 +38,7 @@ func repoRoot(t *testing.T) string {
 	}
 }
 
-var sensitiveFieldNameRe = regexp.MustCompile(`(?i)(secret|password|token|subscriptionurl|configjson|cookie|privatekey)`)
+var sensitiveFieldNameRe = regexp.MustCompile(`(?i)(secret|password|token|subscriptionurl|configjson|cookie|privatekey|apikey|authkey|credential|passphrase|bearer)`)
 
 func checkSecretModelFieldsDir(root string) []string {
 	modelDir := filepath.Join(root, "internal", "model")
@@ -771,7 +771,7 @@ func TestFrontendTestsRegisteredInPackageJSON(t *testing.T) {
 var (
 	hexColorRe       = regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`)
 	funcColorRe      = regexp.MustCompile(`\b(?:rgba?|hsla?)\s*\(`)
-	twPaletteColorRe = regexp.MustCompile(`\b(?:bg|text|border|ring|outline|fill|stroke|from|to|via|accent|decoration|divide|placeholder)-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|[1-9]00|950)|white|black)\b`)
+	twPaletteColorRe = regexp.MustCompile(`\b(?:bg|text|border|ring|ring-offset|outline|fill|stroke|from|to|via|accent|decoration|divide|placeholder|shadow|caret)-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|[1-9]00|950)|white|black)\b`)
 )
 
 func checkFrontendColorsContent(relSlash, content string) []string {
@@ -1997,7 +1997,45 @@ func TestGoTestsNoTightWallClockBounds(t *testing.T) {
 }
 
 var seqGuardDeclRe = regexp.MustCompile(`\bconst\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*useRef\s*\(\s*createSeqGuard\s*\(`)
-var useEffectCleanupBlockRe = regexp.MustCompile(`(?s)useEffect\s*\(\s*\(\s*\)\s*=>\s*(?:\(\s*\)\s*=>\s*(?:\{[^}]*\}|[^\n;]+)|\{[^{}]*\breturn\s*\(\s*\)\s*=>\s*(?:\{[^}]*\}|[^\n;]+))`)
+var useEffectStartRe = regexp.MustCompile(`useEffect\s*\(\s*\(\s*\)\s*=>\s*`)
+var directCleanupRe = regexp.MustCompile(`^\(\s*\)\s*=>\s*(?:\{[^}]*\}|[^\n;]+)`)
+var returnCleanupRe = regexp.MustCompile(`(?s)\breturn\s*\(\s*\)\s*=>\s*(?:\{[^}]*\}|[^\n;]+)`)
+
+func extractUseEffectCleanups(src string) []string {
+	var blocks []string
+	locs := useEffectStartRe.FindAllStringIndex(src, -1)
+	for _, loc := range locs {
+		rest := src[loc[1]:]
+		if m := directCleanupRe.FindString(rest); m != "" {
+			blocks = append(blocks, m)
+			continue
+		}
+		if len(rest) == 0 || rest[0] != '{' {
+			continue
+		}
+		depth := 0
+		end := -1
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+				if depth == 0 {
+					end = i + 1
+				}
+			}
+			if end > 0 {
+				break
+			}
+		}
+		if end > 0 {
+			body := rest[:end]
+			blocks = append(blocks, returnCleanupRe.FindAllString(body, -1)...)
+		}
+	}
+	return blocks
+}
 
 func checkFrontendSeqGuardInvalidation(relSlash, content string) []string {
 	if relSlash == "frontend/src/lib/seqGuard.ts" || !strings.Contains(content, "createSeqGuard(") {
@@ -2008,7 +2046,7 @@ func checkFrontendSeqGuardInvalidation(relSlash, content string) []string {
 	if len(matches) == 0 {
 		return []string{relSlash + ": calls createSeqGuard( without recognizable `const <name> = useRef(createSeqGuard(` binding; ensure it is invalidated on unmount"}
 	}
-	cleanupBlocks := useEffectCleanupBlockRe.FindAllString(noComments, -1)
+	cleanupBlocks := extractUseEffectCleanups(noComments)
 	var errs []string
 	for _, m := range matches {
 		name := m[1]
@@ -2097,7 +2135,7 @@ func TestFrontendInstanceStatusMatchesBackendModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read InstanceTable.tsx: %v", err)
 	}
-	reStatus := regexp.MustCompile(`Status[A-Za-z]+\s+InstanceStatus\s*=\s*"([a-z]+)"`)
+	reStatus := regexp.MustCompile(`Status[A-Za-z0-9]+\s+InstanceStatus\s*=\s*"([a-z0-9_-]+)"`)
 	matches := reStatus.FindAllStringSubmatch(string(modelBytes), -1)
 	if len(matches) < 5 {
 		t.Fatalf("expected >= 5 InstanceStatus constants in model.go, found %d", len(matches))
@@ -2119,7 +2157,7 @@ func TestFrontendInstanceStatusMatchesBackendModel(t *testing.T) {
 		if end := strings.Index(block, "};"); end >= 0 {
 			block = block[:end]
 		}
-		reKey := regexp.MustCompile(`(?m)^\s*"?([a-z]+)"?\s*:`)
+		reKey := regexp.MustCompile(`(?m)^\s*"?([a-z0-9_-]+)"?\s*:`)
 		keys := make(map[string]bool)
 		for _, km := range reKey.FindAllStringSubmatch(block, -1) {
 			keys[km[1]] = true
@@ -2175,5 +2213,25 @@ func TestFrontendDialogsHaveAccessibleName(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("walk frontend/src: %v", err)
+	}
+}
+
+// TestPortableOnlyNoNSISInstaller locks DeBrowser's portable-only delivery model:
+// no NSIS installer scripts or makensis packaging targets may exist in the repo.
+func TestPortableOnlyNoNSISInstaller(t *testing.T) {
+	root := repoRoot(t)
+	nsisDir := filepath.Join(root, "build", "windows", "nsis")
+	if _, err := os.Stat(nsisDir); err == nil {
+		t.Errorf("build/windows/nsis must not exist (DeBrowser is portable-only)")
+	}
+	for _, rel := range []string{"Taskfile.yml", "build/windows/Taskfile.yml"} {
+		data, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		lower := strings.ToLower(string(data))
+		if strings.Contains(lower, "makensis") || strings.Contains(lower, "nsis") {
+			t.Errorf("%s must not define NSIS/makensis installer tasks (DeBrowser is portable-only)", rel)
+		}
 	}
 }

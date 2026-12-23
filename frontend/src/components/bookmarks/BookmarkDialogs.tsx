@@ -107,6 +107,7 @@ export function CreateBookmarkDialog(props: {
             className="ml-auto"
             options={CREATE_TAB_OPTIONS}
             value={tab}
+            disabled={props.busy}
             onChange={setTab}
           />
         </div>

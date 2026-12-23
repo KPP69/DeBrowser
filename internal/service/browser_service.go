@@ -180,3 +180,11 @@ func (s *BrowserService) ListBrowsers() ([]BrowserView, error) {
 	}
 	return out, nil
 }
+
+// ServiceShutdown releases cached SQLite prepared statements held by BrowserService.
+func (s *BrowserService) ServiceShutdown() error {
+	if s.store != nil {
+		return s.store.Close()
+	}
+	return nil
+}

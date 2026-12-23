@@ -439,6 +439,8 @@ test("busy create dialog disables 取消 and ignores Cancel click and Esc", () =
   try {
     const cancelBtn = buttonByText(container, "取消");
     assert.equal(cancelBtn.disabled, true, "cancel button disabled while busy");
+    const folderTab = buttonByText(container, "文件夹");
+    assert.equal(folderTab.disabled, true, "tab switch disabled while busy");
     act(() => {
       cancelBtn.click();
     });

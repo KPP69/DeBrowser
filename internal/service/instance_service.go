@@ -92,6 +92,8 @@ func newInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger, 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := s.reconcileRuntimeAtStartup(ctx); err != nil {
+		s.shutdownCancel()
+		_ = s.store.Close()
 		return nil, fmt.Errorf("instance service: %w", err)
 	}
 	return s, nil
@@ -108,14 +110,13 @@ func (s *InstanceService) ServiceShutdown() error {
 		s.watchWG.Wait()
 		close(done)
 	})
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
+	lifecycle.WaitForever(5*time.Second, func() {
 		if s.log != nil {
-			s.log.Warn("instance service shutdown timed out waiting for watchers")
+			s.log.Warn("instance service shutdown still waiting for watchers to drain")
 		}
+	}, done)
+	if s.store != nil {
+		return s.store.Close()
 	}
 	return nil
 }
