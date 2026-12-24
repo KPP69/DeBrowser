@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/cdp"
+	"github.com/KPP69/DeBrowser/internal/winmgr"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
@@ -591,4 +593,132 @@ func TestSyncTornDownGuardsRejectResumeAndPauseTransitions(t *testing.T) {
 	if changed != 0 {
 		t.Fatalf("expected 0 onChange callbacks after teardown, got %d", changed)
 	}
+}
+
+func TestSyncArrangeRollback(t *testing.T) {
+	const showMaximized int32 = 3
+	normalPl := func(x int32) winmgr.Placement {
+		return winmgr.Placement{ShowCmd: winmgr.ShowNormal, NormalRect: winmgr.Rect{X: x, Y: 0, Width: 400, Height: 300}}
+	}
+	targets := []winmgr.Rect{
+		{X: 0, Y: 0, Width: 500, Height: 400},
+		{X: 500, Y: 0, Width: 500, Height: 400},
+	}
+
+	t.Run("window0_fails_cleans_newlySaved", func(t *testing.T) {
+		s := &SyncService{
+			savedPlacements: map[uintptr]savedWindow{},
+			setWindowPlacement: func(uintptr, winmgr.Placement) error {
+				t.Fatal("unexpected setWindowPlacement call")
+				return nil
+			},
+			setWindowRect: func(uintptr, winmgr.Rect) error { return errors.New("rect boom") },
+		}
+		wins := []arrangeWinRef{{hwnd: 101, current: normalPl(10), screen: winmgr.Rect{X: 10, Y: 0, Width: 400, Height: 300}}}
+		pending := map[uintptr]savedWindow{101: {InstanceID: "i1", Placement: wins[0].current}}
+		if err := s.applyArrangePlan(wins, targets[:1], pending); err == nil || !strings.Contains(err.Error(), "rect boom") {
+			t.Fatalf("expected rect boom error, got %v", err)
+		}
+		if len(s.savedPlacements) != 0 {
+			t.Fatalf("expected newlySaved pruned on window 0 failure, got %+v", s.savedPlacements)
+		}
+	})
+
+	t.Run("window1_fails_rolls_back_window0_and_preserves_preexisting", func(t *testing.T) {
+		preExisting := savedWindow{InstanceID: "i1", Placement: normalPl(999)}
+		var rolledBack []uintptr
+		s := &SyncService{
+			savedPlacements: map[uintptr]savedWindow{101: preExisting},
+			setWindowPlacement: func(hwnd uintptr, _ winmgr.Placement) error {
+				rolledBack = append(rolledBack, hwnd)
+				return nil
+			},
+			setWindowRect: func(hwnd uintptr, _ winmgr.Rect) error {
+				if hwnd == 102 {
+					return errors.New("win1 failed")
+				}
+				return nil
+			},
+		}
+		wins := []arrangeWinRef{
+			{hwnd: 101, current: normalPl(10), screen: winmgr.Rect{X: 10, Y: 0, Width: 400, Height: 300}},
+			{hwnd: 102, current: normalPl(20), screen: winmgr.Rect{X: 20, Y: 0, Width: 400, Height: 300}},
+		}
+		pending := map[uintptr]savedWindow{
+			101: {InstanceID: "i1", Placement: wins[0].current},
+			102: {InstanceID: "i2", Placement: wins[1].current},
+		}
+		if err := s.applyArrangePlan(wins, targets, pending); err == nil || !strings.Contains(err.Error(), "win1 failed") {
+			t.Fatalf("expected win1 failed error, got %v", err)
+		}
+		if len(rolledBack) != 1 || rolledBack[0] != 101 {
+			t.Fatalf("expected rollback of hwnd 101, got %v", rolledBack)
+		}
+		if got, ok := s.savedPlacements[101]; !ok || got.Placement.NormalRect.X != 999 {
+			t.Fatalf("expected preexisting savedPlacement preserved for 101, got %+v", s.savedPlacements)
+		}
+		if _, ok := s.savedPlacements[102]; ok {
+			t.Fatalf("expected newlySaved 102 pruned, got %+v", s.savedPlacements)
+		}
+	})
+
+	t.Run("partial_rollback_failure_retains_failed_hwnd_and_returns_guidance", func(t *testing.T) {
+		s := &SyncService{
+			savedPlacements: map[uintptr]savedWindow{},
+			setWindowPlacement: func(hwnd uintptr, _ winmgr.Placement) error {
+				if hwnd == 201 {
+					return errors.New("rollback fail")
+				}
+				return nil
+			},
+			setWindowRect: func(hwnd uintptr, _ winmgr.Rect) error {
+				if hwnd == 202 {
+					return errors.New("win2 failed")
+				}
+				return nil
+			},
+		}
+		wins := []arrangeWinRef{
+			{hwnd: 201, current: normalPl(10), screen: winmgr.Rect{X: 10, Y: 0, Width: 400, Height: 300}},
+			{hwnd: 202, current: normalPl(20), screen: winmgr.Rect{X: 20, Y: 0, Width: 400, Height: 300}},
+		}
+		pending := map[uintptr]savedWindow{
+			201: {InstanceID: "i1", Placement: wins[0].current},
+			202: {InstanceID: "i2", Placement: wins[1].current},
+		}
+		err := s.applyArrangePlan(wins, targets, pending)
+		if err == nil || !strings.Contains(err.Error(), "恢复窗口") {
+			t.Fatalf("expected 恢复窗口 guidance error, got %v", err)
+		}
+		if _, ok := s.savedPlacements[201]; !ok {
+			t.Fatal("expected failed-rollback hwnd 201 retained in savedPlacements")
+		}
+		if _, ok := s.savedPlacements[202]; ok {
+			t.Fatal("expected unmoved hwnd 202 pruned from savedPlacements")
+		}
+	})
+
+	t.Run("maximized_restore_then_rect_fail_rolls_back", func(t *testing.T) {
+		var placements []winmgr.Placement
+		s := &SyncService{
+			savedPlacements: map[uintptr]savedWindow{},
+			setWindowPlacement: func(_ uintptr, p winmgr.Placement) error {
+				placements = append(placements, p)
+				return nil
+			},
+			setWindowRect: func(uintptr, winmgr.Rect) error { return errors.New("screen move fail") },
+		}
+		maxPl := winmgr.Placement{ShowCmd: showMaximized, NormalRect: winmgr.Rect{X: 100, Y: 100, Width: 800, Height: 600}}
+		wins := []arrangeWinRef{{hwnd: 301, current: maxPl, screen: winmgr.Rect{X: 0, Y: 0, Width: 1920, Height: 1080}}}
+		pending := map[uintptr]savedWindow{301: {InstanceID: "i1", Placement: maxPl}}
+		if err := s.applyArrangePlan(wins, targets[:1], pending); err == nil {
+			t.Fatal("expected error when applyWindowRect fails after restore")
+		}
+		if len(placements) != 2 || placements[0].ShowCmd != winmgr.ShowNormal || placements[1].ShowCmd != showMaximized {
+			t.Fatalf("expected restore-to-normal then rollback-to-maximized, got %+v", placements)
+		}
+		if len(s.savedPlacements) != 0 {
+			t.Fatalf("expected newlySaved cleaned up after full rollback, got %+v", s.savedPlacements)
+		}
+	})
 }

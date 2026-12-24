@@ -117,7 +117,7 @@ func (sess *syncSession) withPauseTransition(mutate func()) {
 	} else {
 		sess.refreshActive()
 	}
-	if sess.onChange != nil {
+	if sess.onChange != nil && !sess.isTornDown() {
 		sess.onChange()
 	}
 }
@@ -307,7 +307,7 @@ func (sess *syncSession) refreshActive() {
 		if !wasPaused && nowPaused {
 			sess.forEachFollower(func(w *followerWorker) { w.requestPurgeAndRelease() })
 		}
-		if wasPaused != nowPaused && sess.onChange != nil {
+		if wasPaused != nowPaused && sess.onChange != nil && !sess.isTornDown() {
 			sess.onChange()
 		}
 		return
@@ -319,17 +319,24 @@ func (sess *syncSession) refreshActive() {
 		sess.activeTarget = active
 	}
 	sess.mu.Unlock()
+	if sess.isTornDown() {
+		return
+	}
 	if wasPaused != nowPaused && sess.onChange != nil {
 		sess.onChange()
 	}
-	if !changed {
+	if !changed || sess.isTornDown() {
 		return
 	}
 	sess.offerTarget(active)
 	sess.forEachFollower(func(w *followerWorker) {
-		w.enqueue(PageEvent{Kind: "targetactivated", Source: active})
+		if !sess.isTornDown() {
+			w.enqueue(PageEvent{Kind: "targetactivated", Source: active})
+		}
 	})
-	lifecycle.SafeGo(nil, "sync.refreshViewports", func() { sess.refreshViewports(active) })
+	if !sess.isTornDown() {
+		lifecycle.SafeGo(nil, "sync.refreshViewports", func() { sess.refreshViewports(active) })
+	}
 }
 
 func (sess *syncSession) hasMirrorHWND() bool {
@@ -401,6 +408,10 @@ func (sess *syncSession) noteFollowerFailed(id, reason string) {
 func (sess *syncSession) pauseReasonText() string {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
+	return sess.pauseReasonTextLocked()
+}
+
+func (sess *syncSession) pauseReasonTextLocked() string {
 	if sess.phase != syncRunning {
 		return "同步会话尚未进入运行状态"
 	}

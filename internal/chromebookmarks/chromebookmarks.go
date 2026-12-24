@@ -495,6 +495,10 @@ func openRegularFile(path string, maxBytes int64) (*os.File, int64, error) {
 		_ = fh.Close()
 		return nil, 0, err
 	}
+	if !os.SameFile(info, fi) {
+		_ = fh.Close()
+		return nil, 0, fmt.Errorf("chromebookmarks: %s changed while opening", filepath.Base(path))
+	}
 	if !fi.Mode().IsRegular() {
 		_ = fh.Close()
 		return nil, 0, fmt.Errorf("chromebookmarks: refusing non-regular file %s", filepath.Base(path))

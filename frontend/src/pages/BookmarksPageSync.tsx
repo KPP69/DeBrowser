@@ -141,6 +141,10 @@ function SyncBookmarksTab(props: {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [instSelected, setInstSelected] = useState<ReadonlySet<string>>(new Set());
   const [instQuery, setInstQuery] = useState("");
+  const nodesRef = useRef(props.nodes);
+  nodesRef.current = props.nodes;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
   const [syncGate, setSyncGate] = useState<{ stage: "confirm" | "closing"; running: InstanceStatusLike[] } | null>(null);
   const closingRef = useRef(false);
   const checkingRef = useRef(false);
@@ -171,9 +175,15 @@ function SyncBookmarksTab(props: {
     return q ? props.instances.filter((i) => i.name.toLowerCase().includes(q)) : props.instances;
   }, [props.instances, instQuery]);
 
-  const executeSync = (targetInstances: ReadonlySet<string> = instSelected) =>
-    props.run("同步书签", async (opId) => {
-      const res = await BookmarkService.SyncBookmarks(opId, [...selected], [...targetInstances]);
+  const executeSync = (targetInstances: ReadonlySet<string> = instSelected) => {
+    const liveNodeIds = new Set(nodesRef.current.map((n) => n.id));
+    const liveSelected = [...selectedRef.current].filter((id) => liveNodeIds.has(id));
+    if (liveSelected.length === 0) {
+      notifyError("所选书签已不存在，请重新选择后再同步。", { important: true });
+      return Promise.resolve(false);
+    }
+    return props.run("同步书签", async (opId) => {
+      const res = await BookmarkService.SyncBookmarks(opId, liveSelected, [...targetInstances]);
       const items: NotificationItem[] = (res.instances ?? []).map((i) => ({
         name: i.instanceName,
         status: i.status === "success" ? "success" : i.status === "skipped" ? "skipped" : "failed",
@@ -190,6 +200,7 @@ function SyncBookmarksTab(props: {
       notify(kind, summary, { detail, items, operationId: opId, important: true });
       return { ok: res.failedInstances + res.failedBookmarks === 0, message: `${summary}：${detail}`, notified: true };
     });
+  };
 
   const handleStartSync = async () => {
     if (checkingRef.current || props.busy || props.checking) return;
@@ -393,10 +404,10 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
 
   const doSearch = () => {
     if (busy) return;
-    const seq = searchGuard.next();
     const targetQuery = query;
     const targetKind = kind;
     void run("搜索实例书签", async (opId) => {
+      const seq = searchGuard.next();
       const res = await BookmarkService.SearchInstanceBookmarks(opId, targetQuery, targetKind);
       if (!searchGuard.isCurrent(seq)) return;
       lastQueryRef.current = targetQuery;

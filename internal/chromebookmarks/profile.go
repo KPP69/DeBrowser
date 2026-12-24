@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -51,6 +52,14 @@ const defaultProfileName = "Default"
 // bookmarks yet" and is handled by LoadOrEmpty/Save; an existing
 // but corrupt file still fails there. ResolveProfileDir never
 // creates directories or files.
+func sameDirPath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
 func readLocalState(userDataDir string) ([]byte, error) {
 	localStatePath := filepath.Join(userDataDir, LocalStateName)
 	info, err := os.Lstat(localStatePath)
@@ -68,7 +77,7 @@ func readLocalState(userDataDir string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if filepath.Dir(realFile) != filepath.Clean(realBase) {
+	if !sameDirPath(filepath.Dir(realFile), realBase) {
 		return nil, fmt.Errorf("chromebookmarks: %s escapes the user data directory", LocalStateName)
 	}
 	return readRegularFile(localStatePath, maxLocalStateFileBytes)

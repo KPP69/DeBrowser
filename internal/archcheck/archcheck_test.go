@@ -2613,18 +2613,37 @@ func TestFrontendEventsMatchBackend(t *testing.T) {
 		}
 	}
 
-	// Typed Wails event service.StatusEvent must match generated frontend/bindings/events/index.ts
-	// and remain subscribed in frontend/src/App.tsx.
+	// Typed Wails events (e.g. service.StatusEvent) must be registered in main.go,
+	// match generated export const declarations in frontend/bindings/events/index.ts
+	// bidirectionally, and remain subscribed in frontend/src/App.tsx.
 	appSvcBytes, err := os.ReadFile(filepath.Join(root, "internal", "service", "app_service.go"))
 	if err != nil {
 		t.Fatalf("read app_service.go: %v", err)
+	}
+	mainBytes, err := os.ReadFile(filepath.Join(root, "main.go"))
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
 	}
 	bindingsEvBytes, err := os.ReadFile(filepath.Join(root, "frontend", "bindings", "events", "index.ts"))
 	if err != nil {
 		t.Fatalf("read frontend/bindings/events/index.ts: %v", err)
 	}
+	appTSXBytes, err := os.ReadFile(filepath.Join(root, "frontend", "src", "App.tsx"))
+	if err != nil {
+		t.Fatalf("read frontend/src/App.tsx: %v", err)
+	}
+	reBindingExport := regexp.MustCompile(`export\s+const\s+([A-Za-z0-9_]+)\s*=\s*"([a-z0-9:_-]+)"`)
+	bindingExports := map[string]string{}
+	for _, m := range reBindingExport.FindAllStringSubmatch(string(bindingsEvBytes), -1) {
+		bindingExports[m[2]] = m[1]
+	}
 	reSvcEmit := regexp.MustCompile(`Event\.Emit\(\s*service\.([A-Za-z0-9]+)`)
-	for _, m := range reSvcEmit.FindAllStringSubmatch(string(appBytes), -1) {
+	svcMatches := reSvcEmit.FindAllStringSubmatch(string(appBytes), -1)
+	if len(svcMatches) < 1 {
+		t.Fatalf("expected at least 1 typed service.* event emit in internal/app/app.go, got %d", len(svcMatches))
+	}
+	emittedTypedEvents := map[string]bool{}
+	for _, m := range svcMatches {
 		constName := m[1]
 		reSvcConst := regexp.MustCompile(`\b` + regexp.QuoteMeta(constName) + `\s*=\s*"([a-z0-9:_-]+)"`)
 		cm := reSvcConst.FindStringSubmatch(string(appSvcBytes))
@@ -2633,8 +2652,24 @@ func TestFrontendEventsMatchBackend(t *testing.T) {
 			continue
 		}
 		evName := cm[1]
-		if !strings.Contains(string(bindingsEvBytes), `"`+evName+`"`) {
-			t.Errorf("backend typed event service.%s (%q) missing from frontend/bindings/events/index.ts", constName, evName)
+		emittedTypedEvents[evName] = true
+		reMainReg := regexp.MustCompile(`RegisterEvent\[[^\]]+\]\(\s*service\.` + regexp.QuoteMeta(constName) + `\s*\)`)
+		if !reMainReg.Match(mainBytes) {
+			t.Errorf("backend typed event service.%s (%q) missing application.RegisterEvent in main.go", constName, evName)
+		}
+		ident, ok := bindingExports[evName]
+		if !ok {
+			t.Errorf("backend typed event service.%s (%q) missing export const in frontend/bindings/events/index.ts", constName, evName)
+			continue
+		}
+		reAppSub := regexp.MustCompile(`Events\.On\(\s*` + regexp.QuoteMeta(ident) + `\s*,`)
+		if !reAppSub.Match(appTSXBytes) {
+			t.Errorf("typed event %s (%q) from frontend/bindings/events/index.ts not subscribed via Events.On in frontend/src/App.tsx", ident, evName)
+		}
+	}
+	for evName, ident := range bindingExports {
+		if !emittedTypedEvents[evName] {
+			t.Errorf("exported typed event %s (%q) in frontend/bindings/events/index.ts has no matching Event.Emit(service.*) in internal/app/app.go", ident, evName)
 		}
 	}
 }

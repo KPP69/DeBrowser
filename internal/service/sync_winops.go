@@ -95,12 +95,7 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 	if work == nil {
 		return fmt.Errorf("所选显示器不存在")
 	}
-	type winRef struct {
-		hwnd    uintptr
-		current winmgr.Placement
-		screen  winmgr.Rect
-	}
-	wins := make([]winRef, 0, len(instanceIDs))
+	wins := make([]arrangeWinRef, 0, len(instanceIDs))
 	pendingSaved := make(map[uintptr]savedWindow, len(instanceIDs))
 	seen := make(map[string]bool, len(instanceIDs))
 	for _, id := range instanceIDs {
@@ -112,7 +107,7 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 		if err != nil {
 			return fmt.Errorf("实例 %s：%w", id, err)
 		}
-		pl, scr, err := defaultWindowGeometry(hwnd)
+		pl, scr, err := s.geometryOf(hwnd)
 		if err != nil {
 			return err
 		}
@@ -121,10 +116,24 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 				InstanceID: id, PID: info.PID, CreatedAt: info.ProcessCreateAt, Placement: pl,
 			}
 		}
-		wins = append(wins, winRef{hwnd: hwnd, current: pl, screen: scr})
+		wins = append(wins, arrangeWinRef{hwnd: hwnd, current: pl, screen: scr})
 	}
+	rects := winmgr.ArrangeRects(*work, len(wins))
+	return s.applyArrangePlan(wins, rects, pendingSaved)
+}
+
+type arrangeWinRef struct {
+	hwnd    uintptr
+	current winmgr.Placement
+	screen  winmgr.Rect
+}
+
+func (s *SyncService) applyArrangePlan(wins []arrangeWinRef, rects []winmgr.Rect, pendingSaved map[uintptr]savedWindow) error {
 	newlySaved := make(map[uintptr]bool, len(pendingSaved))
 	s.savedMu.Lock()
+	if s.savedPlacements == nil {
+		s.savedPlacements = map[uintptr]savedWindow{}
+	}
 	for hwnd, sw := range pendingSaved {
 		if _, kept := s.savedPlacements[hwnd]; !kept {
 			s.savedPlacements[hwnd] = sw
@@ -132,8 +141,7 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 		}
 	}
 	s.savedMu.Unlock()
-	rects := winmgr.ArrangeRects(*work, len(wins))
-	moved := make([]winRef, 0, len(wins))
+	moved := make([]arrangeWinRef, 0, len(wins))
 	rollback := func(moveErr error) error {
 		rolledBack := make(map[uintptr]bool, len(moved))
 		movedSet := make(map[uintptr]bool, len(moved))

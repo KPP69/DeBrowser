@@ -424,4 +424,136 @@ test("unmounting SyncDialog while ListInstances pre-check is in-flight does not 
   assert.equal(syncCalls.length, 0, "SyncBookmarks must not be called after unmount");
 });
 
+test("rapid double-invoke of SearchTab.doSearch in the same tick still renders Call 1 result", async () => {
+  calls.length = 0;
+  let resolveSearch!: (val: unknown) => void;
+  setTransport({
+    call: async (_objectID: unknown, _method: unknown, _windowName: unknown, args: unknown) => {
+      const { methodID, args: callArgs } = args as { methodID: number; args: unknown[] };
+      calls.push({ methodID, args: callArgs });
+      if (methodID === LIST_INSTANCES_ID) {
+        return [{ id: "i1", name: "实例一", status: "stopped" }];
+      }
+      if (methodID === SEARCH_ID) {
+        return new Promise((resolve) => {
+          resolveSearch = resolve;
+        });
+      }
+      return null;
+    },
+  });
+
+  const { container, root } = renderDialog();
+  try {
+    act(() => {
+      findButton(container, "编辑").click();
+    });
+    const searchInput = container.querySelector(
+      'input[placeholder*="按名称"]',
+    ) as HTMLInputElement;
+    assert.ok(searchInput, "search input not found");
+    typeText(searchInput, "示例");
+
+    const searchBtn = findButton(container, "搜索");
+    // Fire two clicks in the same tick before React commits busy=true.
+    act(() => {
+      searchBtn.click();
+      searchBtn.click();
+    });
+    await flush(2);
+    const searchCalls = calls.filter((c) => c.methodID === SEARCH_ID);
+    assert.equal(searchCalls.length, 1, "runBusyRef must drop the second click");
+
+    await act(async () => {
+      resolveSearch({
+        token: "tok-double",
+        kind: "bookmark",
+        groups: [
+          { key: "g1", name: "双击保留结果", url: "https://example.com/", instanceCount: 1 },
+        ],
+        uncheckedInstances: 0,
+      });
+    });
+    await flush();
+    assert.ok(
+      container.textContent?.includes("双击保留结果"),
+      "Call 1 valid search result must not be invalidated by the dropped Call 2",
+    );
+  } finally {
+    cleanup(root, container);
+  }
+});
+
+test("shrinking props.nodes during pre-check prevents SyncBookmarks with deleted IDs", async () => {
+  calls.length = 0;
+  let listCount = 0;
+  let resolveCheckList!: (val: unknown) => void;
+  setTransport({
+    call: async (_objectID: unknown, _method: unknown, _windowName: unknown, args: unknown) => {
+      const { methodID, args: callArgs } = args as { methodID: number; args: unknown[] };
+      calls.push({ methodID, args: callArgs });
+      if (methodID === LIST_INSTANCES_ID) {
+        listCount += 1;
+        if (listCount === 1) {
+          return [{ id: "i1", name: "实例一", status: "stopped" }];
+        }
+        return new Promise((resolve) => {
+          resolveCheckList = resolve;
+        });
+      }
+      return null;
+    },
+  });
+
+  const initialNodes = [
+    {
+      id: "b1",
+      parentId: "",
+      kind: "bookmark" as const,
+      name: "待删书签",
+      url: "https://example.com/",
+      sortOrder: 0,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(<SyncDialog nodes={initialNodes} onClose={() => {}} />);
+    });
+    await flush();
+    const checkboxes = Array.from(
+      container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+    );
+    act(() => {
+      checkboxes[0].click();
+      checkboxes[2].click();
+    });
+    act(() => {
+      findButton(container, "开始同步").click();
+    });
+    await flush(2);
+    assert.equal(listCount, 2, "expected pre-check ListInstances call in flight");
+
+    // Shrink props.nodes to empty while pre-check is pending.
+    act(() => {
+      root.render(<SyncDialog nodes={[]} onClose={() => {}} />);
+    });
+    await flush(2);
+
+    await act(async () => {
+      resolveCheckList([{ id: "i1", name: "实例一", status: "stopped" }]);
+    });
+    await flush();
+
+    const syncCalls = calls.filter((c) => c.methodID === SYNC_BOOKMARKS_ID);
+    assert.equal(syncCalls.length, 0, "SyncBookmarks must not send deleted bookmark IDs");
+  } finally {
+    cleanup(root, container);
+  }
+});
+
 

@@ -287,5 +287,33 @@ func TestResolveProfileDirRejectsOversizedAndSymlinkLocalState(t *testing.T) {
 		if _, rerr := ResolveProfileDir(udd); rerr == nil {
 			t.Fatal("symlinked Local State must fail ResolveProfileDir")
 		}
+		_ = os.Remove(filepath.Join(udd, LocalStateName))
+	} else {
+		t.Logf("skipping symlink sub-check (os.Symlink unavailable): %v", err)
+	}
+	// Local State as a directory must fail closed.
+	if err := os.Mkdir(filepath.Join(udd, LocalStateName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveProfileDir(udd); err == nil {
+		t.Fatal("directory Local State must fail ResolveProfileDir")
+	}
+	_ = os.Remove(filepath.Join(udd, LocalStateName))
+	// Exact maxLocalStateFileBytes valid JSON must succeed.
+	prefix := `{"profile":{"last_used":"Default"}}`
+	pad := maxLocalStateFileBytes - len(prefix)
+	buf := make([]byte, maxLocalStateFileBytes)
+	copy(buf, prefix)
+	for i := len(prefix); i < len(buf); i++ {
+		buf[i] = ' '
+	}
+	if pad < 0 {
+		t.Fatalf("unexpected pad %d", pad)
+	}
+	if err := os.WriteFile(filepath.Join(udd, LocalStateName), buf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dir, err := ResolveProfileDir(udd); err != nil || filepath.Base(dir) != "Default" {
+		t.Fatalf("exact-limit Local State should resolve Default, got dir=%q err=%v", dir, err)
 	}
 }

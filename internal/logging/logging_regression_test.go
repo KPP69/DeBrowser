@@ -554,6 +554,13 @@ func TestGuardWave4ScrubRegressions(t *testing.T) {
 		{"Authorization: Digest username=\"Mufasa\", response=\"6629fae\"", "6629fae", "Authorization: Digest ***"},
 		{"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig", "payload", "Authorization: Bearer ***"},
 		{"Proxy-Authorization: Digest realm=\"x\", response=\"abc\"", "abc", "Proxy-Authorization: Digest ***"},
+		{"Authorization: Bearer ***supersecret", "supersecret", "Authorization: Bearer ***"},
+		{"Authorization: Digest ***supersecret", "supersecret", "Authorization: Digest ***"},
+		{"x_auth: Digest response=\"abc\"", "abc", "x_auth: Digest ***"},
+		{"proxy_auth: Digest realm=\"x\", response=\"abc\"", "abc", "proxy_auth: Digest ***"},
+		{"proxy_authorization: Bearer abcdef123456", "abcdef123456", "proxy_authorization: Bearer ***"},
+		{"proxy.authorization: Bearer abcdef123456", "abcdef123456", "proxy.authorization: Bearer ***"},
+		{"proxy auth: Bearer abcdef123456", "abcdef123456", "proxy auth: Bearer ***"},
 	} {
 		got := ScrubErrorText(tc.in)
 		if tc.secret != "" && strings.Contains(got, tc.secret) {

@@ -303,11 +303,25 @@ func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 	sess.mu.Unlock()
 	sess.forEachFollower(func(w *followerWorker) { w.clearPendingNonClose() })
 	sess.refreshActive()
-	if reason := sess.pauseReasonText(); reason != "" {
+	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
+		err := fmt.Errorf("同步会话未在运行")
+		finishOp(op, err)
+		return SyncStateView{}, err
+	}
+	reason := sess.pauseReasonTextLocked()
+	sess.mu.Unlock()
+	if reason != "" {
 		err := fmt.Errorf("同步仍处于暂停状态：%s", reason)
 		finishOp(op, err)
 		s.notifyStateChange()
 		return s.state(), err
+	}
+	if sess.isTornDown() {
+		err := fmt.Errorf("同步会话未在运行")
+		finishOp(op, err)
+		return SyncStateView{}, err
 	}
 	finishOp(op, nil)
 	s.notifyStateChange()
