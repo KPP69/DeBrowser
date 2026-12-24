@@ -112,13 +112,14 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 		if code != 0 && !stopAsked {
 			status, action, recStatus = model.StatusError, "浏览器进程异常退出", logging.StatusFailed
 		}
-		_ = s.store.WithTx(c, func(tx *store.Store) error {
+		if txErr := s.store.WithTx(c, func(tx *store.Store) error {
 			if err := tx.DeleteInstanceRuntime(c, instanceID); err != nil {
 				return err
 			}
 			return tx.SetInstanceStatus(c, instanceID, status)
-		})
-		s.clearUnverifiedMark(instanceID)
+		}); txErr == nil {
+			s.clearUnverifiedMark(instanceID)
+		}
 		if s.Auditor != nil {
 			s.Auditor.RecordRuntime("浏览器实例", action, recStatus, map[string]string{
 				"instance_id": instanceID,

@@ -367,6 +367,7 @@ export default function SettingsPage() {
                 <input
                   type="radio"
                   name="log-capacity"
+                  disabled={capSaving}
                   checked={capChoice === preset.bytes}
                   onChange={() => setCapChoice(preset.bytes)}
                 />
@@ -377,6 +378,7 @@ export default function SettingsPage() {
               <input
                 type="radio"
                 name="log-capacity"
+                disabled={capSaving}
                 checked={capChoice === "custom"}
                 onChange={() => setCapChoice("custom")}
               />
@@ -384,6 +386,7 @@ export default function SettingsPage() {
               <input
                 type="text"
                 inputMode="numeric"
+                disabled={capSaving}
                 className={`${inputCls} max-w-24 font-mono tabular-nums`}
                 value={capCustomMB}
                 onChange={(e) => {

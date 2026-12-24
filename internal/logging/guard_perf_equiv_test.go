@@ -29,7 +29,7 @@ func referenceScrubCredentials(s string) string {
 	})
 	s = kvSecretRe.ReplaceAllString(s, "${1}=***")
 	s = bareKVSecretRe.ReplaceAllString(s, "${1}=***")
-	s = jwtRe.ReplaceAllString(s, "***")
+	s = jwtRe.ReplaceAllString(s, "${1}***")
 	s = longTokenRe.ReplaceAllStringFunc(s, func(tok string) string {
 		if isPathLike(tok) {
 			return tok
@@ -56,6 +56,8 @@ func TestProp_GuardFastPathMatchesRegexOracle(t *testing.T) {
 		`Cookie: sid="a;b"; phpsessid=leak99; theme=dark `,
 		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2Q ",
 		"https://api.example.com?key=AIza123&pass=hunter2 ", `{"key":"safe_json_key"} `,
+		"alice:sec=ret123@proxy.example:8080 ", "jwt_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2Q ",
+		"C:/Users/Alice/AppData/Local/DeBrowser/profiles/inst1 ", "ABCD/efgh/IJKL/mnop/QRST/uvwx/YZAB/cdef/1234/5678 ",
 	}
 	for seed := int64(1); seed <= 8; seed++ {
 		rng := rand.New(rand.NewSource(seed))

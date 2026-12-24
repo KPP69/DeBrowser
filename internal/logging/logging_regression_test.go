@@ -490,13 +490,36 @@ func TestGuardWave4ScrubRegressions(t *testing.T) {
 		}
 	}
 
-	// #6: 48+ char base64 / hex tokens with 3+ '/' must be scrubbed while relative paths stay intact.
+	// #6: 48+ char base64 / hex / alternating-case tokens with 3+ '/' must be scrubbed
+	// while real macOS/Windows/numbered DeBrowser paths stay intact.
 	for _, tok := range []string{
 		"AbCd/eFgH1234/iJkLmNoP/qRsTuVwXyZ01/23456789aBcD",
 		"abcdef012345/abcdef012345/abcdef012345/abcdef012345",
+		"ABCD/efgh/IJKL/mnop/QRST/uvwx/YZAB/cdef/1234/5678",
 	} {
 		if got := ScrubErrorText(tok); strings.Contains(got, tok[:12]) {
 			t.Fatalf("base64-like slashed token leaked: %q -> %q", tok, got)
+		}
+	}
+	for _, realPath := range []string{
+		"/Users/Alice/Library/Application/DeBrowser/profiles/inst1",
+		"C:/Users/Alice/AppData/Local/DeBrowser/profiles/inst1",
+		"/var/data/inst1/profile2/cache3/Default/Bookmarks/file",
+	} {
+		if got := ScrubErrorText(realPath); got != realPath {
+			t.Fatalf("real path falsely redacted: %q -> %q", realPath, got)
+		}
+	}
+	// Scheme-less passwords containing '=' or ',' and underscore-prefixed JWTs must be scrubbed.
+	for _, tc := range []struct {
+		in, secret string
+	}{
+		{"dial tcp alice:sec=ret123@proxy.example:8080 failed", "sec=ret123"},
+		{"dial tcp alice:sec,ret123@proxy.example:8080 failed", "sec,ret123"},
+		{"jwt_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2Q", "eyJhbGciOiJIUzI1NiJ9"},
+	} {
+		if got := ScrubErrorText(tc.in); strings.Contains(got, tc.secret) {
+			t.Fatalf("credential leaked: %q -> %q", tc.in, got)
 		}
 	}
 }

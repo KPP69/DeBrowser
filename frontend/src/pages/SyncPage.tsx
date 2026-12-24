@@ -246,6 +246,7 @@ export default function SyncPage() {
         <div className="flex shrink-0 flex-nowrap items-center gap-2">
           <select
             className="h-9 rounded-md border border-(--border-strong) bg-(--panel-bg) px-2 text-sm text-(--text-main)"
+            disabled={busy}
             value={monitorId}
             onChange={(e) => setMonitorId(Number(e.target.value))}
           >

@@ -377,7 +377,7 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
     const res = await apply();
     const verb = mode === "delete" ? "删除" : "修改";
     const resultKind = classifyApplyResult(res);
-    if (resultKind === null) return;
+    if (resultKind === null) return { ok: true, message: "未执行任何项目", notified: true };
     const summary =
       resultKind === "error"
         ? `${verb}失败：处理 ${res.updatedInstances} 个实例 · 失败 ${res.failedInstances} · 跳过 ${res.skippedInstances}`
@@ -425,6 +425,7 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
           <input
             className="w-full bg-transparent text-sm text-(--text-main) outline-none placeholder:text-(--text-faint)"
             placeholder={kind === "bookmark" ? "输入书签名称或网址" : "输入文件夹名称"}
+            disabled={busy}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !isImeComposing(e) && !busy) doSearch(); }}
@@ -449,6 +450,7 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
               <label key={g.key} className="flex cursor-pointer items-center gap-2 border-b border-(--border) px-3 py-1.5 text-sm last:border-0 hover:bg-(--hover-bg)">
                 <input
                   type="checkbox"
+                  disabled={busy}
                   checked={picked.has(g.key)}
                   onChange={() => {
                     setPicked((p) => toggleSet(p, g.key));
@@ -470,12 +472,12 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
           <div className="flex gap-2">
             <label className="flex flex-1 flex-col gap-1 text-sm">
               替换为名称
-              <input className={inputCls} value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="留空表示不修改名称" />
+              <input className={inputCls} disabled={busy} value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="留空表示不修改名称" />
             </label>
             {kind === "bookmark" && (
               <label className="flex flex-1 flex-col gap-1 text-sm">
                 替换为网址
-                <input className={inputCls} value={newUrl} onChange={(e) => setNewUrl(e.target.value)} placeholder="留空表示不修改网址" />
+                <input className={inputCls} disabled={busy} value={newUrl} onChange={(e) => setNewUrl(e.target.value)} placeholder="留空表示不修改网址" />
               </label>
             )}
           </div>

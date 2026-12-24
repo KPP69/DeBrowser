@@ -31,14 +31,14 @@ var deniedAttrKeys = map[string]bool{
 
 var (
 	urlUserinfoRe        = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
-	schemeLessUserinfoRe = regexp.MustCompile(`(^|[\s"'=,(])[^\s@:/'"=,]+(?::|%3[aA])[^\s@'"=,]+@((?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+):\d{1,5})\b`)
+	schemeLessUserinfoRe = regexp.MustCompile(`(^|[\s"'=,(])[^\s@:/'"=,]+(?::|%3[aA])[^\s@'"]+@((?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+):\d{1,5})\b`)
 	kvSecretRe           = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_])(?:(?:x[-_.]?)?proxy[-_ .]?)?auth(?:orization)?|password|passwd|pwd|secret|token|(?:api|private|access|secret)[-_ .]?key|set-cookie|cookie|credential|session(?:[-_.]?id)?)(?:\\?"|')?\s*[:=]\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
 	bareKVSecretRe       = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_])(?:pass|key))\s*=\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
 	bearerRe             = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
 	authSchemeHeaderRe   = regexp.MustCompile(`(?i)((?:(?:^|[^A-Za-z0-9_])(?:(?:x[-_.]?)?proxy[-_ .]?)?auth(?:orization)?)\s*[:=]\s*(?:basic|bearer|token|digest|ntlm|negotiate|aws4-hmac-sha256)\s+)(?:[A-Za-z0-9._~+/-]+=(?:\\"(?:\\\\\\"|[^"\\])*\\"|"(?:\\.|[^"\\])*"|[^,\r\n"'}]+)(?:\s*,\s*[A-Za-z0-9._~+/-]+=(?:\\"(?:\\\\\\"|[^"\\])*\\"|"(?:\\.|[^"\\])*"|[^,\r\n"'}]+))*|[A-Za-z0-9._~+/=-]+)`)
 	cookieHeaderStartRe  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])(set-cookie|cookie)\s*:\s*`)
 	basicRe              = regexp.MustCompile(`(?i)(basic\s+)([A-Za-z0-9+/=]{12,})`)
-	jwtRe                = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	jwtRe                = regexp.MustCompile(`(^|[^A-Za-z0-9])(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b`)
 	longTokenRe          = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
 )
 
@@ -107,8 +107,8 @@ func isPathLike(tok string) bool {
 	nonEmpty := 0
 	segStart := 0
 	slashes := 0
-	mixedCaseSegs := 0
-	alphaDigitSegs := 0
+	allUpperSegs := 0
+	digitHeavySegs := 0
 	for i := 0; i <= len(tok); i++ {
 		if i == len(tok) || tok[i] == '/' {
 			if i < len(tok) {
@@ -120,32 +120,53 @@ func isPathLike(tok string) bool {
 					return false
 				}
 				var hasUpper, hasLower, hasDigit bool
+				var caseFlips, alphaDigitFlips, digits int
+				prevKind := byte(0) // 'U', 'L', 'D', or 0
 				for j := segStart; j < i; j++ {
 					c := tok[j]
+					kind := byte(0)
 					switch {
 					case c >= 'A' && c <= 'Z':
 						hasUpper = true
+						kind = 'U'
 					case c >= 'a' && c <= 'z':
 						hasLower = true
+						kind = 'L'
 					case c >= '0' && c <= '9':
 						hasDigit = true
+						digits++
+						kind = 'D'
 					}
+					if prevKind != 0 && kind != 0 && prevKind != kind {
+						if (prevKind == 'U' && kind == 'L') || (prevKind == 'L' && kind == 'U') {
+							// Ignore leading TitleCase transition (e.g. "Users", "AppData").
+							if !(j == segStart+1 && prevKind == 'U' && kind == 'L') {
+								caseFlips++
+							}
+						} else if prevKind == 'D' || kind == 'D' {
+							alphaDigitFlips++
+						}
+					}
+					prevKind = kind
 				}
 				if hasUpper && hasLower && hasDigit {
 					return false
 				}
-				if hasUpper && hasLower {
-					mixedCaseSegs++
+				if caseFlips >= 3 || alphaDigitFlips >= 2 {
+					return false
 				}
-				if (hasUpper || hasLower) && hasDigit {
-					alphaDigitSegs++
+				if segLen >= 2 && hasUpper && !hasLower && !hasDigit {
+					allUpperSegs++
+				}
+				if (hasUpper || hasLower) && digits >= 4 {
+					digitHeavySegs++
 				}
 				nonEmpty++
 			}
 			segStart = i + 1
 		}
 	}
-	if mixedCaseSegs >= 3 || alphaDigitSegs >= 3 {
+	if allUpperSegs >= 3 || digitHeavySegs >= 2 {
 		return false
 	}
 	return slashes >= 3 && nonEmpty >= 4
@@ -373,7 +394,7 @@ func scrubCredentials(s string) string {
 		s = bareKVSecretRe.ReplaceAllString(s, "${1}=***")
 	}
 	if len(s) >= 29 && strings.Contains(s, "eyJ") && strings.IndexByte(s, '.') >= 0 {
-		s = jwtRe.ReplaceAllString(s, "***")
+		s = jwtRe.ReplaceAllString(s, "${1}***")
 	}
 	s = scrubLongTokens(s)
 	return s
