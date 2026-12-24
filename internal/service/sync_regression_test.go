@@ -722,3 +722,30 @@ func TestSyncArrangeRollback(t *testing.T) {
 		}
 	})
 }
+
+func TestSyncPrimitivesIgnorePostStopEnqueueAndNotify(t *testing.T) {
+	// Closed stopCh must make enqueue a silent no-op even when queue is full,
+	// never spuriously calling markFailed on a stopping follower.
+	failedCalled := false
+	w := &followerWorker{
+		id:     "f1",
+		queue:  newSyncQueue(1),
+		stopCh: make(chan struct{}),
+		onFail: func(string, string) { failedCalled = true },
+	}
+	w.queue.push(PageEvent{Kind: "targetactivated", Source: "M1"})
+	close(w.stopCh)
+	if ok := w.enqueue(PageEvent{Kind: "targetactivated", Source: "M2"}); ok {
+		t.Fatal("expected enqueue on stopped follower to return false")
+	}
+	if w.isFailed() || failedCalled {
+		t.Fatal("enqueue on stopped follower must not mark follower failed")
+	}
+	// notifyChange must suppress callbacks after teardown.
+	notified := 0
+	sess := &syncSession{tornDown: true, onChange: func() { notified++ }}
+	sess.notifyChange()
+	if notified != 0 {
+		t.Fatalf("expected 0 notifyChange calls after teardown, got %d", notified)
+	}
+}

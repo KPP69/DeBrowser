@@ -10,7 +10,7 @@ import type { BookmarkNode, Instance } from "../../bindings/github.com/KPP69/DeB
 import { newOperationId, runOperation, type OperationOutcome } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { isImeComposing } from "../lib/ime";
-import { createSeqGuard, toggleSet } from "../lib/seqGuard";
+import { createExclusiveGuard, createSeqGuard, toggleSet } from "../lib/seqGuard";
 import { inputCls } from "../lib/uiStyles";
 import { ConfirmDialog, DialogLayer } from "../components/Modal";
 import { Button, ErrorState, SegmentedControl, type SegmentedOption } from "../components/ui";
@@ -72,17 +72,18 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
     return () => loadGuard.invalidate();
   }, [loadInstances, loadGuard]);
 
-  const runBusyRef = useRef(false);
+  const runGuard = useRef(createExclusiveGuard()).current;
+  useEffect(() => () => runGuard.invalidate(), [runGuard]);
   const run: RunFn = async (action, fn) => {
-    if (runBusyRef.current) return false;
-    runBusyRef.current = true;
+    const seq = runGuard.tryBegin();
+    if (seq === null) return false;
     try {
       return await runOperation(
         { module: "书签管理", action, recordVoid: true, onStart: () => setBusy(true), onFinally: () => setBusy(false) },
         fn,
       );
     } finally {
-      runBusyRef.current = false;
+      runGuard.end(seq);
     }
   };
 

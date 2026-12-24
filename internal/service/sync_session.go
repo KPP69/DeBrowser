@@ -99,6 +99,13 @@ func (sess *syncSession) phaseStatus() (code, label string) {
 // withPauseTransition mutates pause state under sess.mu and runs edge-triggered
 // side effects only when the aggregate paused state actually flips: purge and
 // release inputs on pause, or re-sync active target on unpause.
+// notifyChange invokes onChange only while the session has not been torn down.
+func (sess *syncSession) notifyChange() {
+	if sess.onChange != nil && !sess.isTornDown() {
+		sess.onChange()
+	}
+}
+
 func (sess *syncSession) withPauseTransition(mutate func()) {
 	sess.mu.Lock()
 	if sess.tornDown {
@@ -117,9 +124,7 @@ func (sess *syncSession) withPauseTransition(mutate func()) {
 	} else {
 		sess.refreshActive()
 	}
-	if sess.onChange != nil && !sess.isTornDown() {
-		sess.onChange()
-	}
+	sess.notifyChange()
 }
 
 func (sess *syncSession) setSystemPause(reason string, on bool) {
@@ -307,8 +312,8 @@ func (sess *syncSession) refreshActive() {
 		if !wasPaused && nowPaused {
 			sess.forEachFollower(func(w *followerWorker) { w.requestPurgeAndRelease() })
 		}
-		if wasPaused != nowPaused && sess.onChange != nil && !sess.isTornDown() {
-			sess.onChange()
+		if wasPaused != nowPaused {
+			sess.notifyChange()
 		}
 		return
 	}
@@ -322,8 +327,8 @@ func (sess *syncSession) refreshActive() {
 	if sess.isTornDown() {
 		return
 	}
-	if wasPaused != nowPaused && sess.onChange != nil {
-		sess.onChange()
+	if wasPaused != nowPaused {
+		sess.notifyChange()
 	}
 	if !changed || sess.isTornDown() {
 		return

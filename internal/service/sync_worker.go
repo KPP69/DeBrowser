@@ -258,6 +258,13 @@ func (w *followerWorker) takePendingCloses() []string {
 }
 
 func (w *followerWorker) enqueue(ev PageEvent) bool {
+	if w.stopCh != nil {
+		select {
+		case <-w.stopCh:
+			return false
+		default:
+		}
+	}
 	if w.isFailed() {
 		return false
 	}
