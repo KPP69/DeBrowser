@@ -101,6 +101,10 @@ func (sess *syncSession) phaseStatus() (code, label string) {
 // release inputs on pause, or re-sync active target on unpause.
 func (sess *syncSession) withPauseTransition(mutate func()) {
 	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
+		return
+	}
 	was := sess.pausedLocked()
 	mutate()
 	now := sess.pausedLocked()
@@ -276,6 +280,10 @@ func (sess *syncSession) offerTarget(tid string) {
 // report visible (never guessing), and activates/refreshes viewports on change.
 func (sess *syncSession) refreshActive() {
 	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
+		return
+	}
 	track := sess.masterTrack
 	sess.mu.Unlock()
 	if track == nil {
@@ -283,7 +291,7 @@ func (sess *syncSession) refreshActive() {
 	}
 	active, visibleCount, gen := track.visibleStateGen()
 	sess.mu.Lock()
-	if gen < sess.visibleGen {
+	if sess.tornDown || gen < sess.visibleGen {
 		sess.mu.Unlock()
 		return
 	}
@@ -332,6 +340,10 @@ func (sess *syncSession) hasMirrorHWND() bool {
 
 func (sess *syncSession) refreshViewports(masterTarget string) {
 	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
+		return
+	}
 	client := sess.masterClient
 	track := sess.masterTrack
 	sess.mu.Unlock()

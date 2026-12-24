@@ -27,7 +27,7 @@ func referenceScrubCredentials(s string) string {
 		}
 		return m
 	})
-	s = kvSecretRe.ReplaceAllString(s, "${1}=***")
+	s = scrubKVSecrets(s)
 	s = bareKVSecretRe.ReplaceAllString(s, "${1}=***")
 	s = jwtRe.ReplaceAllString(s, "${1}***")
 	s = longTokenRe.ReplaceAllStringFunc(s, func(tok string) string {

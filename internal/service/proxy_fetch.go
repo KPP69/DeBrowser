@@ -166,6 +166,7 @@ func fetchSubscriptionHTTP(ctx context.Context, rawURL string) ([]byte, error) {
 	}
 	req.Header.Set("User-Agent", "mihomo/"+strings.TrimPrefix(mihomo.CoreVersion, "v"))
 	client := newSubscriptionHTTPClient()
+	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, unwrapURLErr(err)

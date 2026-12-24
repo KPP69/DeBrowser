@@ -276,7 +276,7 @@ func (s *SyncService) PauseSync(operationID string) (SyncStateView, error) {
 func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 	op := beginOp(s.Auditor, operationID, "多开同步", "resume", "", "")
 	sess := s.current()
-	if sess == nil {
+	if sess == nil || sess.isTornDown() {
 		err := fmt.Errorf("同步会话未在运行")
 		finishOp(op, err)
 		return SyncStateView{}, err
@@ -293,6 +293,12 @@ func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 		}
 	})
 	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
+		err := fmt.Errorf("同步会话未在运行")
+		finishOp(op, err)
+		return SyncStateView{}, err
+	}
 	sess.manualPaused = false
 	sess.mu.Unlock()
 	sess.forEachFollower(func(w *followerWorker) { w.clearPendingNonClose() })

@@ -563,3 +563,32 @@ func TestSyncClearPendingNonClose_PreservesTargetClosed(t *testing.T) {
 		t.Fatalf("unexpected retained events: %+v, %+v", ev1, ev2)
 	}
 }
+
+func TestSyncTornDownGuardsRejectResumeAndPauseTransitions(t *testing.T) {
+	changed := 0
+	sess := &syncSession{
+		manualPaused: true,
+		tornDown:     true,
+		onChange:     func() { changed++ },
+	}
+	s := &SyncService{sess: sess}
+	if _, err := s.ResumeSync("op-resume-td"); err == nil {
+		t.Fatal("expected ResumeSync on torn-down session to return error")
+	}
+	sess.setSystemPause("target", true)
+	sess.refreshActive()
+	sess.refreshViewports("M1")
+	sess.mu.Lock()
+	stillPaused := sess.manualPaused
+	hasTargetPause := sess.systemPauses["target"]
+	sess.mu.Unlock()
+	if !stillPaused {
+		t.Fatal("ResumeSync mutated manualPaused on torn-down session")
+	}
+	if hasTargetPause {
+		t.Fatal("withPauseTransition mutated systemPauses on torn-down session")
+	}
+	if changed != 0 {
+		t.Fatalf("expected 0 onChange callbacks after teardown, got %d", changed)
+	}
+}

@@ -522,4 +522,45 @@ func TestGuardWave4ScrubRegressions(t *testing.T) {
 			t.Fatalf("credential leaked: %q -> %q", tc.in, got)
 		}
 	}
+	// #1/#2: passwords containing "@", "\\", "/", "?", or "#" must be scrubbed
+	// while preserving query emails and no-port email addresses.
+	for _, tc := range []struct {
+		in, secret, keep string
+	}{
+		{"http://admin:p@ssword123@proxy.example.com:8080/sub", "ssword123", "proxy.example.com:8080/sub"},
+		{"http://admin:p\\ass@proxy.example.com:8080/sub", "p\\ass", "proxy.example.com:8080/sub"},
+		{"https://u:p@host1?email=foo@bar.com", ":p@", "email=foo@bar.com"},
+		{"dial tcp user:p@ss123@proxy.example.com:1080 failed", "ss123", "proxy.example.com:1080"},
+		{"dial tcp user:p/a?s#s@proxy.example.com:1080 failed", "p/a?s#s", "proxy.example.com:1080"},
+		{"error:alice@example.com", "", "error:alice@example.com"},
+	} {
+		got := ScrubErrorText(tc.in)
+		if tc.secret != "" && strings.Contains(got, tc.secret) {
+			t.Fatalf("credential leaked: %q -> %q", tc.in, got)
+		}
+		if tc.keep != "" && !strings.Contains(got, tc.keep) {
+			t.Fatalf("expected %q preserved in %q -> %q", tc.keep, tc.in, got)
+		}
+	}
+	// #3 (+ sibling): preserve header prefixes already sanitized by scrubCookieHeaders / authSchemeHeaderRe
+	// while still redacting bare quoted Cookie values and KV/JSON cookie secrets.
+	for _, tc := range []struct {
+		in, secret, keep string
+	}{
+		{"Cookie: theme=dark; sid=secret123", "secret123", "Cookie: theme=dark; sid=***"},
+		{"Set-Cookie: sid=secret123; HttpOnly; Secure", "secret123", "Set-Cookie: sid=***; HttpOnly; Secure"},
+		{"Cookie: \"raw_secret_no_eq\"", "raw_secret_no_eq", ""},
+		{"{\"cookie\":\"secret123\"}", "secret123", ""},
+		{"Authorization: Digest username=\"Mufasa\", response=\"6629fae\"", "6629fae", "Authorization: Digest ***"},
+		{"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig", "payload", "Authorization: Bearer ***"},
+		{"Proxy-Authorization: Digest realm=\"x\", response=\"abc\"", "abc", "Proxy-Authorization: Digest ***"},
+	} {
+		got := ScrubErrorText(tc.in)
+		if tc.secret != "" && strings.Contains(got, tc.secret) {
+			t.Fatalf("header secret leaked: %q -> %q", tc.in, got)
+		}
+		if tc.keep != "" && !strings.Contains(got, tc.keep) {
+			t.Fatalf("header prefix clobbered: %q -> %q (want %q)", tc.in, got, tc.keep)
+		}
+	}
 }

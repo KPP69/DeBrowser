@@ -125,10 +125,10 @@ export default function ProxyConfigPage() {
 
   useEffect(() => {
     if (appPage !== "proxyconfig") return;
-    const unsub = subscribeEvent(AppEvents.ProxyChanged, () => void reloadStatus());
+    const unsub = subscribeEvent(AppEvents.ProxyChanged, () => void reload());
     const timer = setInterval(() => void reloadStatus(), 15000);
     return () => { unsub(); clearInterval(timer); };
-  }, [reloadStatus, appPage]);
+  }, [reload, reloadStatus, appPage]);
 
   const bindingByInstance = useMemo(() => new Map(bindings.map((b) => [b.instanceId, b])), [bindings]);
 

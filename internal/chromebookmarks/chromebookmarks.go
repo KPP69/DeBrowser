@@ -467,9 +467,12 @@ func RemoveFromParent(parent, node map[string]any) bool {
 // as Chromium's native format (for strict Load, notably when the file is absent).
 var ErrNotChromium = errors.New("chromebookmarks: cannot confirm Chromium bookmarks format")
 
-const maxBookmarksFileBytes = 32 << 20
+const (
+	maxBookmarksFileBytes  = 32 << 20
+	maxLocalStateFileBytes = 8 << 20
+)
 
-func openRegularBookmarksFile(path string) (*os.File, int64, error) {
+func openRegularFile(path string, maxBytes int64) (*os.File, int64, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, 0, err
@@ -480,8 +483,8 @@ func openRegularBookmarksFile(path string) (*os.File, int64, error) {
 	if !info.Mode().IsRegular() {
 		return nil, 0, fmt.Errorf("chromebookmarks: refusing non-regular file %s", filepath.Base(path))
 	}
-	if info.Size() > maxBookmarksFileBytes {
-		return nil, 0, fmt.Errorf("chromebookmarks: %s exceeds maximum size of %d bytes", filepath.Base(path), maxBookmarksFileBytes)
+	if info.Size() > maxBytes {
+		return nil, 0, fmt.Errorf("chromebookmarks: %s exceeds maximum size of %d bytes", filepath.Base(path), maxBytes)
 	}
 	fh, err := os.Open(path)
 	if err != nil {
@@ -496,27 +499,35 @@ func openRegularBookmarksFile(path string) (*os.File, int64, error) {
 		_ = fh.Close()
 		return nil, 0, fmt.Errorf("chromebookmarks: refusing non-regular file %s", filepath.Base(path))
 	}
-	if fi.Size() > maxBookmarksFileBytes {
+	if fi.Size() > maxBytes {
 		_ = fh.Close()
-		return nil, 0, fmt.Errorf("chromebookmarks: %s exceeds maximum size of %d bytes", filepath.Base(path), maxBookmarksFileBytes)
+		return nil, 0, fmt.Errorf("chromebookmarks: %s exceeds maximum size of %d bytes", filepath.Base(path), maxBytes)
 	}
 	return fh, fi.Size(), nil
 }
 
-func readRegularBookmarksFile(path string) ([]byte, error) {
-	fh, size, err := openRegularBookmarksFile(path)
+func readRegularFile(path string, maxBytes int64) ([]byte, error) {
+	fh, size, err := openRegularFile(path, maxBytes)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = fh.Close() }()
 	buf := bytes.NewBuffer(make([]byte, 0, size+1))
-	if _, err := io.Copy(buf, io.LimitReader(fh, maxBookmarksFileBytes+1)); err != nil {
+	if _, err := io.Copy(buf, io.LimitReader(fh, maxBytes+1)); err != nil {
 		return nil, err
 	}
-	if int64(buf.Len()) > maxBookmarksFileBytes {
-		return nil, fmt.Errorf("chromebookmarks: %s exceeds maximum size of %d bytes", filepath.Base(path), maxBookmarksFileBytes)
+	if int64(buf.Len()) > maxBytes {
+		return nil, fmt.Errorf("chromebookmarks: %s exceeds maximum size of %d bytes", filepath.Base(path), maxBytes)
 	}
 	return buf.Bytes(), nil
+}
+
+func openRegularBookmarksFile(path string) (*os.File, int64, error) {
+	return openRegularFile(path, maxBookmarksFileBytes)
+}
+
+func readRegularBookmarksFile(path string) ([]byte, error) {
+	return readRegularFile(path, maxBookmarksFileBytes)
 }
 
 func loadFile(profileDir string, allowMissing bool) (*File, error) {

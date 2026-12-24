@@ -30,8 +30,8 @@ var deniedAttrKeys = map[string]bool{
 }
 
 var (
-	urlUserinfoRe        = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
-	schemeLessUserinfoRe = regexp.MustCompile(`(^|[\s"'=,(])[^\s@:/'"=,]+(?::|%3[aA])[^\s@'"]+@((?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+):\d{1,5})\b`)
+	urlUserinfoRe        = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/?#'"]+@`)
+	schemeLessUserinfoRe = regexp.MustCompile(`(^|[\s"'=,(])[^\s@:/'"=,]+(?::|%3[aA])[^\s'"]+@((?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+):\d{1,5})\b`)
 	kvSecretRe           = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_])(?:(?:x[-_.]?)?proxy[-_ .]?)?auth(?:orization)?|password|passwd|pwd|secret|token|(?:api|private|access|secret)[-_ .]?key|set-cookie|cookie|credential|session(?:[-_.]?id)?)(?:\\?"|')?\s*[:=]\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
 	bareKVSecretRe       = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_])(?:pass|key))\s*=\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
 	bearerRe             = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
@@ -354,6 +354,65 @@ func scrubLongTokens(s string) string {
 // scrubCredentials removes explicit credential patterns (URL userinfo,
 // key=value secrets including quoted values with spaces, Bearer tokens,
 // and 48+ char token-like runs) from any free-text string.
+// scrubKVSecrets applies kvSecretRe while preserving unquoted HTTP header outputs
+// already sanitized by authSchemeHeaderRe ("Authorization: Digest ***") and
+// scrubCookieHeaders ("Cookie: theme=dark; sid=***" / "Set-Cookie: sid=***; HttpOnly").
+func scrubKVSecrets(s string) string {
+	matches := kvSecretRe.FindAllStringSubmatchIndex(s, -1)
+	if len(matches) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, loc := range matches {
+		b.WriteString(s[last:loc[0]])
+		m := s[loc[0]:loc[1]]
+		keyRaw := s[loc[2]:loc[3]]
+		rest := s[loc[3]:loc[1]]
+		trimmedRest := strings.TrimLeft(rest, " \t\r\n")
+		keep := false
+		if len(trimmedRest) > 0 && trimmedRest[0] == ':' {
+			keyNorm := toLowerASCII(strings.TrimLeftFunc(keyRaw, func(r rune) bool {
+				return !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_')
+			}))
+			val := strings.TrimLeft(trimmedRest[1:], " \t\r\n")
+			if keyNorm == "cookie" || keyNorm == "set-cookie" {
+				if eq := strings.IndexByte(val, '='); eq > 0 {
+					cname := toLowerASCII(strings.TrimSpace(val[:eq]))
+					cval := strings.TrimSpace(val[eq+1:])
+					if cval == "***" || (keyNorm == "cookie" && safeCookieNames[cname]) {
+						keep = true
+					}
+				}
+			} else {
+				switch keyNorm {
+				case "auth", "authorization", "proxy-auth", "proxy-authorization", "x-auth", "x-authorization", "x-proxy-auth", "x-proxy-authorization":
+					valLower := toLowerASCII(val)
+					afterMatch := strings.TrimLeft(s[loc[1]:], " \t")
+					if strings.HasPrefix(afterMatch, "***") {
+						for _, scheme := range []string{"basic", "bearer", "token", "digest", "ntlm", "negotiate", "aws4-hmac-sha256"} {
+							if valLower == scheme {
+								keep = true
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+		if keep {
+			b.WriteString(m)
+		} else {
+			b.WriteString(keyRaw)
+			b.WriteString("=***")
+		}
+		last = loc[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 func scrubCredentials(s string) string {
 	if s == "" {
 		return ""
@@ -388,7 +447,7 @@ func scrubCredentials(s string) string {
 		})
 	}
 	if strings.ContainsAny(s, ":=") && hasKVSecretKeyword(s) {
-		s = kvSecretRe.ReplaceAllString(s, "${1}=***")
+		s = scrubKVSecrets(s)
 	}
 	if strings.IndexByte(s, '=') >= 0 && (containsFoldASCII(s, "pass") || containsFoldASCII(s, "key")) {
 		s = bareKVSecretRe.ReplaceAllString(s, "${1}=***")

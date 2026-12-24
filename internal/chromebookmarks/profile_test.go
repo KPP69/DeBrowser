@@ -260,3 +260,32 @@ func TestCorruptBookmarksInResolvedProfileFails(t *testing.T) {
 		t.Fatal("corrupt Bookmarks file was created over or modified")
 	}
 }
+
+func TestResolveProfileDirRejectsOversizedAndSymlinkLocalState(t *testing.T) {
+	udd := t.TempDir()
+	writeProfile(t, udd, "Default", emptyBookmarksJSON)
+	// Oversized Local State must fail closed rather than falling back to Default.
+	f, err := os.Create(filepath.Join(udd, LocalStateName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxLocalStateFileBytes + 1); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if _, err := ResolveProfileDir(udd); err == nil {
+		t.Fatal("oversized Local State must fail ResolveProfileDir")
+	}
+	_ = os.Remove(filepath.Join(udd, LocalStateName))
+	// Symlinked Local State must fail closed when symlinks are permitted.
+	target := filepath.Join(t.TempDir(), LocalStateName)
+	if err := os.WriteFile(target, []byte(`{"profile":{"last_used":"Default"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(udd, LocalStateName)); err == nil {
+		if _, rerr := ResolveProfileDir(udd); rerr == nil {
+			t.Fatal("symlinked Local State must fail ResolveProfileDir")
+		}
+	}
+}

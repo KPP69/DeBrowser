@@ -51,8 +51,31 @@ const defaultProfileName = "Default"
 // bookmarks yet" and is handled by LoadOrEmpty/Save; an existing
 // but corrupt file still fails there. ResolveProfileDir never
 // creates directories or files.
+func readLocalState(userDataDir string) ([]byte, error) {
+	localStatePath := filepath.Join(userDataDir, LocalStateName)
+	info, err := os.Lstat(localStatePath)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return nil, fmt.Errorf("chromebookmarks: refusing symlink or reparse point %s", LocalStateName)
+	}
+	realBase, err := filepath.EvalSymlinks(userDataDir)
+	if err != nil {
+		return nil, err
+	}
+	realFile, err := filepath.EvalSymlinks(localStatePath)
+	if err != nil {
+		return nil, err
+	}
+	if filepath.Dir(realFile) != filepath.Clean(realBase) {
+		return nil, fmt.Errorf("chromebookmarks: %s escapes the user data directory", LocalStateName)
+	}
+	return readRegularFile(localStatePath, maxLocalStateFileBytes)
+}
+
 func ResolveProfileDir(userDataDir string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(userDataDir, LocalStateName))
+	data, err := readLocalState(userDataDir)
 	switch {
 	case err == nil:
 		lastUsed, perr := parseLastUsed(data)

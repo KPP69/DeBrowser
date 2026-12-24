@@ -120,10 +120,17 @@ export default function BookmarksPage() {
       const at = ids.indexOf(target.id);
       if (at === -1) return;
       ids.splice(position === "after" ? at + 1 : at, 0, dragged.id);
+      let moved = false;
       if ((dragged.parentId ?? null) !== parentId) {
         await BookmarkService.UpdateLibraryNode(opId, { id: dragged.id, name: dragged.name, url: dragged.url, parentId });
+        moved = true;
       }
-      await BookmarkService.ReorderLibrary(opId, parentId, ids);
+      try {
+        await BookmarkService.ReorderLibrary(opId, parentId, ids);
+      } catch (err) {
+        if (moved) await reload();
+        throw err;
+      }
       await reload();
       return "顺序已更新";
     });

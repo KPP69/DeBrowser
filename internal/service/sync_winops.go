@@ -123,24 +123,56 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 		}
 		wins = append(wins, winRef{hwnd: hwnd, current: pl, screen: scr})
 	}
+	newlySaved := make(map[uintptr]bool, len(pendingSaved))
 	s.savedMu.Lock()
 	for hwnd, sw := range pendingSaved {
 		if _, kept := s.savedPlacements[hwnd]; !kept {
 			s.savedPlacements[hwnd] = sw
+			newlySaved[hwnd] = true
 		}
 	}
 	s.savedMu.Unlock()
 	rects := winmgr.ArrangeRects(*work, len(wins))
+	moved := make([]winRef, 0, len(wins))
+	rollback := func(moveErr error) error {
+		rolledBack := make(map[uintptr]bool, len(moved))
+		movedSet := make(map[uintptr]bool, len(moved))
+		rollbackFailed := false
+		for j := len(moved) - 1; j >= 0; j-- {
+			mw := moved[j]
+			movedSet[mw.hwnd] = true
+			if err := s.setWindowPlacement(mw.hwnd, mw.current); err != nil {
+				rollbackFailed = true
+			} else {
+				rolledBack[mw.hwnd] = true
+			}
+		}
+		s.savedMu.Lock()
+		for hwnd := range newlySaved {
+			if !movedSet[hwnd] || rolledBack[hwnd] {
+				delete(s.savedPlacements, hwnd)
+			}
+		}
+		s.savedMu.Unlock()
+		if rollbackFailed {
+			return fmt.Errorf("%w（部分窗口未能自动回滚，请点击「恢复窗口」重试）", moveErr)
+		}
+		return moveErr
+	}
 	for i, w := range wins {
 		restore, screen := planArrange(w.current, w.screen, rects[i])
 		if restore != nil {
 			if err := s.setWindowPlacement(w.hwnd, *restore); err != nil {
-				return err
+				return rollback(err)
 			}
+			moved = append(moved, w)
 		}
 		if screen != nil {
 			if err := s.applyWindowRect(w.hwnd, *screen); err != nil {
-				return err
+				return rollback(err)
+			}
+			if restore == nil {
+				moved = append(moved, w)
 			}
 		}
 	}

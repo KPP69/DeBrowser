@@ -2612,4 +2612,29 @@ func TestFrontendEventsMatchBackend(t *testing.T) {
 			t.Errorf("frontend AppEvents entry %q in frontend/src/lib/events.ts has no matching custom event in internal/app/app.go", ev)
 		}
 	}
+
+	// Typed Wails event service.StatusEvent must match generated frontend/bindings/events/index.ts
+	// and remain subscribed in frontend/src/App.tsx.
+	appSvcBytes, err := os.ReadFile(filepath.Join(root, "internal", "service", "app_service.go"))
+	if err != nil {
+		t.Fatalf("read app_service.go: %v", err)
+	}
+	bindingsEvBytes, err := os.ReadFile(filepath.Join(root, "frontend", "bindings", "events", "index.ts"))
+	if err != nil {
+		t.Fatalf("read frontend/bindings/events/index.ts: %v", err)
+	}
+	reSvcEmit := regexp.MustCompile(`Event\.Emit\(\s*service\.([A-Za-z0-9]+)`)
+	for _, m := range reSvcEmit.FindAllStringSubmatch(string(appBytes), -1) {
+		constName := m[1]
+		reSvcConst := regexp.MustCompile(`\b` + regexp.QuoteMeta(constName) + `\s*=\s*"([a-z0-9:_-]+)"`)
+		cm := reSvcConst.FindStringSubmatch(string(appSvcBytes))
+		if cm == nil {
+			t.Errorf("backend typed event constant service.%s emitted in app.go not found in internal/service/app_service.go", constName)
+			continue
+		}
+		evName := cm[1]
+		if !strings.Contains(string(bindingsEvBytes), `"`+evName+`"`) {
+			t.Errorf("backend typed event service.%s (%q) missing from frontend/bindings/events/index.ts", constName, evName)
+		}
+	}
 }

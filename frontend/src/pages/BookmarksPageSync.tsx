@@ -148,6 +148,22 @@ function SyncBookmarksTab(props: {
 
   useEffect(() => () => checkGuard.invalidate(), [checkGuard]);
 
+  useEffect(() => {
+    const validIds = new Set(props.nodes.map((n) => n.id));
+    setSelected((prev) => {
+      const next = [...prev].filter((id) => validIds.has(id));
+      return next.length === prev.size ? prev : new Set(next);
+    });
+  }, [props.nodes]);
+
+  useEffect(() => {
+    const validIds = new Set(props.instances.map((i) => i.id));
+    setInstSelected((prev) => {
+      const next = [...prev].filter((id) => validIds.has(id));
+      return next.length === prev.size ? prev : new Set(next);
+    });
+  }, [props.instances]);
+
   const tree = useMemo(() => buildTree(props.nodes), [props.nodes]);
   const rows = useMemo(() => visibleRows(tree, collapsed), [tree, collapsed]);
   const shownInstances = useMemo(() => {
@@ -155,9 +171,9 @@ function SyncBookmarksTab(props: {
     return q ? props.instances.filter((i) => i.name.toLowerCase().includes(q)) : props.instances;
   }, [props.instances, instQuery]);
 
-  const executeSync = () =>
+  const executeSync = (targetInstances: ReadonlySet<string> = instSelected) =>
     props.run("同步书签", async (opId) => {
-      const res = await BookmarkService.SyncBookmarks(opId, [...selected], [...instSelected]);
+      const res = await BookmarkService.SyncBookmarks(opId, [...selected], [...targetInstances]);
       const items: NotificationItem[] = (res.instances ?? []).map((i) => ({
         name: i.instanceName,
         status: i.status === "success" ? "success" : i.status === "skipped" ? "skipped" : "failed",
@@ -184,7 +200,16 @@ function SyncBookmarksTab(props: {
       const fresh = (await InstanceService.ListInstances()) ?? [];
       if (!checkGuard.isCurrent(seq)) return;
       props.onInstancesUpdated(fresh);
-      const check = checkSelectedSyncInstances(fresh, instSelected);
+      const freshIds = new Set(fresh.map((i) => i.id));
+      const prunedInstSelected = new Set([...instSelected].filter((id) => freshIds.has(id)));
+      if (prunedInstSelected.size !== instSelected.size) {
+        setInstSelected(prunedInstSelected);
+      }
+      if (prunedInstSelected.size === 0) {
+        notifyError("所选实例已不存在，请重新选择后再同步。", { important: true });
+        return;
+      }
+      const check = checkSelectedSyncInstances(fresh, prunedInstSelected);
       if (check.kind === "blocked") {
         notifyError(`以下所选实例状态无法确认停止：${check.unknown.map((i) => i.name).join("、")}，请先在「浏览器实例」页面处理后再试。`, { important: true });
         return;
@@ -193,7 +218,7 @@ function SyncBookmarksTab(props: {
         setSyncGate({ stage: "confirm", running: check.running });
         return;
       }
-      await executeSync();
+      await executeSync(prunedInstSelected);
     } catch (err) {
       if (!checkGuard.isCurrent(seq)) return;
       notifyError("检查所选实例状态失败：" + errText(err), { important: true });
@@ -217,8 +242,17 @@ function SyncBookmarksTab(props: {
       const fresh = (await InstanceService.ListInstances()) ?? [];
       if (!checkGuard.isCurrent(seq)) return;
       props.onInstancesUpdated(fresh);
-      const recheck = checkSelectedSyncInstances(fresh, instSelected);
+      const freshIds = new Set(fresh.map((i) => i.id));
+      const prunedInstSelected = new Set([...instSelected].filter((id) => freshIds.has(id)));
+      if (prunedInstSelected.size !== instSelected.size) {
+        setInstSelected(prunedInstSelected);
+      }
       setSyncGate(null);
+      if (prunedInstSelected.size === 0) {
+        notifyError("所选实例已不存在，书签同步已取消。", { important: true });
+        return;
+      }
+      const recheck = checkSelectedSyncInstances(fresh, prunedInstSelected);
       if (recheck.kind === "blocked") {
         notifyError(`以下所选实例状态仍无法确认停止：${recheck.unknown.map((i) => i.name).join("、")}，书签同步已取消。`, { important: true });
         return;
@@ -227,7 +261,7 @@ function SyncBookmarksTab(props: {
         notifyError(`以下所选实例未能关闭：${recheck.running.map((i) => i.name).join("、")}，书签同步已取消。`, { important: true });
         return;
       }
-      await executeSync();
+      await executeSync(prunedInstSelected);
     } catch (err) {
       if (!checkGuard.isCurrent(seq)) return;
       setSyncGate(null);
@@ -362,11 +396,11 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
     const seq = searchGuard.next();
     const targetQuery = query;
     const targetKind = kind;
-    lastQueryRef.current = targetQuery;
-    lastKindRef.current = targetKind;
     void run("搜索实例书签", async (opId) => {
       const res = await BookmarkService.SearchInstanceBookmarks(opId, targetQuery, targetKind);
       if (!searchGuard.isCurrent(seq)) return;
+      lastQueryRef.current = targetQuery;
+      lastKindRef.current = targetKind;
       setSearch(res);
       setPicked(new Set());
       setArmDelete(false);
