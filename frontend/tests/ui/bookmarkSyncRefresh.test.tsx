@@ -449,7 +449,7 @@ test("rapid double-invoke of SearchTab.doSearch in the same tick still renders C
       findButton(container, "编辑").click();
     });
     const searchInput = container.querySelector(
-      'input[placeholder*="按名称"]',
+      'input[placeholder="输入书签名称或网址"]',
     ) as HTMLInputElement;
     assert.ok(searchInput, "search input not found");
     typeText(searchInput, "示例");
