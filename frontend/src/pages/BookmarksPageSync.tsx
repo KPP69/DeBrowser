@@ -117,7 +117,7 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
               run={run}
             />
           ) : (
-            <SearchTab mode={tab} busy={busy} run={run} />
+            <SearchTab key={tab} mode={tab} busy={busy} run={run} />
           )}
         </div>
       </div>
@@ -164,6 +164,9 @@ function SyncBookmarksTab(props: {
         reason: i.reason || undefined,
       }));
       const kind = classifySyncResult(res);
+      if (kind === null) {
+        return { ok: true, message: "书签同步未执行任何项目", notified: true };
+      }
       const summary = SYNC_SUMMARY[kind] ?? SYNC_SUMMARY.info;
       const detail =
         `成功 ${res.successInstances} 个实例 · 失败 ${res.failedInstances} · 跳过 ${res.skippedInstances}；` +
@@ -253,7 +256,7 @@ function SyncBookmarksTab(props: {
                   ) : (
                     <span className="w-3.5 shrink-0" />
                   )}
-                  <input type="checkbox" checked={selected.has(row.node.id)} onChange={() => setSelected((p) => toggleSet(p, row.node.id))} />
+                  <input type="checkbox" checked={selected.has(row.node.id)} disabled={props.busy || props.checking} onChange={() => setSelected((p) => toggleSet(p, row.node.id))} />
                   {row.node.kind === "folder" ? <Folder size={15} className="shrink-0 text-(--accent)" /> : <Bookmark size={15} className="shrink-0 text-(--text-faint)" />}
                   <span className="min-w-0 flex-1 truncate">{row.node.name}</span>
                 </div>
@@ -272,6 +275,7 @@ function SyncBookmarksTab(props: {
           <label className="flex items-center gap-2 border-b border-(--border) px-2 py-1 text-xs text-(--text-faint)">
             <input
               type="checkbox"
+              disabled={props.busy || props.checking}
               checked={shownInstances.length > 0 && shownInstances.every((i) => instSelected.has(i.id))}
               onChange={(e) =>
                 setInstSelected((prev) => {
@@ -305,7 +309,7 @@ function SyncBookmarksTab(props: {
             ) : (
               shownInstances.map((inst) => (
                 <label key={inst.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-(--hover-bg)">
-                  <input type="checkbox" checked={instSelected.has(inst.id)} onChange={() => setInstSelected((p) => toggleSet(p, inst.id))} />
+                  <input type="checkbox" checked={instSelected.has(inst.id)} disabled={props.busy || props.checking} onChange={() => setInstSelected((p) => toggleSet(p, inst.id))} />
                   <span className="min-w-0 flex-1 truncate">{inst.name}</span>
                 </label>
               ))

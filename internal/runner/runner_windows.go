@@ -38,6 +38,7 @@ type winProcess struct {
 	pid       int
 	createdAt int64
 	handle    windows.Handle
+	handleMu  sync.RWMutex
 	exited    chan struct{}
 	exitCode  atomic.Int32
 	waitOnce  sync.Once
@@ -90,7 +91,9 @@ func (p *winProcess) watch(cmd *exec.Cmd) {
 				p.exitCode.Store(-1)
 			}
 			close(p.exited)
+			p.handleMu.Lock()
 			_ = windows.CloseHandle(p.handle)
+			p.handleMu.Unlock()
 		})
 	})
 }
@@ -232,13 +235,19 @@ func topLevelWindows(pid int) []uintptr {
 }
 
 func (p *winProcess) CloseGracefully(timeout time.Duration) error {
+	// Hold handleMu.RLock across window enumeration and WM_CLOSE posting so
+	// watch() cannot CloseHandle(p.handle) and allow Windows to recycle p.pid
+	// mid-call. Release before waiting on p.exited to avoid blocking handle close.
+	p.handleMu.RLock()
 	select {
 	case <-p.exited:
+		p.handleMu.RUnlock()
 		return nil
 	default:
 	}
 	windowsForProcess := topLevelWindows(p.pid)
 	if len(windowsForProcess) == 0 {
+		p.handleMu.RUnlock()
 		return ErrNoWindow
 	}
 	for _, hwnd := range windowsForProcess {
@@ -247,6 +256,7 @@ func (p *winProcess) CloseGracefully(timeout time.Duration) error {
 		// is the user's business, not something to bypass.
 		_, _, _ = procPostMessage.Call(hwnd, wmClose, 0, 0)
 	}
+	p.handleMu.RUnlock()
 	select {
 	case <-p.exited:
 		return nil

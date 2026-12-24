@@ -67,17 +67,17 @@ function BookmarkFormModal(props: {
       <div className="mt-3 flex flex-col gap-3">
         <label className="flex flex-col gap-1 text-sm">
           名称
-          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder={props.namePlaceholder} />
+          <input className={inputCls} value={name} disabled={props.busy} onChange={(e) => setName(e.target.value)} placeholder={props.namePlaceholder} />
         </label>
         {props.isBookmark && (
           <label className="flex flex-col gap-1 text-sm">
             网址
-            <input className={inputCls} value={url} onChange={(e) => setUrl(e.target.value)} placeholder={props.urlPlaceholder} />
+            <input className={inputCls} value={url} disabled={props.busy} onChange={(e) => setUrl(e.target.value)} placeholder={props.urlPlaceholder} />
           </label>
         )}
         <label className="flex flex-col gap-1 text-sm">
           {props.folderLabel}
-          <select className={inputCls} value={parentId} onChange={(e) => setParentId(e.target.value)}>
+          <select className={inputCls} value={parentId} disabled={props.busy} onChange={(e) => setParentId(e.target.value)}>
             <option value="">根目录</option>
             {props.folders.map((f) => <option key={f.id} value={f.id}>{"　".repeat(f.depth)}{f.name}</option>)}
           </select>

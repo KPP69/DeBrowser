@@ -10,6 +10,7 @@ export interface ProfileFileFieldProps {
   profileMode: string;
   profileName: string;
   pickerBusy: boolean;
+  disabled?: boolean;
   profileNote: string | null;
   onModeChange: (mode: string, profileName: string) => void;
   onProfileNameChange: (name: string) => void;
@@ -32,6 +33,7 @@ export default function ProfileFileField({
   profileMode,
   profileName,
   pickerBusy,
+  disabled = false,
   profileNote,
   onModeChange,
   onProfileNameChange,
@@ -39,9 +41,9 @@ export default function ProfileFileField({
 }: ProfileFileFieldProps) {
   const editingActive = editing ? ACTIVE_STATUSES.has(editing.status) : false;
 
-  const pickerBox = (disabled: boolean) => (
+  const pickerBox = (fieldDisabled: boolean) => (
     <div className="mt-2">
-      <button type="button" disabled={disabled || pickerBusy} onClick={() => onOpenProfilePicker(profileName)} className={`${inputCls} flex items-center justify-between text-left`}>
+      <button type="button" disabled={disabled || fieldDisabled || pickerBusy} onClick={() => onOpenProfilePicker(profileName)} className={`${inputCls} flex items-center justify-between text-left`}>
         <span className={profileName ? "" : "text-(--text-faint)"}>{profileName || "点击选择实例文件"}</span>
         <ChevronDown size={14} className="shrink-0 text-(--text-faint)" />
       </button>
@@ -56,12 +58,13 @@ export default function ProfileFileField({
         <div>
           <SegmentedControl
             ariaLabel="实例文件方式"
+            disabled={disabled}
             options={CREATE_MODE_OPTIONS}
             value={profileMode}
             onChange={(mode) => onModeChange(mode, "")}
           />
           {profileMode === "default" && <p className="mt-2 text-xs text-(--text-faint)">自动分配实例文件：P-1、P-2、P-3……已分配过的编号不会重复使用。</p>}
-          {profileMode === "custom" && <input className={`${inputCls} mt-2`} value={profileName} onChange={(e) => onProfileNameChange(e.target.value)} placeholder="实例文件名称，例如：工作账号" />}
+          {profileMode === "custom" && <input className={`${inputCls} mt-2`} value={profileName} disabled={disabled} onChange={(e) => onProfileNameChange(e.target.value)} placeholder="实例文件名称，例如：工作账号" />}
           {profileMode === "existing" && pickerBox(false)}
         </div>
       ) : (
@@ -72,12 +75,12 @@ export default function ProfileFileField({
           <SegmentedControl
             className="mt-2"
             ariaLabel="实例文件方式"
-            disabled={editingActive}
+            disabled={disabled || editingActive}
             options={EDIT_MODE_OPTIONS}
             value={profileMode}
             onChange={(mode) => onModeChange(mode, mode === "rename" ? profileFolderOf(editing) : "")}
           />
-          {profileMode === "rename" && <input className={`${inputCls} mt-2`} value={profileName} disabled={editingActive} onChange={(e) => onProfileNameChange(e.target.value)} placeholder="新的实例文件名称" />}
+          {profileMode === "rename" && <input className={`${inputCls} mt-2`} value={profileName} disabled={disabled || editingActive} onChange={(e) => onProfileNameChange(e.target.value)} placeholder="新的实例文件名称" />}
           {profileMode === "swap" && pickerBox(editingActive)}
           {editingActive && (
             <p className="mt-2 text-xs text-(--text-faint)">

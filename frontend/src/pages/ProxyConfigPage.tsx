@@ -52,6 +52,8 @@ export default function ProxyConfigPage() {
   const lastStatusRef = useRef("");
   const reloadGuard = useRef(createSeqGuard()).current;
   const statusGuard = useRef(createSeqGuard()).current;
+  const testGuard = useRef(createSeqGuard()).current;
+  const nodesRef = useRef<NodeView[]>([]);
 
   const reload = useCallback(async (): Promise<string | null> => {
     const seq = reloadGuard.next();
@@ -69,8 +71,20 @@ export default function ProxyConfigPage() {
         lastStatusRef.current = JSON.stringify(st);
         setStatus(st);
       }
+      const nextNodes = nds ?? [];
+      const liveIds = new Set(nextNodes.map((n) => n.id));
+      nodesRef.current = nextNodes;
       setSources(srcs ?? []);
-      setNodes(nds ?? []);
+      setNodes(nextNodes);
+      setTestResults((prev) => {
+        const filtered: Record<string, NodeTestResultView> = {};
+        let changed = false;
+        for (const [id, r] of Object.entries(prev)) {
+          if (liveIds.has(id)) filtered[id] = r;
+          else changed = true;
+        }
+        return changed ? filtered : prev;
+      });
       setBindings(bds ?? []);
       setInstances(insts ?? []);
       loadedRef.current = true;
@@ -92,7 +106,7 @@ export default function ProxyConfigPage() {
 
   usePageRefresh("proxyconfig", reload);
   useEffect(() => { reloadWithNotify(); }, [reloadWithNotify]);
-  useEffect(() => () => { reloadGuard.invalidate(); statusGuard.invalidate(); }, [reloadGuard, statusGuard]);
+  useEffect(() => () => { reloadGuard.invalidate(); statusGuard.invalidate(); testGuard.invalidate(); }, [reloadGuard, statusGuard, testGuard]);
 
   const reloadStatus = useCallback(async () => {
     const seq = statusGuard.next();
@@ -119,7 +133,7 @@ export default function ProxyConfigPage() {
   const bindingByInstance = useMemo(() => new Map(bindings.map((b) => [b.instanceId, b])), [bindings]);
 
   const hasCoreBusy = () => coreStartingRef.current || coreStoppingRef.current || coreInFlightRef.current > 0;
-  const hasAnyBusyRef = () => runBusyRef.current || addBusyRef.current || hasCoreBusy();
+  const hasAnyBusyRef = () => runBusyRef.current || addBusyRef.current || testingRef.current || hasCoreBusy();
 
   const run = async (key: string, action: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string, important?: boolean) => {
     if (hasAnyBusyRef() || busy) return;
@@ -148,14 +162,18 @@ export default function ProxyConfigPage() {
 
   const runTest = async () => {
     const nodeIds = nodes.map((n) => n.id);
-    if (testingRef.current || testing || nodeIds.length === 0) return;
+    if (hasAnyBusyRef() || busy || testing || nodeIds.length === 0) return;
     testingRef.current = true;
+    const seq = testGuard.next();
     try {
       await runOperation(
         { module: "代理", action: "proxy.node_test", errorPrefix: "测速失败：", important: true, onStart: () => setTesting(true), onFinally: () => setTesting(false) },
         async (opId) => {
           const results = (await ProxyService.TestNodes(opId, nodeIds)) ?? [];
-          setTestResults((prev) => ({ ...prev, ...Object.fromEntries(results.map((r) => [r.nodeId, r])) }));
+          if (!testGuard.isCurrent(seq)) return;
+          const liveIds = new Set(nodesRef.current.map((n) => n.id));
+          const validEntries = results.filter((r) => liveIds.has(r.nodeId)).map((r) => [r.nodeId, r] as const);
+          setTestResults((prev) => ({ ...prev, ...Object.fromEntries(validEntries) }));
           return `测速完成：${results.filter((r) => r.ok).length}/${nodeIds.length} 个节点可用`;
         },
       );

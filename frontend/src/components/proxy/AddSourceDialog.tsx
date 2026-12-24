@@ -62,12 +62,12 @@ export default function AddSourceDialog({ open, busy, submitting, onClose, onSub
       <div className="mt-4 space-y-3">
         <div>
           <label className={labelCls}>名称</label>
-          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：我的订阅" />
+          <input className={inputCls} value={name} disabled={busy} onChange={(e) => setName(e.target.value)} placeholder="例如：我的订阅" />
         </div>
         {tab === "subscription" ? (
           <div>
             <label className={labelCls}>订阅地址</label>
-            <input className={inputCls} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" />
+            <input className={inputCls} value={url} disabled={busy} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" />
           </div>
         ) : (
           <p className="text-sm text-(--text-dim)">点击「添加」后将打开系统文件选择窗口，请选择 Clash/Mihomo 的 YAML 配置文件。</p>

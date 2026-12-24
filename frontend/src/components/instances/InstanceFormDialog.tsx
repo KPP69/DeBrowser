@@ -125,12 +125,12 @@ export default function InstanceFormDialog({
       <div className="space-y-3">
         <div>
           <label className={labelCls}>实例名称</label>
-          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：工作号" />
+          <input className={inputCls} value={name} disabled={busy} onChange={(e) => setName(e.target.value)} placeholder="例如：工作号" />
           {!name.trim() && <p className="mt-1 text-xs text-(--danger)">实例名称不能为空</p>}
         </div>
         <div>
           <label className={labelCls}>实例内核{editing ? "" : "（必选）"}</label>
-          <select className={inputCls} value={browserId} disabled={!browsersLoaded || editingRunning} onChange={(e) => setBrowserId(e.target.value)}>
+          <select className={inputCls} value={browserId} disabled={busy || !browsersLoaded || editingRunning} onChange={(e) => setBrowserId(e.target.value)}>
             <option value="">{editing ? "不选择内核" : "请选择内核"}</option>
             {browsers.map((b) => <option key={b.id} value={b.id}>{kernelLabels.get(b.id) ?? b.name}</option>)}
           </select>
@@ -156,7 +156,7 @@ export default function InstanceFormDialog({
         </div>
         <div>
           <label className={labelCls}>代理节点</label>
-          <ProxyNodePicker nodes={proxyNodes} value={proxyNodeId} onChange={setProxyNodeId} ariaLabel="代理节点" />
+          <ProxyNodePicker nodes={proxyNodes} value={proxyNodeId} disabled={busy} onChange={setProxyNodeId} ariaLabel="代理节点" />
           {proxyHint && <p className="mt-1 text-xs text-(--text-faint)">{proxyHint}</p>}
           {proxyNodes.length === 0 && (
             <p className="mt-1 text-xs text-(--text-faint)">
@@ -172,6 +172,7 @@ export default function InstanceFormDialog({
           profileMode={profileMode}
           profileName={profileName}
           pickerBusy={pickerBusy}
+          disabled={busy}
           profileNote={profileNote}
           onModeChange={(mode, nextName) => { setProfileMode(mode); setProfileName(nextName); onClearProfileNote(); }}
           onProfileNameChange={setProfileName}

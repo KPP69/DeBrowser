@@ -409,3 +409,94 @@ func TestGuardAndEventRedaction_HyphenatedAndPrefixedKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardWave4ScrubRegressions(t *testing.T) {
+	// #1: Multi-parameter Digest and AWS4-HMAC-SHA256 headers without swallowing trailing JSON fields.
+	digestJSON := `{"hdr":"Authorization: Digest username=\"Mufasa\", realm=\"testrealm\", nonce=\"dcd98b7102dd2f0e\", response=\"6629fae49393a053\"","ok":true}`
+	gotDigest := ScrubErrorText(digestJSON)
+	for _, secret := range []string{"Mufasa", "dcd98b7102dd2f0e", "6629fae49393a053"} {
+		if strings.Contains(gotDigest, secret) {
+			t.Fatalf("Digest header leaked %q: %q", secret, gotDigest)
+		}
+	}
+	if !strings.Contains(gotDigest, `"ok":true`) {
+		t.Fatalf("Digest scrubbing swallowed trailing JSON field: %q", gotDigest)
+	}
+
+	aws4 := `Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261224/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=fe5f80f77d5fa3beca038a248ff027d0445342fe2855ddc963176630326f1024`
+	gotAWS4 := ScrubErrorText(aws4)
+	for _, secret := range []string{"AKIAIOSFODNN7EXAMPLE", "fe5f80f77d5fa3beca038a248ff027d0445342fe2855ddc963176630326f1024"} {
+		if strings.Contains(gotAWS4, secret) {
+			t.Fatalf("AWS4 header leaked %q: %q", secret, gotAWS4)
+		}
+	}
+
+	// #2: Multi-value Cookie headers & quoted cookie values preserve benign theme=dark and trailing JSON.
+	cookieJSON := `{"hdr":"Cookie: sid=\"sec;ret1\"; phpsessid=leak_cookie_2; theme=dark","ok":true}`
+	gotCookie := ScrubErrorText(cookieJSON)
+	for _, secret := range []string{"sec;ret1", "leak_cookie_2"} {
+		if strings.Contains(gotCookie, secret) {
+			t.Fatalf("Cookie header leaked %q: %q", secret, gotCookie)
+		}
+	}
+	if !strings.Contains(gotCookie, "theme=dark") || !strings.Contains(gotCookie, `"ok":true`) {
+		t.Fatalf("Cookie scrubbing over-redacted safe text: %q", gotCookie)
+	}
+
+	setCookie := `Set-Cookie: sid="quoted;secret_val"; HttpOnly; Secure`
+	gotSetCookie := ScrubErrorText(setCookie)
+	if strings.Contains(gotSetCookie, "quoted;secret_val") {
+		t.Fatalf("Set-Cookie leaked quoted value: %q", gotSetCookie)
+	}
+	if !strings.Contains(gotSetCookie, "HttpOnly; Secure") {
+		t.Fatalf("Set-Cookie dropped safe flags: %q", gotSetCookie)
+	}
+
+	// #3: Scheme-less proxy credentials with :port (incl. %3A), without false-positiving emails.
+	for _, tc := range []struct {
+		in, secret string
+	}{
+		{"dial tcp alice:hunter2@1.2.3.4:1080 failed", "hunter2"},
+		{"dial tcp alice%3Ahunter2@proxy.example:8080 failed", "hunter2"},
+		{"dial tcp u:p@[::1]:8080 failed", "u:p"},
+	} {
+		got := ScrubErrorText(tc.in)
+		if strings.Contains(got, tc.secret) {
+			t.Fatalf("scheme-less proxy leaked %q: %q", tc.secret, got)
+		}
+	}
+	for _, safe := range []string{"error:alice@example.com", "mailto:bob@domain.org", "from:carol@company.io"} {
+		if got := ScrubErrorText(safe); got != safe {
+			t.Fatalf("safe email string was falsely redacted: %q -> %q", safe, got)
+		}
+	}
+
+	// #4: Bare 3-segment JWTs.
+	bareJWT := "invalid token eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+	if got := ScrubErrorText(bareJWT); strings.Contains(got, "eyJhbGci") || strings.Contains(got, "SflKxw") {
+		t.Fatalf("bare JWT leaked: %q", got)
+	}
+
+	// #5: Bare key= and pass= with '=' only (never ':' JSON fields or prose).
+	gotQuery := ScrubErrorText("https://api.example.com/v1?key=AIzaSySecret12345&pass=hunter2&v=1")
+	for _, secret := range []string{"AIzaSySecret12345", "hunter2"} {
+		if strings.Contains(gotQuery, secret) {
+			t.Fatalf("bare query secret leaked %q: %q", secret, gotQuery)
+		}
+	}
+	for _, safe := range []string{`{"key":"bookmark_node_1"}`, `key: instance_id`, `pass: true`} {
+		if got := ScrubErrorText(safe); got != safe {
+			t.Fatalf("safe colon KV was falsely redacted: %q -> %q", safe, got)
+		}
+	}
+
+	// #6: 48+ char base64 / hex tokens with 3+ '/' must be scrubbed while relative paths stay intact.
+	for _, tok := range []string{
+		"AbCd/eFgH1234/iJkLmNoP/qRsTuVwXyZ01/23456789aBcD",
+		"abcdef012345/abcdef012345/abcdef012345/abcdef012345",
+	} {
+		if got := ScrubErrorText(tok); strings.Contains(got, tok[:12]) {
+			t.Fatalf("base64-like slashed token leaked: %q -> %q", tok, got)
+		}
+	}
+}

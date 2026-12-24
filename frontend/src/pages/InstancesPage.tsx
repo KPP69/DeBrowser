@@ -235,6 +235,7 @@ export default function InstancesPage() {
     const verb = BATCH_VERB[action];
     const okNames: string[] = [];
     const failed: { name: string; reason: string }[] = [];
+    const failedIds: string[] = [];
     const skipped = plan.filter((p) => !p.run).map((p) => ({ name: p.name, reason: p.reason }));
     const items = plan.filter((p) => p.run);
     try {
@@ -256,11 +257,12 @@ export default function InstancesPage() {
         } catch (err) {
           const message = errText(err);
           failed.push({ name: item.name, reason: message });
+          failedIds.push(item.id);
           recordOperationFeedback(opId, false, `${verb}实例失败：${message}`, "浏览器实例", BATCH_OP_ACTION[action]);
         }
       }
       await refreshInstances();
-      setSelectedIds(new Set());
+      setSelectedIds(new Set(failedIds));
       notifyBatchResult(`批量${verb}完成`, okNames, skipped, failed);
     } finally {
       batchBusyRef.current = false;

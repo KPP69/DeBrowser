@@ -13,7 +13,9 @@ func referenceScrubCredentials(s string) string {
 		return ""
 	}
 	s = urlUserinfoRe.ReplaceAllString(s, "$1***@")
+	s = schemeLessUserinfoRe.ReplaceAllString(s, "${1}***@${2}")
 	s = authSchemeHeaderRe.ReplaceAllString(s, "${1}***")
+	s = scrubCookieHeaders(s)
 	s = bearerRe.ReplaceAllString(s, "${1}***")
 	s = basicRe.ReplaceAllStringFunc(s, func(m string) string {
 		idx := strings.LastIndexAny(m, " \t\r\n")
@@ -26,6 +28,8 @@ func referenceScrubCredentials(s string) string {
 		return m
 	})
 	s = kvSecretRe.ReplaceAllString(s, "${1}=***")
+	s = bareKVSecretRe.ReplaceAllString(s, "${1}=***")
+	s = jwtRe.ReplaceAllString(s, "***")
 	s = longTokenRe.ReplaceAllStringFunc(s, func(tok string) string {
 		if isPathLike(tok) {
 			return tok
@@ -46,6 +50,12 @@ func TestProp_GuardFastPathMatchesRegexOracle(t *testing.T) {
 		"/home/user/projects/DeBrowser/data/profiles/inst1 ",
 		"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ",
 		"short_key=val ", "time=12:34:56 ", "credential=topsecret ",
+		"alice:hunter2@proxy.example:8080 ", "error:alice@example.com ",
+		`Authorization: Digest username="Mufasa", nonce="dcd98b", response="6629fae" `,
+		"Authorization: AWS4-HMAC-SHA256 Credential=AKIA123, Signature=deadbeef ",
+		`Cookie: sid="a;b"; phpsessid=leak99; theme=dark `,
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2Q ",
+		"https://api.example.com?key=AIza123&pass=hunter2 ", `{"key":"safe_json_key"} `,
 	}
 	for seed := int64(1); seed <= 8; seed++ {
 		rng := rand.New(rand.NewSource(seed))

@@ -30,13 +30,21 @@ var deniedAttrKeys = map[string]bool{
 }
 
 var (
-	urlUserinfoRe      = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
-	kvSecretRe         = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_])(?:(?:x[-_.]?)?proxy[-_ .]?)?auth(?:orization)?|password|passwd|pwd|secret|token|(?:api|private|access|secret)[-_ .]?key|set-cookie|cookie|credential|session(?:[-_.]?id)?)(?:\\?"|')?\s*[:=]\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
-	bearerRe           = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
-	authSchemeHeaderRe = regexp.MustCompile(`(?i)((?:(?:^|[^A-Za-z0-9_])(?:(?:x[-_.]?)?proxy[-_ .]?)?auth(?:orization)?)\s*[:=]\s*(?:basic|bearer|token|digest|ntlm|negotiate)\s+)[A-Za-z0-9._~+/=-]+`)
-	basicRe            = regexp.MustCompile(`(?i)(basic\s+)([A-Za-z0-9+/=]{12,})`)
-	longTokenRe        = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
+	urlUserinfoRe        = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@`)
+	schemeLessUserinfoRe = regexp.MustCompile(`(^|[\s"'=,(])[^\s@:/'"=,]+(?::|%3[aA])[^\s@'"=,]+@((?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+):\d{1,5})\b`)
+	kvSecretRe           = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_])(?:(?:x[-_.]?)?proxy[-_ .]?)?auth(?:orization)?|password|passwd|pwd|secret|token|(?:api|private|access|secret)[-_ .]?key|set-cookie|cookie|credential|session(?:[-_.]?id)?)(?:\\?"|')?\s*[:=]\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
+	bareKVSecretRe       = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_])(?:pass|key))\s*=\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
+	bearerRe             = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
+	authSchemeHeaderRe   = regexp.MustCompile(`(?i)((?:(?:^|[^A-Za-z0-9_])(?:(?:x[-_.]?)?proxy[-_ .]?)?auth(?:orization)?)\s*[:=]\s*(?:basic|bearer|token|digest|ntlm|negotiate|aws4-hmac-sha256)\s+)(?:[A-Za-z0-9._~+/-]+=(?:\\"(?:\\\\\\"|[^"\\])*\\"|"(?:\\.|[^"\\])*"|[^,\r\n"'}]+)(?:\s*,\s*[A-Za-z0-9._~+/-]+=(?:\\"(?:\\\\\\"|[^"\\])*\\"|"(?:\\.|[^"\\])*"|[^,\r\n"'}]+))*|[A-Za-z0-9._~+/=-]+)`)
+	cookieHeaderStartRe  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])(set-cookie|cookie)\s*:\s*`)
+	basicRe              = regexp.MustCompile(`(?i)(basic\s+)([A-Za-z0-9+/=]{12,})`)
+	jwtRe                = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	longTokenRe          = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
 )
+
+var safeCookieNames = map[string]bool{
+	"theme": true, "lang": true, "locale": true, "ok": true, "tz": true, "timezone": true,
+}
 
 func toLowerASCII(s string) string {
 	for i := 0; i < len(s); i++ {
@@ -99,6 +107,8 @@ func isPathLike(tok string) bool {
 	nonEmpty := 0
 	segStart := 0
 	slashes := 0
+	mixedCaseSegs := 0
+	alphaDigitSegs := 0
 	for i := 0; i <= len(tok); i++ {
 		if i == len(tok) || tok[i] == '/' {
 			if i < len(tok) {
@@ -109,12 +119,139 @@ func isPathLike(tok string) bool {
 				if segLen > 20 {
 					return false
 				}
+				var hasUpper, hasLower, hasDigit bool
+				for j := segStart; j < i; j++ {
+					c := tok[j]
+					switch {
+					case c >= 'A' && c <= 'Z':
+						hasUpper = true
+					case c >= 'a' && c <= 'z':
+						hasLower = true
+					case c >= '0' && c <= '9':
+						hasDigit = true
+					}
+				}
+				if hasUpper && hasLower && hasDigit {
+					return false
+				}
+				if hasUpper && hasLower {
+					mixedCaseSegs++
+				}
+				if (hasUpper || hasLower) && hasDigit {
+					alphaDigitSegs++
+				}
 				nonEmpty++
 			}
 			segStart = i + 1
 		}
 	}
+	if mixedCaseSegs >= 3 || alphaDigitSegs >= 3 {
+		return false
+	}
 	return slashes >= 3 && nonEmpty >= 4
+}
+
+// scrubCookieHeaders redacts quoted cookie values (including embedded ';') and
+// multi-value Cookie header pairs while preserving Set-Cookie attributes
+// (HttpOnly, Secure, Path) and explicitly benign Cookie attributes (e.g. theme).
+// Scanning stops cleanly at newlines, unquoted '}', or closing JSON quotes.
+func scrubCookieHeaders(s string) string {
+	loc := cookieHeaderStartRe.FindStringSubmatchIndex(s)
+	if loc == nil {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	pos := 0
+	for pos < len(s) {
+		m := cookieHeaderStartRe.FindStringSubmatchIndex(s[pos:])
+		if m == nil {
+			b.WriteString(s[pos:])
+			break
+		}
+		valStart := pos + m[1]
+		isSetCookie := toLowerASCII(s[pos+m[2]:pos+m[3]]) == "set-cookie"
+		b.WriteString(s[pos:valStart])
+
+		// Scan cookie header pairs until EOL, unquoted '}', or a closing quote
+		// that does not belong to a cookie value.
+		i := valStart
+		pairIdx := 0
+		for i < len(s) {
+			if s[i] == '\r' || s[i] == '\n' || s[i] == '}' || s[i] == '"' {
+				break
+			}
+			segStart := i
+			eqPos := -1
+			for i < len(s) && s[i] != ';' && s[i] != '\r' && s[i] != '\n' && s[i] != '}' {
+				if s[i] == '=' && eqPos < 0 {
+					eqPos = i
+					i++
+					// Handle quoted cookie value: name="a;b" or JSON-escaped name=\"a;b\"
+					if i < len(s) && s[i] == '"' {
+						i++
+						for i < len(s) {
+							if s[i] == '\\' && i+1 < len(s) {
+								i += 2
+								continue
+							}
+							if s[i] == '"' {
+								i++
+								break
+							}
+							i++
+						}
+						continue
+					}
+					if i+1 < len(s) && s[i] == '\\' && s[i+1] == '"' {
+						i += 2
+						for i < len(s) {
+							if i+1 < len(s) && s[i] == '\\' && s[i+1] == '"' {
+								i += 2
+								break
+							}
+							i++
+						}
+						continue
+					}
+					continue
+				}
+				if s[i] == '"' {
+					break
+				}
+				i++
+			}
+			seg := s[segStart:i]
+			if eqPos >= 0 {
+				namePart := s[segStart:eqPos]
+				cleanName := toLowerASCII(strings.TrimSpace(namePart))
+				if isSetCookie {
+					if pairIdx == 0 {
+						b.WriteString(namePart)
+						b.WriteString("=***")
+					} else {
+						b.WriteString(seg)
+					}
+				} else if safeCookieNames[cleanName] {
+					b.WriteString(seg)
+				} else {
+					b.WriteString(namePart)
+					b.WriteString("=***")
+				}
+			} else {
+				b.WriteString(seg)
+			}
+			pairIdx++
+			if i < len(s) && s[i] == ';' {
+				b.WriteByte(';')
+				i++
+				continue
+			}
+			break
+		}
+		pos = i
+	}
+	return b.String()
 }
 
 // isLikelyBasicCredential rejects plain all-lowercase English words after
@@ -200,11 +337,19 @@ func scrubCredentials(s string) string {
 	if s == "" {
 		return ""
 	}
-	if strings.IndexByte(s, '@') >= 0 && strings.Contains(s, "://") {
-		s = urlUserinfoRe.ReplaceAllString(s, "$1***@")
+	if strings.IndexByte(s, '@') >= 0 {
+		if strings.Contains(s, "://") {
+			s = urlUserinfoRe.ReplaceAllString(s, "$1***@")
+		}
+		if strings.IndexByte(s, ':') >= 0 || containsFoldASCII(s, "%3a") {
+			s = schemeLessUserinfoRe.ReplaceAllString(s, "${1}***@${2}")
+		}
 	}
 	if strings.ContainsAny(s, ":=") && containsFoldASCII(s, "auth") {
 		s = authSchemeHeaderRe.ReplaceAllString(s, "${1}***")
+	}
+	if strings.IndexByte(s, ':') >= 0 && containsFoldASCII(s, "cookie") {
+		s = scrubCookieHeaders(s)
 	}
 	if len(s) >= 15 && containsFoldASCII(s, "bearer") {
 		s = bearerRe.ReplaceAllString(s, "${1}***")
@@ -223,6 +368,12 @@ func scrubCredentials(s string) string {
 	}
 	if strings.ContainsAny(s, ":=") && hasKVSecretKeyword(s) {
 		s = kvSecretRe.ReplaceAllString(s, "${1}=***")
+	}
+	if strings.IndexByte(s, '=') >= 0 && (containsFoldASCII(s, "pass") || containsFoldASCII(s, "key")) {
+		s = bareKVSecretRe.ReplaceAllString(s, "${1}=***")
+	}
+	if len(s) >= 29 && strings.Contains(s, "eyJ") && strings.IndexByte(s, '.') >= 0 {
+		s = jwtRe.ReplaceAllString(s, "***")
 	}
 	s = scrubLongTokens(s)
 	return s

@@ -54,6 +54,7 @@ export default function BatchCreateDialog({
           <label className={labelCls}>实例名称前缀（必填）</label>
           <input
             className={inputCls}
+            disabled={busy}
             value={batchCreate.prefix}
             onChange={(e) => onChange({ ...batchCreate, prefix: e.target.value })}
             placeholder="例如：测试浏览器"
@@ -65,6 +66,7 @@ export default function BatchCreateDialog({
             className={`${inputCls} font-mono tabular-nums`}
             type="text"
             inputMode="numeric"
+            disabled={busy}
             value={batchCreate.count}
             onChange={(e) => onChange({ ...batchCreate, count: e.target.value })}
           />
@@ -85,7 +87,7 @@ export default function BatchCreateDialog({
           <select
             className={inputCls}
             value={batchCreate.browserId}
-            disabled={!browsersLoaded}
+            disabled={busy || !browsersLoaded}
             onChange={(e) => onChange({ ...batchCreate, browserId: e.target.value })}
           >
             <option value="">请选择内核</option>

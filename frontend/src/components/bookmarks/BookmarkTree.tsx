@@ -95,7 +95,7 @@ function LibraryRow(props: {
       ) : (
         <span className="w-3.5 shrink-0" />
       )}
-      <input type="checkbox" checked={props.checked} onChange={props.onToggleSelect} />
+      <input type="checkbox" checked={props.checked} disabled={props.busy} onChange={props.onToggleSelect} />
       {isFolder ? (
         <Folder size={15} className="shrink-0 text-(--accent)" />
       ) : (
