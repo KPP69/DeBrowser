@@ -263,7 +263,7 @@ func TestCorruptBookmarksInResolvedProfileFails(t *testing.T) {
 
 func TestResolveProfileDirRejectsOversizedAndSymlinkLocalState(t *testing.T) {
 	udd := t.TempDir()
-	writeProfile(t, udd, "Default", emptyBookmarksJSON)
+	writeProfile(t, udd, "Default", profileFixture)
 	// Oversized Local State must fail closed rather than falling back to Default.
 	f, err := os.Create(filepath.Join(udd, LocalStateName))
 	if err != nil {
