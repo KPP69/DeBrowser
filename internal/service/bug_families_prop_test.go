@@ -479,7 +479,7 @@ func TestProp_Family8_CapacityFloorAndClientEventAllowlist(t *testing.T) {
 	}
 	for _, okType := range []string{"client_error", "ui_action", "operation_feedback"} {
 		if err := dataSvc.RecordClientEvent(ClientEventInput{
-			EventType: okType, Module: "test", Action: "probe", Summary: "ok",
+			EventType: okType, Module: "test", Action: "probe", UserMessage: "ok",
 		}); err != nil {
 			t.Fatalf("valid RecordClientEvent(%q) failed: %v", okType, err)
 		}
