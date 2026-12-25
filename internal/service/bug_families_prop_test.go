@@ -316,11 +316,11 @@ func TestProp_Family6_PlanWindowMirrorGeometry(t *testing.T) {
 	}
 }
 
-// TestProp_Family7_SQLite0002Constraints verifies randomized NOCASE collisions,
+// TestProp_Family7_SQLiteBaselineConstraints verifies randomized NOCASE collisions,
 // UpdateInstanceMetadata status orthogonality, and ON DELETE SET NULL binding
 // preservation across 50 randomized trials.
-func TestProp_Family7_SQLite0002Constraints(t *testing.T) {
-	db, err := database.Open(filepath.Join(t.TempDir(), "prop0002.db"))
+func TestProp_Family7_SQLiteBaselineConstraints(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "prop_baseline.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,14 +399,14 @@ func TestProp_Family7_SQLite0002Constraints(t *testing.T) {
 		}
 	}
 
-	// Verify SQLite 0002 bookmark self-parent & 2-node cycle rejection.
+	// Verify SQLite baseline bookmark self-parent & 2-node cycle rejection.
 	bmA, err := st.CreateBookmarkNode(ctx, model.BookmarkNode{Kind: model.BookmarkKindFolder, Name: "FolderA"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	bmA.ParentID = &bmA.ID
 	if _, err := st.UpdateBookmarkNode(ctx, bmA); err == nil {
-		t.Fatal("Family7: SQLite 0002 accepted bookmark self-parent cycle")
+		t.Fatal("Family7: SQLite baseline accepted bookmark self-parent cycle")
 	}
 	bmB, err := st.CreateBookmarkNode(ctx, model.BookmarkNode{Kind: model.BookmarkKindFolder, Name: "FolderB", ParentID: &bmA.ID})
 	if err != nil {

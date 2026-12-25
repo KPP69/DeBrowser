@@ -1,5 +1,4 @@
-// Comprehensive UI & hook regression tests for PR-3B (Domain 6: all 3 P1s,
-// 15 UI P2s, and N2..N6).
+// Cross-page UI & hook regression tests (modals, pickers, notifications, hooks, pages).
 // Run with: npm test (tsx --test tests/ui/*.test.tsx, JSDOM via ./setup.ts).
 /** @jsxRuntime automatic */
 import "./setup.js";
