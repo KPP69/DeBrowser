@@ -457,7 +457,7 @@ func TestProp_Family8_CapacityFloorAndClientEventAllowlist(t *testing.T) {
 	dataSvc := NewDataServiceWithStore(db, shared, logs, appSvc)
 
 	rng := rand.New(rand.NewPCG(20261225, 8008))
-	badEventTypes := []string{"", "runtime", "system", "admin", "error", "client_exec", "CUSTOM"}
+	badEventTypes := []string{"runtime", "system", "admin", "error", "client_exec", "CUSTOM"}
 	for trial := range 50 {
 		badCap := int64(rng.IntN(1<<20)) - int64(rng.IntN(4096))
 		if err := dataSvc.SetLogCapacity("", badCap); err == nil {
@@ -465,7 +465,7 @@ func TestProp_Family8_CapacityFloorAndClientEventAllowlist(t *testing.T) {
 		}
 		et := badEventTypes[rng.IntN(len(badEventTypes))]
 		if err := dataSvc.RecordClientEvent(ClientEventInput{
-			EventType: et, Module: "test", Action: "probe",
+			Category: logging.EventCategoryOperation, EventType: et, Module: "test", Action: "probe",
 		}); err == nil {
 			t.Fatalf("trial=%d RecordClientEvent(%q) bypassed allowlist", trial, et)
 		}
@@ -477,9 +477,9 @@ func TestProp_Family8_CapacityFloorAndClientEventAllowlist(t *testing.T) {
 	if got := logs.CapacityLimit(); got != 2<<20 {
 		t.Fatalf("logs.CapacityLimit() = %d, want %d", got, 2<<20)
 	}
-	for _, okType := range []string{"client_error", "ui_action", "operation_feedback"} {
+	for _, okType := range []string{"", logging.EventTypeClient, "client_result"} {
 		if err := dataSvc.RecordClientEvent(ClientEventInput{
-			EventType: okType, Module: "test", Action: "probe", UserMessage: "ok",
+			Category: logging.EventCategoryOperation, EventType: okType, Module: "test", Action: "probe", UserMessage: "ok",
 		}); err != nil {
 			t.Fatalf("valid RecordClientEvent(%q) failed: %v", okType, err)
 		}

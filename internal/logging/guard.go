@@ -52,7 +52,7 @@ var (
 	authHeaderStartRe    = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])((?:(?:x[-_.]?)?(?:proxy[-_ .]?)?)?auth(?:orization)?)\s*(?::|%3[aA])\s*`)
 	cookieHeaderStartRe  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])(set-cookie|cookie)\s*(?::|%3[aA])\s*`)
 	kvSecretRe           = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_]|%[0-9a-fA-F]{2})(?:(?:x[-_.]?)?(?:proxy[-_ .]?)?)?auth(?:orization)?|pass(?:word|wd|phrase)|pwd|secret|token|(?:api|private|access|secret)[-_ .]?key|set-cookie|cookie|credential|session(?:[-_.]?id)?)(?:\\?"|')?\s*(?:[:=]|%3[aAdD])\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
-	bareKVSecretRe       = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_]|%[0-9a-fA-F]{2})(?:pass|key))\s*(?:[:=]|%3[aAdD])\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
+	bareKVSecretRe       = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_]|%[0-9a-fA-F]{2})(?:pass|key))\s*(?:=|%3[dD])\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
 	bearerRe             = regexp.MustCompile(`(?i)\b(Bearer\s+)[^\s"'{}()[\],;&]{4,}`)
 	basicRe              = regexp.MustCompile(`(?i)(basic\s+)([A-Za-z0-9+/=]{12,})`)
 	jwtRe                = regexp.MustCompile(`(^|[^A-Za-z0-9])(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b`)
@@ -390,38 +390,11 @@ func hasKVSecretKeyword(s string) bool {
 	return false
 }
 
-func isPlainPOSIXPathToken(tok string) bool {
-	if len(tok) == 0 || tok[0] != '/' {
-		return false
-	}
-	if strings.ContainsAny(tok, "+=") {
-		return false
-	}
-	slashes, segLen := 0, 0
-	for i := 0; i < len(tok); i++ {
-		if tok[i] == '/' {
-			slashes++
-			segLen = 0
-			continue
-		}
-		segLen++
-		if segLen >= 32 {
-			return false
-		}
-	}
-	return slashes >= 3
-}
-
 func scrubLongTokens(s string) string {
 	if len(s) < 48 || !hasLongTokenRun(s) {
 		return s
 	}
-	return longTokenRe.ReplaceAllStringFunc(s, func(tok string) string {
-		if isPlainPOSIXPathToken(tok) {
-			return tok
-		}
-		return "***"
-	})
+	return longTokenRe.ReplaceAllString(s, "***")
 }
 
 func isRedactedPlaceholderPrefix(s string) bool {
@@ -520,11 +493,12 @@ func scrubCredentials(s string) string {
 			return m
 		})
 	}
-	hasPctDelim := containsFoldASCII(s, "%3d") || hasPctColon
+	hasPctEq := containsFoldASCII(s, "%3d")
+	hasPctDelim := hasPctEq || hasPctColon
 	if (strings.ContainsAny(s, ":=") || hasPctDelim) && hasKVSecretKeyword(s) {
 		s = scrubKVSecrets(s)
 	}
-	if (strings.ContainsAny(s, ":=") || hasPctDelim) && (containsFoldASCII(s, "pass") || containsFoldASCII(s, "key")) {
+	if (strings.IndexByte(s, '=') >= 0 || hasPctEq) && (containsFoldASCII(s, "pass") || containsFoldASCII(s, "key")) {
 		s = bareKVSecretRe.ReplaceAllString(s, "${1}=***")
 	}
 	if len(s) >= 29 && strings.Contains(s, "eyJ") && strings.IndexByte(s, '.') >= 0 {
