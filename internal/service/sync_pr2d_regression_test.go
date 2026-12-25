@@ -1605,7 +1605,7 @@ func TestSyncWorker_CodelessKeyReleaseDoesNotLeakSyntheticCode(t *testing.T) {
 		t.Fatalf("dispatched keyUp count = %d, want 1 (%+v)", len(got), got)
 	}
 	if got[0].Code != "" || got[0].Key != "Enter" || got[0].WindowsVirtualKeyCode != 13 {
-		t.Fatalf("dispatched keyUp = %+v, want Key=Enter Code="" VK=13", got[0])
+		t.Fatalf("dispatched keyUp = %+v, want Key=Enter Code=empty VK=13", got[0])
 	}
 	w.mu.Lock()
 	_, remaining := w.inputs["F1"]
