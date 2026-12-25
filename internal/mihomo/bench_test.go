@@ -2,8 +2,26 @@ package mihomo
 
 import (
 	"fmt"
+	"net"
 	"testing"
 )
+
+func BenchmarkProbePortFree(b *testing.B) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if ProbePort(port) {
+			b.Fatalf("expected free port %d to report unoccupied", port)
+		}
+	}
+}
 
 func BenchmarkMihomoGenerateConfig(b *testing.B) {
 	nodes := make([]NodeDef, 200)

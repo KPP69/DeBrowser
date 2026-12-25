@@ -337,6 +337,17 @@ func checkLoopbackOnlyFile(relSlash string, file *ast.File) []string {
 		}
 	}
 	checkAddrArg := func(api string, arg ast.Expr) {
+		if bin, ok := arg.(*ast.BinaryExpr); ok && bin.Op == token.ADD {
+			if lhs, ok := bin.X.(*ast.BasicLit); ok && lhs.Kind == token.STRING && strings.Trim(lhs.Value, "`\"") == "127.0.0.1:" {
+				if call, ok := bin.Y.(*ast.CallExpr); ok {
+					if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+						if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "strconv" && sel.Sel.Name == "Itoa" {
+							return
+						}
+					}
+				}
+			}
+		}
 		addrLit, ok := arg.(*ast.BasicLit)
 		if !ok || addrLit.Kind != token.STRING {
 			errs = append(errs, relSlash+": "+api+" must bind explicit 127.0.0.1 literal")

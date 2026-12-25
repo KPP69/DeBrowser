@@ -135,19 +135,28 @@ func newSubscriptionHTTPClient() *http.Client {
 			if err != nil {
 				return nil, err
 			}
-			var firstAllowed net.IP
+			allowed := make([]net.IP, 0, len(ips))
 			for _, ipAddr := range ips {
 				if isDisallowedSubscriptionIP(ipAddr.IP) {
 					return nil, fmt.Errorf("拒绝访问本机或内网地址")
 				}
-				if firstAllowed == nil {
-					firstAllowed = ipAddr.IP
-				}
+				allowed = append(allowed, ipAddr.IP)
 			}
-			if firstAllowed == nil {
+			if len(allowed) == 0 {
 				return nil, fmt.Errorf("无法解析订阅服务器地址")
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(firstAllowed.String(), port))
+			var lastErr error
+			for _, ip := range allowed {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			return nil, lastErr
 		},
 		TLSHandshakeTimeout: 10 * time.Second,
 		IdleConnTimeout:     30 * time.Second,

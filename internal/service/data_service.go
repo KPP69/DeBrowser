@@ -23,22 +23,30 @@ const maxClientEventMetadataEntries = 32
 // DataService backs storage stats, log capacity settings, client event
 // recording, and managed directory actions surfaced on the settings page.
 type DataService struct {
-	db    *database.DB
-	store *store.Store
-	logs  *logging.System
-	app   *AppService
-	capMu sync.Mutex
+	db        *database.DB
+	store     *store.Store
+	ownsStore bool
+	logs      *logging.System
+	app       *AppService
+	capMu     sync.Mutex
 
 	// openDir opens a managed directory in the OS file manager.
 	openDir func(dir string) error
 }
 
-// NewDataService builds the service.
+// NewDataService builds the service owning its own *store.Store.
 func NewDataService(db *database.DB, logs *logging.System, app *AppService) *DataService {
 	var st *store.Store
 	if db != nil {
 		st = store.New(db)
 	}
+	s := NewDataServiceWithStore(db, st, logs, app)
+	s.ownsStore = st != nil
+	return s
+}
+
+// NewDataServiceWithStore builds the service backed by a shared *store.Store.
+func NewDataServiceWithStore(db *database.DB, st *store.Store, logs *logging.System, app *AppService) *DataService {
 	return &DataService{
 		db:      db,
 		store:   st,
@@ -307,7 +315,7 @@ func dirRegularFileBytes(root string) int64 {
 
 // shutdown releases cached SQLite prepared statements held by DataService.
 func (s *DataService) shutdown() error {
-	if s.store != nil {
+	if s.ownsStore && s.store != nil {
 		return s.store.Close()
 	}
 	return nil

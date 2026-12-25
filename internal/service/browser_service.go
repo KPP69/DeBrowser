@@ -22,7 +22,8 @@ var browserCtxTimeout = 10 * time.Second
 // BrowserService manages manual browser executable path registrations.
 // Pure path registration: no auto-detection, no file probing/signature checks, no launching.
 type BrowserService struct {
-	store *store.Store
+	store     *store.Store
+	ownsStore bool
 	// Auditor, when set, receives structured operation records for mutations.
 	Auditor *logging.System
 	// ExecutablePicker opens the native file picker; injected by app assembly so
@@ -48,9 +49,16 @@ type BrowserView struct {
 	Source         string `json:"source"` // always "manual"
 }
 
-// NewBrowserService builds the service.
-func NewBrowserService(db *database.DB, _ paths.Layout, _ *slog.Logger) *BrowserService {
-	return &BrowserService{store: store.New(db)}
+// NewBrowserService builds the service owning its own *store.Store.
+func NewBrowserService(db *database.DB, layout paths.Layout, log *slog.Logger) *BrowserService {
+	s := NewBrowserServiceWithStore(store.New(db), layout, log)
+	s.ownsStore = true
+	return s
+}
+
+// NewBrowserServiceWithStore builds the service backed by a shared *store.Store.
+func NewBrowserServiceWithStore(st *store.Store, _ paths.Layout, _ *slog.Logger) *BrowserService {
+	return &BrowserService{store: st}
 }
 
 func manualBrowserView(b model.ExternalBrowser) BrowserView {
@@ -236,7 +244,7 @@ func (s *BrowserService) ListBrowsers() ([]BrowserView, error) {
 
 // shutdown releases cached SQLite prepared statements held by BrowserService.
 func (s *BrowserService) shutdown() error {
-	if s.store != nil {
+	if s.ownsStore && s.store != nil {
 		return s.store.Close()
 	}
 	return nil

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+
+	"github.com/KPP69/DeBrowser/internal/store"
 )
 
 // ShutdownTargets bundles the services shut down by ShutdownServices in
@@ -17,6 +19,7 @@ type ShutdownTargets struct {
 	Bookmark *BookmarkService
 	Browser  *BrowserService
 	App      *AppService
+	Store    *store.Store // shared store closed ONCE after all services stop
 }
 
 // ShutdownServices shuts down every non-nil service in strict
@@ -70,6 +73,12 @@ func ShutdownServices(log *slog.Logger, targets ShutdownTargets) error {
 				return nil
 			}
 			return targets.App.shutdown()
+		}},
+		{"shared-store", func() error {
+			if targets.Store == nil {
+				return nil
+			}
+			return targets.Store.Close()
 		}},
 	}
 

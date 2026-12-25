@@ -34,10 +34,11 @@ const (
 //
 // Lock order: fileLock -> nameMu -> rtMu.
 type InstanceService struct {
-	store    *store.Store
-	layout   paths.Layout
-	log      *slog.Logger
-	launcher runner.Launcher
+	store     *store.Store
+	ownsStore bool
+	layout    paths.Layout
+	log       *slog.Logger
+	launcher  runner.Launcher
 
 	// Runtime state guarded by rtMu: live tracked watchers, in-flight
 	// starting/stopping transitions, StatusUnknown safety holds, and shutdown gate.
@@ -71,15 +72,26 @@ type InstanceService struct {
 	deleteRecord  func(ctx context.Context, id string) error
 }
 
-// NewInstanceService builds the service and reconciles persisted statuses against live processes.
+// NewInstanceService builds the service owning its own *store.Store and
+// reconciles persisted statuses against live processes.
 func NewInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger) (*InstanceService, error) {
-	return newInstanceService(db, layout, log, runner.System())
+	return newInstanceServiceWithStore(store.New(db), true, layout, log, runner.System())
+}
+
+// NewInstanceServiceWithStore builds the service backed by a shared *store.Store.
+func NewInstanceServiceWithStore(st *store.Store, layout paths.Layout, log *slog.Logger) (*InstanceService, error) {
+	return newInstanceServiceWithStore(st, false, layout, log, runner.System())
 }
 
 func newInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger, launcher runner.Launcher) (*InstanceService, error) {
+	return newInstanceServiceWithStore(store.New(db), true, layout, log, launcher)
+}
+
+func newInstanceServiceWithStore(st *store.Store, ownsStore bool, layout paths.Layout, log *slog.Logger, launcher runner.Launcher) (*InstanceService, error) {
 	shutCtx, shutCancel := context.WithCancel(context.Background())
 	s := &InstanceService{
-		store:          store.New(db),
+		store:          st,
+		ownsStore:      ownsStore,
 		layout:         layout,
 		log:            log,
 		launcher:       launcher,
@@ -95,7 +107,9 @@ func newInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger, 
 	defer cancel()
 	if err := s.reconcileRuntimeAtStartup(ctx); err != nil {
 		s.shutdownCancel()
-		_ = s.store.Close()
+		if ownsStore {
+			_ = s.store.Close()
+		}
 		return nil, fmt.Errorf("instance service: %w", err)
 	}
 	return s, nil
@@ -120,7 +134,7 @@ func (s *InstanceService) shutdown() error {
 			s.log.Warn("instance service shutdown still waiting for watchers to drain")
 		}
 	}, done)
-	if s.store != nil {
+	if s.ownsStore && s.store != nil {
 		return s.store.Close()
 	}
 	return nil

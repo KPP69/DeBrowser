@@ -20,6 +20,7 @@ import (
 // Chromium Bookmarks files. The two data sets are independent.
 type BookmarkService struct {
 	store     *store.Store
+	ownsStore bool
 	instances *InstanceService
 	log       *slog.Logger
 	Auditor   *logging.System
@@ -29,14 +30,20 @@ type BookmarkService struct {
 	sessOrder []string
 }
 
-// NewBookmarkService creates a BookmarkService backed by db and instances
-// (which provides profile paths and stop-gate locks).
+// NewBookmarkService creates a BookmarkService owning its own *store.Store.
 func NewBookmarkService(db *database.DB, instances *InstanceService, logger *slog.Logger) *BookmarkService {
+	s := NewBookmarkServiceWithStore(store.New(db), instances, logger)
+	s.ownsStore = true
+	return s
+}
+
+// NewBookmarkServiceWithStore creates a BookmarkService backed by a shared *store.Store.
+func NewBookmarkServiceWithStore(st *store.Store, instances *InstanceService, logger *slog.Logger) *BookmarkService {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &BookmarkService{
-		store:     store.New(db),
+		store:     st,
 		instances: instances,
 		log:       logger,
 		sessions:  map[string]*bookmarkSearchSession{},
@@ -657,7 +664,7 @@ func (s *BookmarkService) addLibraryNode(
 
 // shutdown releases cached SQLite prepared statements held by BookmarkService.
 func (s *BookmarkService) shutdown() error {
-	if s.store != nil {
+	if s.ownsStore && s.store != nil {
 		return s.store.Close()
 	}
 	return nil

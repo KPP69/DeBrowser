@@ -35,6 +35,7 @@ import (
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/service"
 	"github.com/KPP69/DeBrowser/internal/singleinstance"
+	"github.com/KPP69/DeBrowser/internal/store"
 )
 
 //go:embed all:frontend/dist
@@ -133,7 +134,9 @@ func run() error {
 	}
 	logSystem.RecordLifecycle("数据库迁移完成", logging.StatusSuccess, nil)
 
+	sharedStore := store.New(db)
 	var shutdownTargets service.ShutdownTargets
+	shutdownTargets.Store = sharedStore
 	servicesShutDown := false
 	defer func() {
 		if !servicesShutDown {
@@ -150,15 +153,15 @@ func run() error {
 	if _, cerr := logSystem.SetCapacityLimit(service.EffectiveLogCapacityBytes(appService)); cerr != nil {
 		logger.Warn("apply log capacity failed", "error", cerr)
 	}
-	instanceService, err := service.NewInstanceService(db, cfg.Layout, logger)
+	instanceService, err := service.NewInstanceServiceWithStore(sharedStore, cfg.Layout, logger)
 	if err != nil {
 		logger.Error("instance service failed", "error", err)
 		return failStart("初始化实例服务失败", err)
 	}
 	shutdownTargets.Instance = instanceService
-	browserService := service.NewBrowserService(db, cfg.Layout, logger)
+	browserService := service.NewBrowserServiceWithStore(sharedStore, cfg.Layout, logger)
 	shutdownTargets.Browser = browserService
-	bookmarkService := service.NewBookmarkService(db, instanceService, logger)
+	bookmarkService := service.NewBookmarkServiceWithStore(sharedStore, instanceService, logger)
 	shutdownTargets.Bookmark = bookmarkService
 
 	appService.Auditor = logSystem
@@ -167,13 +170,13 @@ func run() error {
 	bookmarkService.Auditor = logSystem
 	service.ReportReconciliation(instanceService)
 
-	dataService := service.NewDataService(db, logSystem, appService)
+	dataService := service.NewDataServiceWithStore(db, sharedStore, logSystem, appService)
 	shutdownTargets.Data = dataService
 	syncService := service.NewSyncService(instanceService)
 	syncService.Auditor = logSystem
 	shutdownTargets.Sync = syncService
 
-	proxyService := service.NewProxyService(db, cfg.Layout, logger)
+	proxyService := service.NewProxyServiceWithStore(sharedStore, cfg.Layout, logger)
 	proxyService.Auditor = logSystem
 	shutdownTargets.Proxy = proxyService
 	service.WireProxy(instanceService, proxyService)
