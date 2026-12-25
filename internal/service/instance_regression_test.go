@@ -37,7 +37,7 @@ func TestServiceShutdownDrainsWatchersWithoutDBWrite(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- svc.ServiceShutdown()
+		done <- svc.shutdown()
 	}()
 	select {
 	case err := <-done:
@@ -222,7 +222,7 @@ func TestHoldUnconfirmedDetachWatchRaceNeverWedges(t *testing.T) {
 		if got.Status == model.StatusUnknown {
 			t.Fatalf("iter %d: dead process wedged in StatusUnknown", iter)
 		}
-		_ = svc.ServiceShutdown()
+		_ = svc.shutdown()
 	}
 }
 
@@ -277,7 +277,7 @@ func TestHoldUnconfirmedPersistFailureClearsOnExit(t *testing.T) {
 	if got.Status == model.StatusUnknown {
 		t.Fatal("instance stayed wedged in StatusUnknown after proc.exited closed")
 	}
-	_ = svc.ServiceShutdown()
+	_ = svc.shutdown()
 }
 
 type reconcileRaceLauncher struct {
@@ -361,7 +361,7 @@ func TestReconcileOneConcurrentDoesNotOverwriteActiveWatcher(t *testing.T) {
 	if _, err := svc.store.GetInstanceRuntime(context.Background(), inst.ID); err != nil {
 		t.Fatalf("expected runtime record to remain while watcher is active, got err=%v", err)
 	}
-	_ = svc.ServiceShutdown()
+	_ = svc.shutdown()
 }
 
 // Regression (P2-2): reconcileOne verifyGone and verifyUnknown must never
@@ -435,7 +435,7 @@ func TestReconcileOneDoesNotClobberSessionHoldOrActiveProc(t *testing.T) {
 	if gotMark != 0 {
 		t.Fatalf("verifyUnknown set unverified=%v on active s.procs entry", gotMark)
 	}
-	_ = svc.ServiceShutdown()
+	_ = svc.shutdown()
 }
 
 // Regression (Wave 3): reconcileOne must preserve runtime record and unverified
@@ -538,7 +538,7 @@ func TestReconcileOneTransientDBErrorAndNotFound(t *testing.T) {
 	if _, err := svc.store.GetInstanceRuntime(context.Background(), inst.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expected runtime record to be gone after ErrNotFound cleanup, got err=%v", err)
 	}
-	_ = svc.ServiceShutdown()
+	_ = svc.shutdown()
 }
 
 // Regression (Wave 3): CreateInstance and UpdateInstance reject a deleted kernel
@@ -574,5 +574,5 @@ func TestCreateAndUpdateInstanceRejectDeletedKernel(t *testing.T) {
 	if reloaded.KernelID != "reg-k-keep" {
 		t.Fatalf("UpdateInstance mutated KernelID on failure: got %q, want %q", reloaded.KernelID, "reg-k-keep")
 	}
-	_ = svc.ServiceShutdown()
+	_ = svc.shutdown()
 }

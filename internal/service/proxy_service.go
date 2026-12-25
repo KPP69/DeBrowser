@@ -117,7 +117,7 @@ func NewProxyService(db *database.DB, layout paths.Layout, log *slog.Logger) *Pr
 }
 
 // cancelAndWaitStart cancels any in-flight StartCore via cancelMu (without
-// holding s.mu) and waits for it to exit so StopCore and ServiceShutdown never
+// holding s.mu) and waits for it to exit so StopCore and shutdown never
 // race with a startup running mgr.Start outside s.mu.
 func (s *ProxyService) cancelAndWaitStart() {
 	s.cancelMu.Lock()
@@ -131,9 +131,9 @@ func (s *ProxyService) cancelAndWaitStart() {
 	}
 }
 
-// ServiceShutdown cancels any pending core start and stops the managed Mihomo
+// shutdown cancels any pending core start and stops the managed Mihomo
 // core when DeBrowser exits. User-launched browsers are never touched.
-func (s *ProxyService) ServiceShutdown() error {
+func (s *ProxyService) shutdown() error {
 	s.cancelAndWaitStart()
 	s.mu.Lock()
 	defer s.mu.Unlock()

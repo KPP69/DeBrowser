@@ -100,9 +100,9 @@ func newInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger, 
 	return s, nil
 }
 
-// ServiceShutdown stops all background process-watcher goroutines cleanly.
+// shutdown stops all background process-watcher goroutines cleanly.
 // Running user browsers are never closed.
-func (s *InstanceService) ServiceShutdown() error {
+func (s *InstanceService) shutdown() error {
 	if s.shutdownCancel != nil {
 		s.shutdownCancel()
 	}

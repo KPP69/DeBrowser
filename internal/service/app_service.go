@@ -119,10 +119,12 @@ func (s *AppService) updateSettings(mutate func(*settings.Settings)) (settings.S
 	return next, nil
 }
 
-// ServiceShutdown is called by Wails during shutdown. It deliberately does
-// not close the database: main owns the DB handle and closes it only after
-// all background loops have stopped.
-func (s *AppService) ServiceShutdown() error {
-	s.log.Info("app service shutting down")
+// shutdown logs app service termination. It deliberately does not close the
+// database: main owns the DB handle and closes it only after all background
+// loops and services have stopped.
+func (s *AppService) shutdown() error {
+	if s.log != nil {
+		s.log.Info("app service shutting down")
+	}
 	return nil
 }

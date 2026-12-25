@@ -458,3 +458,72 @@ func TestLifecycleGoroutineLeakRegression(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestRunTickerSurvivesTransientPanicAndLogsToDefaultLogger(t *testing.T) {
+	buf := newSyncLogBuf()
+	SetDefaultLogger(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { SetDefaultLogger(nil) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var attempts atomic.Int32
+	var successes atomic.Int32
+	done := RunTicker(ctx, 5*time.Millisecond, func() {
+		n := attempts.Add(1)
+		if n == 1 || n == 4 {
+			panic("transient ticker error token=leak_secret_12345")
+		}
+		successes.Add(1)
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for successes.Load() < 4 {
+		if time.Now().After(deadline) {
+			t.Fatalf("ticker stopped early after transient panics: attempts=%d successes=%d", attempts.Load(), successes.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunTicker did not exit after cancel")
+	}
+
+	got := buf.String()
+	if !strings.Contains(got, "background goroutine panicked") {
+		t.Fatalf("expected panic record in default logger, got:\n%s", got)
+	}
+	if strings.Contains(got, "leak_secret_12345") {
+		t.Fatalf("ticker panic log leaked secret:\n%s", got)
+	}
+}
+
+func TestRunTickerStopsAfterBoundedConsecutivePanics(t *testing.T) {
+	buf := newSyncLogBuf()
+	SetDefaultLogger(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { SetDefaultLogger(nil) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var attempts atomic.Int32
+	done := RunTicker(ctx, 5*time.Millisecond, func() {
+		attempts.Add(1)
+		panic("persistent boom")
+	})
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunTicker did not stop after consecutive panics")
+	}
+	if got := int(attempts.Load()); got != maxConsecutiveTickerPanics {
+		t.Fatalf("attempts = %d, want %d", got, maxConsecutiveTickerPanics)
+	}
+	if !strings.Contains(buf.String(), "stopped after consecutive panics") {
+		t.Fatalf("expected stop log message, got:\n%s", buf.String())
+	}
+}

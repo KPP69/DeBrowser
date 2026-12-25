@@ -56,9 +56,9 @@ func NewSyncService(instances *InstanceService) *SyncService {
 	return s
 }
 
-// ServiceShutdown tears down any active sync session when DeBrowser exits.
+// shutdown tears down any active sync session when DeBrowser exits.
 // User-launched browser processes are left untouched.
-func (s *SyncService) ServiceShutdown() error {
+func (s *SyncService) shutdown() error {
 	if sess := s.current(); sess != nil {
 		s.teardown(sess, "")
 	}

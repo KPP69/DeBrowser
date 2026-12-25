@@ -14,6 +14,8 @@ import (
 	"context"
 	"io/fs"
 	"log/slog"
+	"math"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -42,6 +44,9 @@ type App struct {
 	window           *application.WebviewWindow
 	cancel           context.CancelFunc
 	loops            []<-chan struct{}
+	taskMu           sync.Mutex
+	tasks            sync.WaitGroup
+	shuttingDown     atomic.Bool
 	log              *slog.Logger
 	frontendReady    atomic.Bool
 	allowClose       atomic.Bool
@@ -98,9 +103,9 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 			WebviewUserDataPath: cfg.Layout.WebView2,
 		},
 		OnShutdown: func() {
-			// Begin draining background work as soon as shutdown
-			// starts; Run completes the wait after Wails returns.
-			cancel()
+			// Gate state emissions and begin draining background work as soon
+			// as shutdown starts; Run completes the wait after Wails returns.
+			a.beginShutdown()
 		},
 	})
 
@@ -114,42 +119,15 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 		URL:              "/",
 	})
 
-	// Close-confirmation handshake: once the frontend has mounted and
-	// signaled readiness, intercept window close attempts and ask the
-	// frontend to show a confirmation modal instead of closing immediately.
-	// If the frontend has not mounted yet or fails to acknowledge the close
-	// prompt within closePromptAckTimeout (e.g. WebView2 crash/reload),
-	// fall back to quitting so the user is never trapped.
+	// Close-confirmation handshake: once the frontend is ready, intercept window
+	// close to show a confirmation modal; fall back to Quit if the frontend never
+	// acks within closePromptAckTimeout so the user is never trapped.
 	a.wails.Event.On(eventFrontendReady, func(_ *application.CustomEvent) {
 		a.frontendReady.Store(true)
 	})
 	a.wails.Event.On(eventClosePromptAck, func(ev *application.CustomEvent) {
-		var ackSeq uint64
 		if ev != nil {
-			switch v := ev.Data.(type) {
-			case float64:
-				if v > 0 {
-					ackSeq = uint64(v)
-				}
-			case int:
-				if v > 0 {
-					ackSeq = uint64(v)
-				}
-			case uint64:
-				ackSeq = v
-			}
-		}
-		if ackSeq == 0 {
-			return
-		}
-		for {
-			cur := a.closePromptAcked.Load()
-			if ackSeq <= cur {
-				return
-			}
-			if a.closePromptAcked.CompareAndSwap(cur, ackSeq) {
-				return
-			}
+			a.recordClosePromptAck(ev.Data)
 		}
 	})
 	a.wails.Event.On(eventConfirmClose, func(_ *application.CustomEvent) {
@@ -159,14 +137,14 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 		a.wails.Quit()
 	})
 	a.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		if a.allowClose.Load() || !a.frontendReady.Load() {
+		if a.allowClose.Load() || !a.frontendReady.Load() || a.shuttingDown.Load() {
 			return
 		}
 		e.Cancel()
 		seq := a.closePromptSeq.Add(1)
 		a.wails.Event.Emit(eventCloseRequested, seq)
-		lifecycle.SafeGo(a.log, "app:focus-window", a.focusWindow)
-		lifecycle.SafeGo(a.log, "app:close-prompt-fallback", func() {
+		a.spawnTracked("app:focus-window", a.focusWindow)
+		a.spawnTracked("app:close-prompt-fallback", func() {
 			timer := time.NewTimer(closePromptAckTimeout)
 			defer timer.Stop()
 			select {
@@ -174,7 +152,7 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 				return
 			case <-timer.C:
 			}
-			if a.closePromptAcked.Load() >= seq || a.allowClose.Load() {
+			if a.shuttingDown.Load() || a.closePromptAcked.Load() >= seq || a.allowClose.Load() {
 				return
 			}
 			a.frontendReady.Store(false)
@@ -185,39 +163,32 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 		})
 	})
 
-	// Emit a fresh status snapshot on the typed event channel every
-	// 10 seconds so the frontend status bar stays live without
-	// polling. The loop stops with the application context.
-	// Push lightweight change signals to the frontend when backend
-	// runtime/proxy/sync state changes so pages refresh immediately
-	// instead of relying on aggressive polling.
 	instanceService.OnStateChange = func() {
-		a.wails.Event.Emit("instances:changed", nil)
+		a.emitLive(func() { a.wails.Event.Emit("instances:changed", nil) })
 	}
 	proxyService.OnStateChange = func() {
-		a.wails.Event.Emit("proxy:changed", nil)
+		a.emitLive(func() { a.wails.Event.Emit("proxy:changed", nil) })
 	}
 	syncService.OnStateChange = func() {
-		a.wails.Event.Emit("sync:changed", nil)
+		a.emitLive(func() { a.wails.Event.Emit("sync:changed", nil) })
 	}
 
 	a.loops = append(a.loops, lifecycle.RunTicker(ctx, 10*time.Second, func() {
-		a.wails.Event.Emit(service.StatusEvent, appService.GetStatus())
+		a.emitLive(func() { a.wails.Event.Emit(service.StatusEvent, appService.GetStatus()) })
 	}))
 
-	// Watch for activation signals from second launches: bring the
-	// existing window to the foreground instead of starting a new
-	// process (see internal/singleinstance).
 	activationFile := cfg.Layout.ActivationFile
 	a.loops = append(a.loops, lifecycle.RunTicker(ctx, 500*time.Millisecond, func() {
-		pending, err := singleinstance.ConsumeActivation(activationFile)
-		if err != nil {
-			log.Debug("activation signal check failed", "error", err)
-			return
-		}
-		if pending {
-			a.focusWindow()
-		}
+		a.emitLive(func() {
+			pending, err := singleinstance.ConsumeActivation(activationFile)
+			if err != nil {
+				log.Debug("activation signal check failed", "error", err)
+				return
+			}
+			if pending {
+				a.focusWindow()
+			}
+		})
 	}))
 
 	log.Info("background loops started", "loops", len(a.loops))
@@ -225,35 +196,126 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 	return a
 }
 
-// focusWindow restores and focuses the main window (best effort).
-func (a *App) focusWindow() {
-	if a.window == nil {
-		return
+func parseClosePromptAck(data any, maxSeq uint64) (uint64, bool) {
+	if maxSeq == 0 || data == nil {
+		return 0, false
 	}
-	if a.window.IsMinimised() {
-		a.window.Restore()
+	var seq uint64
+	switch v := data.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v < 1 || v > float64(uint64(1)<<53) {
+			return 0, false
+		}
+		seq = uint64(v)
+	case int:
+		if v < 1 {
+			return 0, false
+		}
+		seq = uint64(v)
+	case int64:
+		if v < 1 {
+			return 0, false
+		}
+		seq = uint64(v)
+	case uint64:
+		if v < 1 {
+			return 0, false
+		}
+		seq = v
+	default:
+		return 0, false
 	}
-	a.window.Show()
-	a.window.Focus()
+	if seq > maxSeq {
+		return 0, false
+	}
+	return seq, true
 }
 
-// Run runs the application until it exits, then drains every
-// background loop before returning. The drain is UNBOUNDED by
-// design: cancelling the context cannot interrupt a loop callback
-// that is already running (for example a status snapshot reading
-// the database), so returning on a timeout would let main close the
-// database underneath a live reader. Instead, Run logs a warning
-// every 5 seconds while draining and returns only when every loop
-// has provably exited. Both loop callbacks are short, bounded local
-// operations (a status read, a file stat), so in practice the drain
-// completes in milliseconds. Only after Run returns may the caller
-// close the database and other shared resources.
+func (a *App) recordClosePromptAck(data any) bool {
+	ackSeq, ok := parseClosePromptAck(data, a.closePromptSeq.Load())
+	if !ok {
+		return false
+	}
+	for {
+		cur := a.closePromptAcked.Load()
+		if ackSeq <= cur {
+			return false
+		}
+		if a.closePromptAcked.CompareAndSwap(cur, ackSeq) {
+			return true
+		}
+	}
+}
+
+func (a *App) emitLive(fn func()) bool {
+	if a.shuttingDown.Load() || fn == nil {
+		return false
+	}
+	fn()
+	return true
+}
+
+func (a *App) spawnTracked(name string, fn func()) bool {
+	a.taskMu.Lock()
+	if a.shuttingDown.Load() {
+		a.taskMu.Unlock()
+		return false
+	}
+	a.tasks.Add(1)
+	a.taskMu.Unlock()
+	lifecycle.SafeGo(a.log, name, func() {
+		defer a.tasks.Done()
+		fn()
+	})
+	return true
+}
+
+func (a *App) beginShutdown() {
+	a.taskMu.Lock()
+	a.shuttingDown.Store(true)
+	a.taskMu.Unlock()
+	if a.cancel != nil {
+		a.cancel()
+	}
+}
+
+func (a *App) drainBackground() {
+	tasksDone := make(chan struct{})
+	lifecycle.SafeGo(a.log, "app:drain-tasks", func() {
+		a.tasks.Wait()
+		close(tasksDone)
+	})
+	dones := make([]<-chan struct{}, 0, len(a.loops)+1)
+	dones = append(dones, a.loops...)
+	dones = append(dones, tasksDone)
+	lifecycle.WaitForever(5*time.Second, func() {
+		if a.log != nil {
+			a.log.Warn("background loops still draining after 5s; waiting for them to finish before shutdown continues")
+		}
+	}, dones...)
+}
+
+// focusWindow restores and focuses the main window (best effort).
+func (a *App) focusWindow() {
+	a.emitLive(func() {
+		if a.window == nil {
+			return
+		}
+		if a.window.IsMinimised() {
+			a.window.Restore()
+		}
+		a.window.Show()
+		a.window.Focus()
+	})
+}
+
+// Run runs the application until it exits, then drains every background loop
+// and tracked task before returning so main can shut down services and close
+// the database in deterministic order.
 func (a *App) Run() error {
 	err := a.wails.Run()
-	a.cancel()
-	lifecycle.WaitForever(5*time.Second, func() {
-		a.log.Warn("background loops still draining after 5s; waiting for them to finish before shutdown continues")
-	}, a.loops...)
+	a.beginShutdown()
+	a.drainBackground()
 	a.log.Info("background loops stopped")
 	return err
 }

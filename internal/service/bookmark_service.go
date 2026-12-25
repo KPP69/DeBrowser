@@ -597,8 +597,8 @@ func (s *BookmarkService) addLibraryNode(file *chromebookmarks.File, target map[
 	res.Added++
 }
 
-// ServiceShutdown releases cached SQLite prepared statements held by BookmarkService.
-func (s *BookmarkService) ServiceShutdown() error {
+// shutdown releases cached SQLite prepared statements held by BookmarkService.
+func (s *BookmarkService) shutdown() error {
 	if s.store != nil {
 		return s.store.Close()
 	}

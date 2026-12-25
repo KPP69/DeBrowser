@@ -26,10 +26,19 @@ type Config struct {
 	LogLevel string
 }
 
-// Load resolves the configuration: application root, portable layout,
-// and directory creation with a writability check. A root that cannot
-// be written to is a hard error — there is no fallback location.
-func Load(getenv func(string) string) (Config, error) {
+// Parse resolves and validates startup configuration without touching the
+// filesystem. Callers that participate in single-instance locking should call
+// Parse, acquire the lock, and only then call cfg.Layout.Ensure().
+func Parse(getenv func(string) string) (Config, error) {
+	logLevel := "info"
+	if lv := strings.ToLower(strings.TrimSpace(getenv("DEBROWSER_LOG_LEVEL"))); lv != "" {
+		switch lv {
+		case "debug", "info", "warn", "error":
+			logLevel = lv
+		default:
+			return Config{}, fmt.Errorf("invalid DEBROWSER_LOG_LEVEL %q", lv)
+		}
+	}
 	root := strings.TrimSpace(getenv(EnvAppRoot))
 	if root == "" {
 		exeDir, err := paths.ExecutableDir()
@@ -42,17 +51,19 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if err := layout.Ensure(); err != nil {
+	return Config{Layout: layout, LogLevel: logLevel}, nil
+}
+
+// Load parses and validates configuration and then ensures the portable
+// directory layout exists and is writable. Validation always completes before
+// any filesystem writes occur.
+func Load(getenv func(string) string) (Config, error) {
+	cfg, err := Parse(getenv)
+	if err != nil {
 		return Config{}, err
 	}
-	cfg := Config{Layout: layout, LogLevel: "info"}
-	if lv := strings.ToLower(strings.TrimSpace(getenv("DEBROWSER_LOG_LEVEL"))); lv != "" {
-		switch lv {
-		case "debug", "info", "warn", "error":
-			cfg.LogLevel = lv
-		default:
-			return Config{}, fmt.Errorf("invalid DEBROWSER_LOG_LEVEL %q", lv)
-		}
+	if err := cfg.Layout.Ensure(); err != nil {
+		return Config{}, err
 	}
 	return cfg, nil
 }

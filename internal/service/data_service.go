@@ -243,8 +243,8 @@ func dirRegularFileBytes(root string) int64 {
 	return total
 }
 
-// ServiceShutdown releases cached SQLite prepared statements held by DataService.
-func (s *DataService) ServiceShutdown() error {
+// shutdown releases cached SQLite prepared statements held by DataService.
+func (s *DataService) shutdown() error {
 	if s.store != nil {
 		return s.store.Close()
 	}
