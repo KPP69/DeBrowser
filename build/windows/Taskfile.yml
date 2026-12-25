@@ -7,7 +7,6 @@ tasks:
   build:
     summary: Builds DeBrowser for Windows x64
     deps:
-      - task: common:go:mod:tidy
       - task: common:build:frontend
         vars:
           BUILD_FLAGS:
@@ -24,7 +23,7 @@ tasks:
       - go build {{.BUILD_FLAGS}} -o "{{.BIN_DIR}}/{{.APP_NAME}}.exe"
       - cmd: rm -f *.syso
         platforms: [linux, darwin]
-      - cmd: powershell Remove-Item *.syso -ErrorAction SilentlyContinue
+      - cmd: powershell -NoProfile -Command 'Remove-Item *.syso -ErrorAction SilentlyContinue'
         platforms: [windows]
     vars:
       BUILD_FLAGS: '{{if eq .DEV "true"}}-buildvcs=false -gcflags=all="-l"{{else}}-tags production -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui"{{end}}'
