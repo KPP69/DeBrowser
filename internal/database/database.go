@@ -255,7 +255,7 @@ func (db *DB) pendingMigrations(ctx context.Context, migrations []migration) ([]
 	return pending, applied, nil
 }
 
-func (db *DB) applyMigrations(ctx context.Context, migrations []migration) error {
+func (db *DB) applyMigrations(ctx context.Context, migrations []migration) (retErr error) {
 	if _, err := db.sql.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version    INTEGER PRIMARY KEY,
 		name       TEXT NOT NULL,
@@ -291,7 +291,9 @@ func (db *DB) applyMigrations(ctx context.Context, migrations []migration) error
 		return fmt.Errorf("database: disable foreign_keys for migration: %w", err)
 	}
 	defer func() {
-		_, _ = conn.ExecContext(context.Background(), `PRAGMA foreign_keys = ON`)
+		if _, err := conn.ExecContext(context.Background(), `PRAGMA foreign_keys = ON`); err != nil && retErr == nil {
+			retErr = fmt.Errorf("database: restore foreign_keys after migration: %w", err)
+		}
 	}()
 
 	for _, m := range pending {
@@ -328,7 +330,9 @@ func checkForeignKeysTx(ctx context.Context, tx *sql.Tx, m migration) error {
 	if rows.Next() {
 		var tbl, parent string
 		var rowID, fkid sql.NullInt64
-		_ = rows.Scan(&tbl, &rowID, &parent, &fkid)
+		if err := rows.Scan(&tbl, &rowID, &parent, &fkid); err != nil {
+			return fmt.Errorf("database: scan foreign_key_check row after migration %d (%s): %w", m.version, m.name, err)
+		}
 		return fmt.Errorf("database: foreign_key_check failed after migration %d (%s): table=%s parent=%s", m.version, m.name, tbl, parent)
 	}
 	return rows.Err()

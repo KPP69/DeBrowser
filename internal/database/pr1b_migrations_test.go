@@ -79,33 +79,34 @@ func TestPR1B_SnapshotToParameterizedVacuumIntoSpecialPaths(t *testing.T) {
 	}
 }
 
-func TestPR1B_Migration0001To0002UpgradeAndIntegrityConstraints(t *testing.T) {
+func TestPR1B_Baseline0001IntegrityConstraints(t *testing.T) {
 	backupDir := t.TempDir()
-	db, err := OpenWithOptions(filepath.Join(t.TempDir(), "upgrade.db"), Options{BackupDir: backupDir})
+	db, err := OpenWithOptions(filepath.Join(t.TempDir(), "baseline.db"), Options{BackupDir: backupDir})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
 
-	// 1. Apply ONLY 0001_baseline.sql first to simulate an existing production database.
-	allMigs, err := loadMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(allMigs) < 2 {
-		t.Fatalf("expected at least 2 migrations, got %d", len(allMigs))
-	}
-	if err := db.applyMigrations(ctx, allMigs[:1]); err != nil {
-		t.Fatalf("apply 0001: %v", err)
+	// 1. Run Migrate on a fresh database (single squashed 0001_baseline.sql).
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate fresh baseline failed: %v", err)
 	}
 
-	// Seed real populated 0001 rows (including empty kernel_id and orphaned legacy kernel_id).
+	ver, err := db.AppliedVersion(ctx)
+	if err != nil || ver != 1 {
+		t.Fatalf("AppliedVersion = (%d, %v), want (1, nil)", ver, err)
+	}
+	var fkOn int
+	if err := db.SQL().QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fkOn); err != nil || fkOn != 1 {
+		t.Fatalf("PRAGMA foreign_keys after Migrate = (%d, %v), want 1", fkOn, err)
+	}
+
+	// Seed valid baseline rows.
 	seedSQL := []string{
 		`INSERT INTO external_browsers (id, name, executable_path) VALUES ('eb1', 'Chrome', 'C:\Browsers\Chrome\chrome.exe')`,
 		`INSERT INTO browser_instances (id, name, kernel_id, user_data_dir) VALUES ('i1', 'Work', 'eb1', 'profiles/work')`,
-		`INSERT INTO browser_instances (id, name, kernel_id, user_data_dir) VALUES ('i2', 'Unbound', '', 'profiles/unbound')`,
-		`INSERT INTO browser_instances (id, name, kernel_id, user_data_dir) VALUES ('i3', 'OrphanKernel', 'deleted-eb', 'profiles/orphan')`,
+		`INSERT INTO browser_instances (id, name, kernel_id, user_data_dir) VALUES ('i2', 'Unbound', NULL, 'profiles/unbound')`,
 		`INSERT INTO instance_runtime (instance_id, pid, process_created_at) VALUES ('i1', 1234, 99999)`,
 		`UPDATE profile_counter SET next_seq = 7 WHERE id = 1`,
 		`INSERT INTO bookmark_nodes (id, kind, name, url, parent_id) VALUES ('f1', 'folder', 'RootFolder', '', NULL)`,
@@ -121,36 +122,6 @@ func TestPR1B_Migration0001To0002UpgradeAndIntegrityConstraints(t *testing.T) {
 		}
 	}
 
-	// 2. Run full Migrate to upgrade 0001 -> 0002.
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatalf("upgrade 0001->0002 failed: %v", err)
-	}
-
-	// Verify version == 2, pre-migration backup created, foreign_keys restored to 1.
-	ver, err := db.AppliedVersion(ctx)
-	if err != nil || ver != 2 {
-		t.Fatalf("AppliedVersion = (%d, %v), want (2, nil)", ver, err)
-	}
-	backups, err := os.ReadDir(backupDir)
-	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected 1 pre-migration backup, got %d (err=%v)", len(backups), err)
-	}
-	var fkOn int
-	if err := db.SQL().QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fkOn); err != nil || fkOn != 1 {
-		t.Fatalf("PRAGMA foreign_keys after Migrate = (%d, %v), want 1", fkOn, err)
-	}
-
-	// Verify preserved & normalized legacy rows.
-	var k1, k2, k3 sql.NullString
-	if err := db.SQL().QueryRowContext(ctx, `SELECT kernel_id FROM browser_instances WHERE id='i1'`).Scan(&k1); err != nil || !k1.Valid || k1.String != "eb1" {
-		t.Fatalf("i1 kernel_id = %+v, err=%v; want eb1", k1, err)
-	}
-	if err := db.SQL().QueryRowContext(ctx, `SELECT kernel_id FROM browser_instances WHERE id='i2'`).Scan(&k2); err != nil || k2.Valid {
-		t.Fatalf("i2 empty kernel_id not normalized to NULL: %+v, err=%v", k2, err)
-	}
-	if err := db.SQL().QueryRowContext(ctx, `SELECT kernel_id FROM browser_instances WHERE id='i3'`).Scan(&k3); err != nil || k3.Valid {
-		t.Fatalf("i3 orphaned kernel_id not normalized to NULL: %+v, err=%v", k3, err)
-	}
 	var nextSeq int
 	if err := db.SQL().QueryRowContext(ctx, `SELECT next_seq FROM profile_counter WHERE id=1`).Scan(&nextSeq); err != nil || nextSeq != 7 {
 		t.Fatalf("profile_counter.next_seq = %d (err=%v), want 7", nextSeq, err)

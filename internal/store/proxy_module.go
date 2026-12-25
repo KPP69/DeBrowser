@@ -132,7 +132,11 @@ func (s *Store) UpsertProxyBinding(ctx context.Context, b model.InstanceProxyBin
 	if err != nil {
 		return fmt.Errorf("store: upsert proxy binding: %w", err)
 	}
-	if n, err := res.RowsAffected(); err == nil && n > 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: upsert proxy binding rows affected: %w", err)
+	}
+	if n > 0 {
 		return nil
 	}
 	return execWrap(ctx, s.q, "upsert proxy binding",

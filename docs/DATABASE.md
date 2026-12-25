@@ -166,8 +166,7 @@ DeBrowser 书签资源库的树。
 - 每个迁移在自己的事务中运行，并与 `schema_migrations` 的记录同事务：失败不留半应用 schema，重启不重复应用。
 - 已合并的迁移只追加，不修改、不删除；修正以新迁移交付。
 - 当前迁移列表：
-  - `0001_baseline.sql`：正式版初始 8 表 baseline schema。
-  - `0002_integrity_constraints.sql`：全表约束收敛（非空主键/名称、`COLLATE NOCASE` 路径与实例名唯一、可空 `kernel_id` `ON DELETE RESTRICT`、`pid > 0`、`next_seq >= 1`、`bookmark_nodes` 父目录/防环触发器与 `ON DELETE CASCADE`、`instance_proxy_bindings.node_id` 可空 `ON DELETE SET NULL` fail-closed）。
+  - `0001_baseline.sql`：正式版初始 8 表 baseline schema，内置全表完整性约束（非空主键/名称、`COLLATE NOCASE` 路径与实例名唯一、可空 `kernel_id` `ON DELETE RESTRICT`、`pid > 0`、`next_seq >= 1`、`bookmark_nodes` 父目录/防环触发器与 `ON DELETE CASCADE`、`instance_proxy_bindings.node_id` 可空 `ON DELETE SET NULL` fail-closed）。
 - 正式发布后，升级只保证已发布版本之间的兼容；内部测试版本不承诺兼容，测试库可直接删除重建。
 
 ## 5. 迁移前备份
