@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
@@ -11,6 +12,20 @@ import (
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/store"
 )
+
+func bookmarkGroupKey(name, rawURL string) string {
+	b, _ := json.Marshal([]string{"b", name, rawURL})
+	return string(b)
+}
+
+func folderGroupKey(rootKey string, path []string, name string) string {
+	parts := make([]string, 0, 3+len(path))
+	parts = append(parts, "f", rootKey)
+	parts = append(parts, path...)
+	parts = append(parts, name)
+	b, _ := json.Marshal(parts)
+	return string(b)
+}
 
 type bookmarkTarget struct {
 	InstanceID string
@@ -123,7 +138,7 @@ func (s *BookmarkService) searchInstanceBookmarks(query string, kind string) (Bo
 				if q != "" && !strings.Contains(strings.ToLower(b.Name), q) && !strings.Contains(strings.ToLower(b.URL), q) {
 					return
 				}
-				addTarget("b\x00"+b.Name+"\x00"+b.URL, bookmarkTarget{
+				addTarget(bookmarkGroupKey(b.Name, b.URL), bookmarkTarget{
 					InstanceID: inst.ID, RootKey: b.RootKey, NodeID: b.NodeID,
 					ParentID: b.ParentID, Path: b.Path, Name: b.Name, URL: b.URL,
 				})
@@ -133,7 +148,7 @@ func (s *BookmarkService) searchInstanceBookmarks(query string, kind string) (Bo
 				if q != "" && !strings.Contains(strings.ToLower(fl.Name), q) {
 					return
 				}
-				key := "f\x00" + fl.RootKey + "\x00" + strings.Join(fl.Path, "\x00") + "\x00" + fl.Name
+				key := folderGroupKey(fl.RootKey, fl.Path, fl.Name)
 				addTarget(key, bookmarkTarget{
 					InstanceID: inst.ID, RootKey: fl.RootKey, NodeID: fl.NodeID,
 					ParentID: fl.ParentID, Path: fl.Path, Name: fl.Name,
@@ -168,13 +183,31 @@ func countTargetInstances(targets []bookmarkTarget) int {
 	return len(seen)
 }
 
+func isSessionExpired(session *bookmarkSearchSession, now time.Time) bool {
+	return now.Sub(session.CreatedAt) >= searchSessionTTL
+}
+
+func (s *BookmarkService) removeSessionLocked(token string) {
+	delete(s.sessions, token)
+	kept := s.sessOrder[:0]
+	for _, t := range s.sessOrder {
+		if t != token {
+			kept = append(kept, t)
+		}
+	}
+	s.sessOrder = kept
+}
+
 func (s *BookmarkService) rememberSession(token string, session *bookmarkSearchSession) {
 	s.sessMu.Lock()
 	defer s.sessMu.Unlock()
 	now := time.Now()
 	kept := s.sessOrder[:0]
 	for _, t := range s.sessOrder {
-		if old, ok := s.sessions[t]; ok && now.Sub(old.CreatedAt) < searchSessionTTL {
+		if t == token {
+			continue
+		}
+		if old, ok := s.sessions[t]; ok && !isSessionExpired(old, now) {
 			kept = append(kept, t)
 		} else {
 			delete(s.sessions, t)
@@ -192,7 +225,11 @@ func (s *BookmarkService) lookupSession(token string) (*bookmarkSearchSession, e
 	s.sessMu.Lock()
 	defer s.sessMu.Unlock()
 	session, ok := s.sessions[token]
-	if !ok || time.Since(session.CreatedAt) > searchSessionTTL {
+	if !ok {
+		return nil, fmt.Errorf("搜索结果已过期，请重新搜索")
+	}
+	if isSessionExpired(session, time.Now()) {
+		s.removeSessionLocked(token)
 		return nil, fmt.Errorf("搜索结果已过期，请重新搜索")
 	}
 	return session, nil
@@ -202,11 +239,14 @@ func (s *BookmarkService) consumeSession(token string) (*bookmarkSearchSession, 
 	s.sessMu.Lock()
 	defer s.sessMu.Unlock()
 	session, ok := s.sessions[token]
-	if !ok || time.Since(session.CreatedAt) > searchSessionTTL {
-		delete(s.sessions, token)
+	if !ok {
+		s.removeSessionLocked(token)
 		return nil, fmt.Errorf("搜索结果已过期，请重新搜索")
 	}
-	delete(s.sessions, token)
+	s.removeSessionLocked(token)
+	if isSessionExpired(session, time.Now()) {
+		return nil, fmt.Errorf("搜索结果已过期，请重新搜索")
+	}
 	return session, nil
 }
 
@@ -341,9 +381,9 @@ func (s *BookmarkService) applyToInstance(instanceID string, targets []bookmarkT
 		return
 	}
 
-	// Phase 1: locate and verify every target against the freshly loaded file
-	// before mutating anything. Holding direct node references ensures renaming
-	// a selected parent folder cannot invalidate a selected child target.
+	// Phase 1: build an O(N) node index once and verify EVERY target against
+	// the freshly loaded file before mutating anything. Per-instance writes are
+	// strictly all-or-nothing so disk is never partially mutated on failure.
 	type verifiedTarget struct {
 		node   map[string]any
 		parent map[string]any
@@ -353,60 +393,61 @@ func (s *BookmarkService) applyToInstance(instanceID string, targets []bookmarkT
 	if kind == model.BookmarkKindFolder {
 		wantType = "folder"
 	}
+	nodeIdx := loaded.BuildIndex()
 	verified := make([]verifiedTarget, 0, len(targets))
-	failedHere := 0
+	seenNodeIDs := make(map[string]struct{}, len(targets))
 	for _, t := range targets {
-		node, parent, rootKey, path, ok := loaded.Locate(t.NodeID)
-		if !ok || rootKey != t.RootKey || !slices.Equal(path, t.Path) ||
-			chromebookmarks.NameOf(node) != t.Name ||
-			chromebookmarks.TypeOf(node) != wantType ||
-			(kind == model.BookmarkKindBookmark && chromebookmarks.URLOf(node) != t.URL) {
-			failedHere++
+		if _, dup := seenNodeIDs[t.NodeID]; dup {
 			continue
 		}
-		verified = append(verified, verifiedTarget{node: node, parent: parent, depth: len(t.Path)})
+		seenNodeIDs[t.NodeID] = struct{}{}
+		entry, ok := nodeIdx[t.NodeID]
+		if !ok || entry.RootKey != t.RootKey || !slices.Equal(entry.Path, t.Path) ||
+			chromebookmarks.NameOf(entry.Node) != t.Name ||
+			chromebookmarks.TypeOf(entry.Node) != wantType ||
+			(kind == model.BookmarkKindBookmark && chromebookmarks.URLOf(entry.Node) != t.URL) ||
+			(mutate == nil && entry.Parent == nil) {
+			result.FailedInstances++
+			result.FailedNodes += len(targets)
+			return
+		}
+		verified = append(verified, verifiedTarget{node: entry.Node, parent: entry.Parent, depth: len(t.Path)})
 	}
 
 	// Phase 2: apply in-place edits, or delete deepest-first so a selected
 	// subfolder is removed and counted before its selected parent deletes the
-	// remainder of the subtree.
-	changed := false
+	// remainder of the subtree. Any mutation error aborts before Save.
 	applied := 0
 	if mutate != nil {
 		for _, v := range verified {
 			if err := mutate(v.node, kind); err != nil {
-				failedHere++
-				continue
+				result.FailedInstances++
+				result.FailedNodes += len(targets)
+				return
 			}
 			applied++
-			changed = true
 		}
 	} else {
 		sort.SliceStable(verified, func(i, j int) bool { return verified[i].depth > verified[j].depth })
 		for _, v := range verified {
 			count := subtreeNodeCount(v.node)
 			if v.parent == nil || !chromebookmarks.RemoveFromParent(v.parent, v.node) {
-				failedHere++
-				continue
+				result.FailedInstances++
+				result.FailedNodes += len(targets)
+				return
 			}
 			applied += count
-			changed = true
 		}
 	}
-	if changed {
+	if applied > 0 {
 		if err := chromebookmarks.Save(pdir, loaded); err != nil {
 			result.FailedInstances++
-			result.FailedNodes += failedHere + applied
+			result.FailedNodes += applied
 			return
 		}
 		result.AffectedNodes += applied
 	}
-	result.FailedNodes += failedHere
-	if failedHere > 0 {
-		result.FailedInstances++
-	} else {
-		result.UpdatedInstances++
-	}
+	result.UpdatedInstances++
 }
 
 func subtreeNodeCount(node map[string]any) int {

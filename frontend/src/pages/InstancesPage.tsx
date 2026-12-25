@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState } from "react";
-import { TriangleAlert } from "lucide-react";
+import { useEffect, useState } from "react";
 import { InstanceService, ProxyService } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { Instance } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import { useAppStore } from "../stores/useAppStore";
 import { useInstancesData } from "../hooks/useInstancesData";
+import { useKeyedAction } from "../hooks/useAsyncAction";
 import { useProfilePicker } from "../hooks/useProfilePicker";
-import { notifyError, notifySuccess } from "../stores/useNotificationStore";
+import { notifyError, notifySuccess, notifyWarning } from "../stores/useNotificationStore";
 import { notifyBatchResult } from "../lib/batchNotifications";
-import { newOperationId, recordOperationFeedback, runOperation } from "../lib/operations";
+import { newOperationId, recordOperationFeedback } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { toggleSet } from "../lib/seqGuard";
 import {
@@ -28,7 +28,7 @@ import InstanceTable from "../components/instances/InstanceTable";
 import InstancesToolbar from "../components/instances/InstancesToolbar";
 import ProfilePickerDialog from "../components/instances/ProfilePickerDialog";
 import InstanceFormDialog, { EMPTY_FORM, type FormState } from "../components/instances/InstanceFormDialog";
-import { Button, PageShell } from "../components/ui";
+import { AlertBanner, Button, PageShell } from "../components/ui";
 
 type PendingDelete = { instance: Instance; withProfile: boolean } | null;
 
@@ -45,6 +45,7 @@ export default function InstancesPage() {
     browsersError,
     proxyNodes,
     proxyBindings,
+    proxyError,
     loading,
     pollPaused,
     load,
@@ -56,20 +57,15 @@ export default function InstancesPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [formInitial, setFormInitial] = useState<FormState>(EMPTY_FORM);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete>(null);
-  const [busy, setBusy] = useState(false);
-  const formBusyRef = useRef(false);
-  const deleteBusyRef = useRef(false);
-  const batchCreateBusyRef = useRef(false);
-  const [actingIds, setActingIds] = useState<ReadonlySet<string>>(() => new Set());
-  const actingRef = useRef<Set<string>>(new Set());
+  const { pageLock, actingIds, isPageLocked, isRowActing, runPageLock, runRowAction } = useKeyedAction();
+  const busy = pageLock === "form" || pageLock === "delete";
+  const batchBusy = pageLock === "batch";
+  const batchCreateBusy = pageLock === "batchCreate";
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [batchBusy, setBatchBusy] = useState(false);
-  const batchBusyRef = useRef(false);
   const [batchProgress, setBatchProgress] = useState<{ verb: string; done: number; total: number; current: string } | null>(null);
   const [batchDeletePlan, setBatchDeletePlan] = useState<BatchPlanItem[] | null>(null);
   const [batchCreate, setBatchCreate] = useState<BatchCreateState | null>(null);
   const [batchCreateError, setBatchCreateError] = useState<string | null>(null);
-  const [batchCreateBusy, setBatchCreateBusy] = useState(false);
   const picker = useProfilePicker(formOpen);
 
   useEffect(() => {
@@ -80,7 +76,7 @@ export default function InstancesPage() {
   }, [instances]);
 
   const closeForm = () => {
-    if (formBusyRef.current || busy) return;
+    if (isPageLocked()) return;
     setFormOpen(false);
     setEditing(null);
   };
@@ -107,83 +103,77 @@ export default function InstancesPage() {
   };
 
   const handleFormSubmit = async (values: FormState) => {
-    if (formBusyRef.current) return;
-    formBusyRef.current = true;
-    setBusy(true);
-    const opId = newOperationId();
-    const action = values.id ? "instance.update" : "instance.create";
-    try {
-      let savedId = "";
-      if (values.id && editing) {
-        const curFolder = profileFolderOf(editing);
-        const profileAction =
-          values.profileMode === "rename" && values.profileName.trim() !== curFolder
-            ? "rename"
-            : values.profileMode === "swap" && values.profileName
-              ? "swap"
-              : "";
-        await InstanceService.UpdateInstance(opId, {
-          id: values.id,
-          name: values.name.trim(),
-          browserId: values.browserId,
-          sortOrder: editing.sortOrder,
-          profileAction,
-          profileName: profileAction ? values.profileName : "",
-        });
-        notifySuccess(`实例已更新：${values.name}`, { operationId: opId });
-        recordOperationFeedback(opId, true, `实例已更新：${values.name}`, "浏览器实例", action);
-        savedId = values.id;
-      } else {
-        const created = await InstanceService.CreateInstance(opId, {
-          name: values.name.trim(),
-          browserId: values.browserId,
-          profileMode: values.profileMode,
-          profileName: values.profileMode === "default" ? "" : values.profileName,
-        });
-        notifySuccess(`实例已创建：${created.name}`, { operationId: opId });
-        recordOperationFeedback(opId, true, `实例已创建：${created.name}`, "浏览器实例", action);
-        savedId = created.id;
-      }
-      const currentNodeID = proxyBindings.find((b) => b.instanceId === savedId)?.nodeId ?? "";
-      if (savedId && values.proxyNodeId !== currentNodeID) {
-        const bindOpId = newOperationId();
+    await runPageLock(
+      "form",
+      async () => {
+        const opId = newOperationId();
+        const action = values.id ? "instance.update" : "instance.create";
         try {
-          if (values.proxyNodeId === "") await ProxyService.ClearBinding(bindOpId, savedId);
-          else await ProxyService.SetBinding(bindOpId, savedId, values.proxyNodeId);
-          recordOperationFeedback(bindOpId, true, `实例代理已更新：${values.name}`, "代理", "proxy.binding_set");
-        } catch (bindErr) {
-          const message = errText(bindErr);
-          notifyError(`实例已保存，但代理设置失败：${message}`, { operationId: bindOpId, important: true });
-          recordOperationFeedback(bindOpId, false, `实例代理设置失败：${message}`, "代理", "proxy.binding_set");
+          let savedId = "";
+          if (values.id && editing) {
+            const curFolder = profileFolderOf(editing);
+            const profileAction =
+              values.profileMode === "rename" && values.profileName.trim() !== curFolder
+                ? "rename"
+                : values.profileMode === "swap" && values.profileName
+                  ? "swap"
+                  : "";
+            await InstanceService.UpdateInstance(opId, {
+              id: values.id,
+              name: values.name.trim(),
+              browserId: values.browserId,
+              sortOrder: editing.sortOrder,
+              profileAction,
+              profileName: profileAction ? values.profileName : "",
+            });
+            notifySuccess(`实例已更新：${values.name}`, { operationId: opId });
+            recordOperationFeedback(opId, true, `实例已更新：${values.name}`, "浏览器实例", action);
+            savedId = values.id;
+          } else {
+            const created = await InstanceService.CreateInstance(opId, {
+              name: values.name.trim(),
+              browserId: values.browserId,
+              profileMode: values.profileMode,
+              profileName: values.profileMode === "default" ? "" : values.profileName,
+            });
+            notifySuccess(`实例已创建：${created.name}`, { operationId: opId });
+            recordOperationFeedback(opId, true, `实例已创建：${created.name}`, "浏览器实例", action);
+            savedId = created.id;
+          }
+          const initialNodeID = values.id ? formInitial.proxyNodeId : "";
+          if (savedId && values.proxyNodeId !== initialNodeID) {
+            const bindOpId = newOperationId();
+            try {
+              if (values.proxyNodeId === "") await ProxyService.ClearBinding(bindOpId, savedId);
+              else await ProxyService.SetBinding(bindOpId, savedId, values.proxyNodeId);
+              recordOperationFeedback(bindOpId, true, `实例代理已更新：${values.name}`, "代理", "proxy.binding_set");
+            } catch (bindErr) {
+              const message = errText(bindErr);
+              notifyError(`实例已保存，但代理设置失败：${message}`, { operationId: bindOpId, important: true });
+              recordOperationFeedback(bindOpId, false, `实例代理设置失败：${message}`, "代理", "proxy.binding_set");
+            }
+          }
+          setFormOpen(false);
+          setEditing(null);
+          await refresh();
+        } catch (err) {
+          const message = errText(err);
+          notifyError(`保存实例失败：${message}`, { operationId: opId, important: true });
+          recordOperationFeedback(opId, false, `保存实例失败：${message}`, "浏览器实例", action);
         }
-      }
-      setFormOpen(false);
-      setEditing(null);
-      await refresh();
-    } catch (err) {
-      const message = errText(err);
-      notifyError(`保存实例失败：${message}`, { operationId: opId, important: true });
-      recordOperationFeedback(opId, false, `保存实例失败：${message}`, "浏览器实例", action);
-    } finally {
-      formBusyRef.current = false;
-      setBusy(false);
-    }
+      },
+      { conflictRowId: values.id, onConflict: () => notifyWarning("该实例正在执行操作，请稍后再试", { important: true }) },
+    );
   };
 
   const runAction = async (inst: Instance, kind: "start" | "stop") => {
-    if (batchBusyRef.current || actingRef.current.has(inst.id)) return;
-    await runOperation(
+    await runRowAction(
+      inst.id,
       {
         module: "浏览器实例",
         action: kind === "start" ? "instance.start" : "instance.stop",
         errorPrefix: `${kind === "start" ? "启动" : "关闭"}实例失败：`,
-        onStart: () => {
-          actingRef.current.add(inst.id);
-          setActingIds(new Set(actingRef.current));
-        },
         onFinally: async () => {
-          actingRef.current.delete(inst.id);
-          setActingIds(new Set(actingRef.current));
           await refreshInstances();
         },
       },
@@ -199,76 +189,79 @@ export default function InstancesPage() {
   };
 
   const confirmDelete = () => {
-    if (!pendingDelete || deleteBusyRef.current || batchBusyRef.current) return;
-    deleteBusyRef.current = true;
+    if (!pendingDelete) return;
     const { instance, withProfile } = pendingDelete;
-    return runOperation(
-      {
-        module: "浏览器实例",
-        action: withProfile ? "instance.delete_with_profile" : "instance.delete",
-        errorPrefix: "删除实例失败：",
-        onStart: () => setBusy(true),
-        onSuccess: async () => {
+    return runPageLock(
+      "delete",
+      async () => {
+        const opId = newOperationId();
+        const action = withProfile ? "instance.delete_with_profile" : "instance.delete";
+        try {
+          let message: string;
+          if (withProfile) {
+            await InstanceService.DeleteInstanceAndProfile(opId, instance.id);
+            message = `实例及其实例文件已删除：${instance.name}`;
+          } else {
+            await InstanceService.DeleteInstance(opId, instance.id);
+            message = `实例已删除（实例文件保留）：${instance.name}`;
+          }
+          notifySuccess(message, { operationId: opId });
+          recordOperationFeedback(opId, true, message, "浏览器实例", action);
           setPendingDelete(null);
           await refresh();
-        },
-        onFinally: () => {
-          deleteBusyRef.current = false;
-          setBusy(false);
-        },
-      },
-      async (opId) => {
-        if (withProfile) {
-          await InstanceService.DeleteInstanceAndProfile(opId, instance.id);
-          return `实例及其实例文件已删除：${instance.name}`;
+        } catch (err) {
+          const message = `删除实例失败：${errText(err)}`;
+          notifyError(message, { operationId: opId, important: true });
+          recordOperationFeedback(opId, false, message, "浏览器实例", action);
         }
-        await InstanceService.DeleteInstance(opId, instance.id);
-        return `实例已删除（实例文件保留）：${instance.name}`;
       },
+      { conflictRowId: instance.id, onConflict: () => notifyWarning("该实例正在执行操作，请稍后再试", { important: true }) },
     );
   };
 
   const executeBatch = async (action: BatchAction, plan: BatchPlanItem[]) => {
-    if (batchBusyRef.current) return;
-    batchBusyRef.current = true;
-    setBatchBusy(true);
-    const verb = BATCH_VERB[action];
-    const okNames: string[] = [];
-    const failed: { name: string; reason: string }[] = [];
-    const failedIds: string[] = [];
-    const skipped = plan.filter((p) => !p.run).map((p) => ({ name: p.name, reason: p.reason }));
-    const items = plan.filter((p) => p.run);
-    try {
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i];
-        if (actingRef.current.has(item.id)) {
-          skipped.push({ name: item.name, reason: "正在执行单行操作" });
-          continue;
+    await runPageLock("batch", async () => {
+      const batchOpId = newOperationId();
+      const verb = BATCH_VERB[action];
+      const okNames: string[] = [];
+      const failed: { name: string; reason: string }[] = [];
+      const failedIds: string[] = [];
+      const skipped = plan.filter((p) => !p.run).map((p) => ({ name: p.name, reason: p.reason }));
+      const items = plan.filter((p) => p.run);
+      try {
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          if (isRowActing(item.id)) {
+            skipped.push({ name: item.name, reason: "正在执行单行操作" });
+            continue;
+          }
+          setBatchProgress({ verb, done: i, total: items.length, current: item.name });
+          const opId = newOperationId();
+          try {
+            if (action === "start") await InstanceService.StartInstance(opId, item.id);
+            else if (action === "stop") await InstanceService.StopInstance(opId, item.id);
+            else await InstanceService.DeleteInstance(opId, item.id);
+            okNames.push(item.name);
+            const doneMsg = action === "delete" ? `实例已删除（实例文件保留）：${item.name}` : `实例已${verb}：${item.name}`;
+            recordOperationFeedback(opId, true, doneMsg, "浏览器实例", BATCH_OP_ACTION[action]);
+          } catch (err) {
+            const message = errText(err);
+            failed.push({ name: item.name, reason: message });
+            failedIds.push(item.id);
+            recordOperationFeedback(opId, false, `${verb}实例失败：${message}`, "浏览器实例", BATCH_OP_ACTION[action]);
+          }
         }
-        setBatchProgress({ verb, done: i, total: items.length, current: item.name });
-        const opId = newOperationId();
-        try {
-          if (action === "start") await InstanceService.StartInstance(opId, item.id);
-          else if (action === "stop") await InstanceService.StopInstance(opId, item.id);
-          else await InstanceService.DeleteInstance(opId, item.id);
-          okNames.push(item.name);
-          const doneMsg = action === "delete" ? `实例已删除（实例文件保留）：${item.name}` : `实例已${verb}：${item.name}`;
-          recordOperationFeedback(opId, true, doneMsg, "浏览器实例", BATCH_OP_ACTION[action]);
-        } catch (err) {
-          const message = errText(err);
-          failed.push({ name: item.name, reason: message });
-          failedIds.push(item.id);
-          recordOperationFeedback(opId, false, `${verb}实例失败：${message}`, "浏览器实例", BATCH_OP_ACTION[action]);
-        }
+        await refreshInstances();
+        setSelectedIds(new Set(failedIds));
+        notifyBatchResult(`批量${verb}完成`, okNames, skipped, failed, {
+          operationId: batchOpId,
+          module: "浏览器实例",
+          action: BATCH_OP_ACTION[action],
+        });
+      } finally {
+        setBatchProgress(null);
       }
-      await refreshInstances();
-      setSelectedIds(new Set(failedIds));
-      notifyBatchResult(`批量${verb}完成`, okNames, skipped, failed);
-    } finally {
-      batchBusyRef.current = false;
-      setBatchProgress(null);
-      setBatchBusy(false);
-    }
+    });
   };
 
   const runBatch = (action: BatchAction) => {
@@ -281,7 +274,7 @@ export default function InstancesPage() {
   };
 
   const submitBatchCreate = async () => {
-    if (!batchCreate || batchCreateBusyRef.current) return;
+    if (!batchCreate) return;
     if (!browsersLoaded) {
       setBatchCreateError("内核列表尚未加载完成，无法创建。请等待加载完成或重新加载页面。");
       return;
@@ -290,48 +283,56 @@ export default function InstancesPage() {
       setBatchCreateError("请选择实例内核。");
       return;
     }
-    batchCreateBusyRef.current = true;
-    setBatchCreateBusy(true);
-    try {
-      const fresh = await InstanceService.ListInstances();
-      const plan = planBatchCreate(batchCreate.prefix, Number(batchCreate.count), new Set((fresh ?? []).map((i) => i.name)));
-      if (!plan.ok) {
-        setBatchCreateError(plan.error);
-        return;
-      }
-      const okNames: string[] = [];
-      const failed: { name: string; reason: string }[] = [];
-      for (const name of plan.names) {
-        const opId = newOperationId();
-        try {
-          const created = await InstanceService.CreateInstance(opId, {
-            name,
-            browserId: batchCreate.browserId,
-            profileMode: "default",
-            profileName: "",
-          });
-          okNames.push(created.name);
-          recordOperationFeedback(opId, true, `实例已创建：${created.name}`, "浏览器实例", "instance.create");
-        } catch (err) {
-          const message = errText(err);
-          failed.push({ name, reason: message });
-          recordOperationFeedback(opId, false, `创建实例失败：${message}`, "浏览器实例", "instance.create");
+    await runPageLock("batchCreate", async () => {
+      const batchOpId = newOperationId();
+      try {
+        const fresh = await InstanceService.ListInstances();
+        const plan = planBatchCreate(batchCreate.prefix, Number(batchCreate.count), new Set((fresh ?? []).map((i) => i.name)));
+        if (!plan.ok) {
+          setBatchCreateError(plan.error);
+          return;
         }
+        const okNames: string[] = [];
+        const failed: { name: string; reason: string }[] = [];
+        for (const name of plan.names) {
+          const opId = newOperationId();
+          try {
+            const created = await InstanceService.CreateInstance(opId, {
+              name,
+              browserId: batchCreate.browserId,
+              profileMode: "default",
+              profileName: "",
+            });
+            okNames.push(created.name);
+            recordOperationFeedback(opId, true, `实例已创建：${created.name}`, "浏览器实例", "instance.create");
+          } catch (err) {
+            const message = errText(err);
+            failed.push({ name, reason: message });
+            recordOperationFeedback(opId, false, `创建实例失败：${message}`, "浏览器实例", "instance.create");
+          }
+        }
+        const allFailed = okNames.length === 0 && failed.length > 0;
+        if (allFailed) {
+          setBatchCreateError(`批量创建失败（${failed.length} 个均未成功）：${failed[0].reason}`);
+        } else {
+          setBatchCreate(null);
+          setBatchCreateError(null);
+        }
+        await refresh();
+        notifyBatchResult(allFailed ? "批量创建失败" : "批量创建完成", okNames, [], failed, {
+          operationId: batchOpId,
+          module: "浏览器实例",
+          action: "instance.batch_create",
+        });
+      } catch (err) {
+        setBatchCreateError(errText(err));
       }
-      setBatchCreate(null);
-      await refresh();
-      notifyBatchResult("批量创建完成", okNames, [], failed);
-    } catch (err) {
-      setBatchCreateError(errText(err));
-    } finally {
-      batchCreateBusyRef.current = false;
-      setBatchCreateBusy(false);
-    }
+    });
   };
 
   const allSelected = displayInstances.length > 0 && displayInstances.every((i) => selectedIds.has(i.id));
   const selectionSummary = summarizeBatchSelection(displayInstances, selectedIds);
-  const closeBatchCreate = () => { if (!batchCreateBusyRef.current && !batchCreateBusy) setBatchCreate(null); };
+  const closeBatchCreate = () => { if (!isPageLocked() && !batchCreateBusy) setBatchCreate(null); };
 
   return (
     <PageShell variant="standard">
@@ -351,13 +352,28 @@ export default function InstancesPage() {
       />
 
       {browsersError && (
-        <div role="alert" className="flex shrink-0 items-center gap-2 rounded-lg border border-(--danger-border) bg-(--danger-bg) px-3 py-2 text-sm text-(--danger)">
-          <TriangleAlert size={16} className="shrink-0" aria-hidden="true" />
-          <span className="min-w-0 flex-1">内核列表加载失败：{browsersError}。保存功能已暂停，以免误清除实例的内核关联。</span>
-          <Button variant="secondary" size="sm" onClick={() => void load()}>
-            重新加载
-          </Button>
-        </div>
+        <AlertBanner
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void load()}>
+              重新加载
+            </Button>
+          }
+        >
+          内核列表加载失败：{browsersError}。保存功能已暂停，以免误清除实例的内核关联。
+        </AlertBanner>
+      )}
+
+      {proxyError && (
+        <AlertBanner
+          tone="warn"
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void refresh()}>
+              重试
+            </Button>
+          }
+        >
+          {proxyError}。代理节点或绑定信息可能不完整。
+        </AlertBanner>
       )}
 
       <InstanceTable
@@ -396,7 +412,7 @@ export default function InstancesPage() {
           onOpenProfilePicker={(cur) => void picker.openProfilePicker(cur)}
           onClearProfileNote={() => picker.setProfileNote(null)}
           onNavigate={(page) => {
-            if (formBusyRef.current || busy) return;
+            if (isPageLocked()) return;
             setFormOpen(false);
             setEditing(null);
             setPage(page);

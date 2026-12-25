@@ -126,6 +126,7 @@ DeBrowser 采用模块化单体：单个 Go 二进制内嵌 React 前端，通�
 
 全站通用控件收口于 `frontend/src/components/ui/`（原语清单与本文档由 `internal/archcheck` 保持同步）：
 
+- `AlertBanner.tsx`：统一的告警横幅原语（危险/警告语义、图标与可选右侧重试动作）。
 - `Button.tsx`：统一按钮尺寸、禁用态与语义变体（常规、柔和高亮、柔和危险、图标按钮及弹窗专用实心主/危按钮）。
 - `PageShell.tsx`：双变体（`workspace` / `standard`，含 `scrollable`）一级页面外壳与 `SurfaceCard` 卡片容器。
 - `SegmentedControl.tsx`：分段切换控件。
@@ -151,9 +152,9 @@ DeBrowser 采用模块化单体：单个 Go 二进制内嵌 React 前端，通�
 
 `main.go` 启动顺序固定，确保任一前置失败都能尽早干净退出：
 
-1. `config`/`paths` 从可执行文件目录解析便携布局并探测可写性；不可写时直接报错中止，绝不回退到 `%AppData%`。
+1. `config`/`paths` 从可执行文件目录只读解析便携布局，绝不回退到 `%AppData%`。
 2. `singleinstance` 取得 `data/app.lock`（OS 仲裁，崩溃自动释放）；重复启动仅写 `data/activate.request` 唤醒已有窗口后直接退出，不碰日志与数据库。
-3. `logging` 在单实例锁之后、数据库与服务之前打开，确保后续初始化故障可记录。
+3. 取得单实例锁后执行 `Layout.Ensure` 校验可写性并创建受管目录，再打开 `logging`，确保后续初始化故障可记录。
 4. `database` 打开 SQLite 并应用待执行迁移；升级前先执行经验证的备份。
 5. 按依赖顺序构建服务：`AppService` → `InstanceService`（重启对账）→ `BrowserService` → `BookmarkService` → `DataService` → `SyncService` → `ProxyService`（经 `service.WireProxy` 接线代理端口查询钩子）。
 6. `app` 组装 Wails 并启动 `lifecycle` 治理的后台循环（状态事件 10 秒、激活监视 500 毫秒）。

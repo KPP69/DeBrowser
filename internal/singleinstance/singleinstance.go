@@ -35,6 +35,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/KPP69/DeBrowser/internal/winfs"
 )
 
 // ErrAlreadyRunning is returned (wrapped in *AlreadyRunningError)
@@ -69,8 +71,13 @@ type Lock struct {
 }
 
 // Acquire takes the single-instance lock at lockFile, or returns an
-// *AlreadyRunningError naming the current holder.
+// *AlreadyRunningError naming the current holder. It creates only the lock
+// file's parent directory if needed, avoiding broader layout side effects
+// before ownership is established.
 func Acquire(lockFile string) (*Lock, error) {
+	if err := os.MkdirAll(filepath.Dir(lockFile), 0o750); err != nil {
+		return nil, fmt.Errorf("singleinstance: prepare lock directory: %w", err)
+	}
 	f, err := os.OpenFile(lockFile, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("singleinstance: open lock file: %w", err)
@@ -140,7 +147,7 @@ func SignalActivation(activationFile string) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("singleinstance: write activation signal: %w", err)
 	}
-	if err := os.Rename(tmp, activationFile); err != nil {
+	if err := winfs.RenameWithRetry(tmp, activationFile); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("singleinstance: publish activation signal: %w", err)
 	}
@@ -148,16 +155,15 @@ func SignalActivation(activationFile string) error {
 }
 
 // ConsumeActivation reports whether an activation signal is pending,
-// removing it so each signal is handled exactly once.
+// removing it atomically so each signal is handled at most once without a
+// Stat-then-Remove race.
 func ConsumeActivation(activationFile string) (bool, error) {
-	if _, err := os.Stat(activationFile); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("singleinstance: stat activation signal: %w", err)
+	err := os.Remove(activationFile)
+	if err == nil {
+		return true, nil
 	}
-	if err := os.Remove(activationFile); err != nil {
-		return false, fmt.Errorf("singleinstance: consume activation signal: %w", err)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
 	}
-	return true, nil
+	return false, fmt.Errorf("singleinstance: consume activation signal: %w", err)
 }

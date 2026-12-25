@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import { BookmarkService } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { BookmarkNode } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
-import { newOperationId, recordOperationFeedback, runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard, toggleSet } from "../lib/seqGuard";
-import { notifyError, notifySuccess, notifyWarning } from "../stores/useNotificationStore";
+import { notifyError, notifyWarning } from "../stores/useNotificationStore";
+import { useExclusiveAction } from "../hooks/useAsyncAction";
 import { buildTree, descendantIds, folderOptions, searchVisibleIds, selectionScope, siblingIds, visibleRows } from "./bookmarksLogic";
 import SyncDialog from "./BookmarksPageSync";
 import BookmarkTree from "../components/bookmarks/BookmarkTree";
@@ -18,7 +18,7 @@ import { ErrorState, LoadingState, PageShell, SurfaceCard } from "../components/
 export default function BookmarksPage() {
   const [nodes, setNodes] = useState<BookmarkNode[]>([]);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState<string | null>(null);
+  const action = useExclusiveAction();
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [libQuery, setLibQuery] = useState("");
@@ -30,7 +30,6 @@ export default function BookmarksPage() {
   const [dragId, setDragId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const loadedRef = useRef(false);
-  const modalBusyRef = useRef(false);
   const reloadGuard = useRef(createSeqGuard()).current;
 
   const reload = useCallback(async (onFail?: (message: string) => void): Promise<boolean> => {
@@ -64,35 +63,11 @@ export default function BookmarksPage() {
   useEffect(() => { void reload((msg) => notifyError("加载书签失败：" + msg)); }, [reload]);
   useEffect(() => () => reloadGuard.invalidate(), [reloadGuard]);
 
-  const runBusyRef = useRef(false);
-  const run = async (key: string, action: string, fn: (opId: string) => Promise<string | void>) => {
-    if (runBusyRef.current || modalBusyRef.current) return false;
-    runBusyRef.current = true;
-    try {
-      return await runOperation({ module: "书签管理", action, onStart: () => setBusy(key), onFinally: () => setBusy(null) }, fn);
-    } finally {
-      runBusyRef.current = false;
-    }
-  };
+  const run = (key: string, act: string, fn: (opId: string) => Promise<string | void>) =>
+    action.run(key, { module: "书签管理", action: act }, fn);
 
-  const runModal = async (key: string, action: string, fn: (opId: string) => Promise<string>) => {
-    if (modalBusyRef.current || runBusyRef.current) return;
-    modalBusyRef.current = true;
-    setBusy(key);
-    const opId = newOperationId();
-    try {
-      const msg = await fn(opId);
-      notifySuccess(msg, { operationId: opId });
-      recordOperationFeedback(opId, true, msg, "书签管理", action);
-    } catch (e) {
-      const message = errText(e);
-      recordOperationFeedback(opId, false, `${action}失败：${message}`, "书签管理", action);
-      throw new Error(message);
-    } finally {
-      modalBusyRef.current = false;
-      setBusy(null);
-    }
-  };
+  const runModal = (key: string, act: string, fn: (opId: string) => Promise<string>) =>
+    action.runModal(key, { module: "书签管理", action: act }, fn);
 
   const tree = useMemo(() => buildTree(nodes), [nodes]);
   const searchSet = useMemo(() => searchVisibleIds(nodes, libQuery), [nodes, libQuery]);
@@ -105,10 +80,14 @@ export default function BookmarksPage() {
   const editExcludedFolderIds = useMemo(() => (editNode ? descendantIds(nodes, editNode.id) : null), [nodes, editNode]);
 
   const onDropRow = async (target: { id: string; kind: string; name: string; parentId?: string | null }, position: "before" | "into" | "after") => {
-    if (runBusyRef.current || modalBusyRef.current || busy) { setDragId(null); return; }
+    if (action.isBusy()) { setDragId(null); return; }
     const dragged = nodes.find((n) => n.id === dragId);
     setDragId(null);
     if (!dragged || dragged.id === target.id) return;
+    const destParentId = position === "into" && target.kind === "folder" ? target.id : (target.parentId ?? null);
+    if (dragged.kind === "folder" && destParentId && descendantIds(nodes, dragged.id).has(destParentId)) {
+      return;
+    }
     await run("drag", "拖动调整", async (opId) => {
       if (position === "into" && target.kind === "folder") {
         await BookmarkService.UpdateLibraryNode(opId, { id: dragged.id, name: dragged.name, url: dragged.url, parentId: target.id });
@@ -149,7 +128,7 @@ export default function BookmarksPage() {
     <PageShell variant="workspace">
       <BookmarksToolbar
         editMode={editMode}
-        busy={busy !== null}
+        busy={action.busy}
         selectedCount={selected.size}
         scope={scope}
         deleteArmed={deleteArmed}
@@ -188,11 +167,12 @@ export default function BookmarksPage() {
                 selected={selected}
                 collapsed={collapsed}
                 editMode={editMode}
-                busy={busy !== null}
+                busy={action.busy}
                 onToggleSelect={(id) => { setDeleteArmed(false); setSelected((p) => toggleSet(p, id)); }}
                 onToggleCollapse={(id) => setCollapsed((p) => toggleSet(p, id))}
                 onEdit={(id) => { const full = nodes.find((n) => n.id === id); if (full) setEditNode(full); }}
                 onDragStart={setDragId}
+                onDragEnd={() => setDragId(null)}
                 onDrop={(target, pos) => void onDropRow(target, pos)}
               />
             )}
@@ -203,7 +183,7 @@ export default function BookmarksPage() {
       {createOpen && (
         <CreateBookmarkDialog
           folders={folders}
-          busy={busy !== null}
+          busy={action.busy}
           onClose={() => setCreateOpen(false)}
           onSubmit={async (input) => {
             await runModal("create", "新建书签资源", async (opId) => {
@@ -220,7 +200,7 @@ export default function BookmarksPage() {
         <EditBookmarkDialog
           node={editNode}
           folders={editExcludedFolderIds ? folders.filter((f) => !editExcludedFolderIds.has(f.id)) : folders}
-          busy={busy !== null}
+          busy={action.busy}
           onClose={() => setEditNode(null)}
           onSubmit={async (input) => {
             await runModal("edit", "编辑书签资源", async (opId) => {

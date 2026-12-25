@@ -66,3 +66,42 @@ func TestLoadFailsOnUnwritableRoot(t *testing.T) {
 		t.Fatal("Load succeeded despite an unusable application root")
 	}
 }
+
+func TestParseHasZeroFilesystemSideEffects(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "not-created-yet")
+	cfg, err := Parse(envWithRoot(root))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.Layout.Root != root {
+		t.Fatalf("root = %q, want %q", cfg.Layout.Root, root)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("Parse created filesystem state at %q (stat err=%v)", root, err)
+	}
+}
+
+func TestLoadRejectsBadLogLevelBeforeFilesystemWrites(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "should-not-exist")
+	env := func(key string) string {
+		switch key {
+		case EnvAppRoot:
+			return root
+		case "DEBROWSER_LOG_LEVEL":
+			return "verbose"
+		}
+		return ""
+	}
+	if _, err := Load(env); err == nil {
+		t.Fatal("Load accepted invalid DEBROWSER_LOG_LEVEL")
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("Load created directories before validating DEBROWSER_LOG_LEVEL: %v", err)
+	}
+}
+
+func TestParseRejectsRelativeAppRoot(t *testing.T) {
+	if _, err := Parse(envWithRoot("relative-root")); err == nil {
+		t.Fatal("Parse accepted relative DEBROWSER_APP_ROOT")
+	}
+}

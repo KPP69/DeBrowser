@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/KPP69/DeBrowser/internal/model"
+	"github.com/KPP69/DeBrowser/internal/winfs"
 )
 
 func (s *InstanceService) validateProfileName(name string) error {
@@ -63,9 +64,10 @@ func (s *InstanceService) diskProfileFolders() (map[string]string, error) {
 			continue
 		}
 		info, err := e.Info()
-		// Skip non-directories, symlinks, and Windows reparse points (fail-closed).
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 ||
-			isReparsePoint(filepath.Join(s.layout.Profiles, name)) {
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if reparse, rerr := winfs.IsReparsePoint(filepath.Join(s.layout.Profiles, name)); rerr != nil || reparse {
 			continue
 		}
 		out[foldName(name)] = name
@@ -161,7 +163,7 @@ func (s *InstanceService) availableProfiles(c context.Context) ([]model.ProfileD
 			continue
 		}
 		absPath := filepath.Join(s.layout.Profiles, name)
-		if profileLocked(absPath) {
+		if winfs.ProfileLocked(absPath) {
 			continue
 		}
 		out = append(out, model.ProfileDirInfo{Name: name, Path: absPath})

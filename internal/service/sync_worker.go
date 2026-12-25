@@ -2,12 +2,16 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/cdp"
 	"github.com/KPP69/DeBrowser/internal/lifecycle"
+	"github.com/KPP69/DeBrowser/internal/logging"
 )
 
 // syncQueue is one follower's bounded event queue with tail coalescing for
@@ -121,9 +125,17 @@ func (q *syncQueue) len() int {
 	return q.count
 }
 
+type heldKey struct {
+	key  string
+	code string
+	vk   int
+}
+
 type targetInputs struct {
-	keys    map[string]bool
+	keys    map[string]heldKey
 	buttons int
+	lastX   float64
+	lastY   float64
 }
 
 type targetCreation struct {
@@ -132,14 +144,18 @@ type targetCreation struct {
 	err    error
 }
 
-// followerWorker owns one follower's CDP connection, page tracker,
-// master->follower target mapping, bounded queue, and single serial dispatcher.
+// followerWorker owns one follower's CDP connection, immutable connect-time
+// identity, page tracker, master->follower target mapping, bounded queue, and
+// single serial dispatcher.
 type followerWorker struct {
-	id     string
-	client *cdp.Client
-	track  *pageTracker
+	id       string
+	identity SyncRuntimeInfo
+	client   *cdp.Client
+	track    *pageTracker
+	log      *slog.Logger
 
 	queue    *syncQueue
+	minEpoch atomic.Uint64
 	control  chan struct{}
 	stopCh   chan struct{}
 	loopDone chan struct{}
@@ -229,6 +245,37 @@ func (w *followerWorker) requestPurgeAndRelease() {
 func (w *followerWorker) clearPending() { w.queue.clear() }
 
 func (w *followerWorker) clearPendingNonClose() { w.queue.clearNonClose() }
+
+func (w *followerWorker) advanceEpochAndPurge(epoch uint64) {
+	if epoch > 0 {
+		for {
+			cur := w.minEpoch.Load()
+			if epoch <= cur || w.minEpoch.CompareAndSwap(cur, epoch) {
+				break
+			}
+		}
+	}
+	w.requestPurgeAndRelease()
+}
+
+func (w *followerWorker) advanceEpochAndClear(epoch uint64) {
+	if epoch > 0 {
+		for {
+			cur := w.minEpoch.Load()
+			if epoch <= cur || w.minEpoch.CompareAndSwap(cur, epoch) {
+				break
+			}
+		}
+	}
+	w.clearPendingNonClose()
+}
+
+func (w *followerWorker) isStaleEvent(ev PageEvent) bool {
+	if ev.Kind == "targetclosed" || ev.Kind == "release" || ev.Epoch == 0 {
+		return false
+	}
+	return ev.Epoch < w.minEpoch.Load()
+}
 
 func (w *followerWorker) recordPendingClose(masterTarget string) {
 	if masterTarget == "" {
@@ -322,6 +369,27 @@ func (w *followerWorker) dropMapping(masterTarget string) {
 	w.mu.Unlock()
 }
 
+// forgetFollowerTarget removes any reverse mapping pointing to follower target
+// ft and clears its tracked input state when ft is destroyed or closed.
+func (w *followerWorker) forgetFollowerTarget(ft string) {
+	w.mu.Lock()
+	for mt, mapped := range w.mapping {
+		if mapped == ft {
+			delete(w.mapping, mt)
+		}
+	}
+	delete(w.inputs, ft)
+	w.mu.Unlock()
+}
+
+// clearFollowerInputs clears tracked held keys and buttons for ft without
+// dropping the master->follower tab mapping (used on in-place navigate/reload).
+func (w *followerWorker) clearFollowerInputs(ft string) {
+	w.mu.Lock()
+	delete(w.inputs, ft)
+	w.mu.Unlock()
+}
+
 // closeTargetBestEffort uses an independent short-lived context so cleanup of
 // half-created targets still completes even when the caller's ctx is canceled.
 func (w *followerWorker) closeTargetBestEffort(targetID string, forget bool) {
@@ -383,10 +451,6 @@ func (w *followerWorker) createTarget(ctx context.Context, url string) (string, 
 	defer cancel()
 	if err := w.track.Attach(actx, targetID); err != nil {
 		w.closeTargetBestEffort(targetID, false)
-		return "", err
-	}
-	if err := w.track.WaitReady(actx, targetID); err != nil {
-		w.closeTargetBestEffort(targetID, true)
 		return "", err
 	}
 	return targetID, nil
@@ -464,6 +528,9 @@ func (w *followerWorker) dispatchLoop(ctx context.Context) {
 			}
 		default:
 		}
+		if w.isStaleEvent(ev) {
+			continue
+		}
 		w.dispatch(ctx, ev)
 	}
 }
@@ -472,17 +539,33 @@ func (w *followerWorker) dispatch(ctx context.Context, ev PageEvent) {
 	if w.isFailed() && ev.Kind != "targetclosed" {
 		return
 	}
+	if w.isStaleEvent(ev) {
+		return
+	}
 	// targetclosed uses an independent context so tab teardown still reaches
 	// the follower even after the session ctx has been canceled.
 	parentCtx := ctx
+	timeout := 3 * time.Second
 	if ev.Kind == "targetclosed" {
 		parentCtx = context.Background()
+	} else if ev.Kind == "targetcreated" {
+		timeout = 10 * time.Second
 	}
-	cctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
+	cctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 	switch ev.Kind {
 	case "targetcreated":
-		_, _ = w.ensureTarget(cctx, ev.Source, ev.Text)
+		if _, err := w.ensureTarget(cctx, ev.Source, ev.Text); err != nil && ctx.Err() == nil {
+			logger := w.log
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.Warn("创建跟随实例标签页失败",
+				"follower", w.id,
+				"error", logging.ScrubErrorText(err.Error()),
+			)
+			w.markFailed("创建跟随实例标签页失败")
+		}
 	case "targetclosed":
 		w.closeMappedTarget(cctx, ev.Source)
 	case "targetactivated":
@@ -490,11 +573,13 @@ func (w *followerWorker) dispatch(ctx context.Context, ev PageEvent) {
 			_, _ = w.client.Call(cctx, "", "Target.activateTarget", targetIDParam{TargetID: ft})
 		}
 	case "navigate":
-		if _, sid, ok := w.sessionFor(ev.Source); ok {
+		if ft, sid, ok := w.sessionFor(ev.Source); ok {
+			w.clearFollowerInputs(ft)
 			_, _ = w.client.Call(cctx, sid, "Page.navigate", urlParam{URL: ev.Text})
 		}
 	case "reload":
-		if _, sid, ok := w.sessionFor(ev.Source); ok {
+		if ft, sid, ok := w.sessionFor(ev.Source); ok {
+			w.clearFollowerInputs(ft)
 			_, _ = w.client.Call(cctx, sid, "Page.reload", nil)
 		}
 	case "release":
@@ -510,8 +595,18 @@ func (w *followerWorker) closeMappedTarget(ctx context.Context, masterTarget str
 		return
 	}
 	w.releaseTargetInputs(ctx, ft)
-	_, _ = w.client.Call(ctx, "", "Target.closeTarget", targetIDParam{TargetID: ft})
+	raw, err := w.client.Call(ctx, "", "Target.closeTarget", targetIDParam{TargetID: ft})
+	if err != nil {
+		return
+	}
+	var res struct {
+		Success bool `json:"success"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil || !res.Success {
+		return
+	}
 	w.dropMapping(masterTarget)
+	w.forgetFollowerTarget(ft)
 	w.track.Forget(ft)
 }
 
@@ -591,9 +686,6 @@ func (w *followerWorker) initTargets(ctx context.Context, master []pageTargetInf
 		}
 		actx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		err := w.track.Attach(actx, ft)
-		if err == nil {
-			err = w.track.WaitReady(actx, ft)
-		}
 		cancel()
 		if err != nil {
 			return cleanup(fmt.Errorf("接入跟随实例已有标签失败：%w", err))
@@ -618,35 +710,87 @@ func (w *followerWorker) initTargets(ctx context.Context, master []pageTargetInf
 func (w *followerWorker) inputsLocked(ft string) *targetInputs {
 	st, ok := w.inputs[ft]
 	if !ok {
-		st = &targetInputs{keys: map[string]bool{}}
+		st = &targetInputs{keys: map[string]heldKey{}}
 		w.inputs[ft] = st
 	}
 	return st
 }
 
+func (w *followerWorker) pruneEmptyInputsLocked(ft string) {
+	if st := w.inputs[ft]; st != nil && len(st.keys) == 0 && st.buttons == 0 {
+		delete(w.inputs, ft)
+	}
+}
+
+func (w *followerWorker) notePointerPos(ft string, x, y float64) {
+	w.mu.Lock()
+	if st := w.inputs[ft]; st != nil {
+		st.lastX, st.lastY = x, y
+	}
+	w.mu.Unlock()
+}
+
 // recordButton tracks pressed mouse buttons in a 5-bit mask; indices outside
 // [0, 5) are ignored to match cdpMouseButtons and prevent out-of-range shifts.
-func (w *followerWorker) recordButton(ft string, button int, down bool) {
+func (w *followerWorker) recordButton(ft string, button int, down bool, x, y float64) {
 	if button < 0 || button >= 5 {
 		return
 	}
 	w.mu.Lock()
 	if down {
-		w.inputsLocked(ft).buttons |= 1 << uint(button)
+		st := w.inputsLocked(ft)
+		st.buttons |= 1 << uint(button)
+		st.lastX, st.lastY = x, y
 	} else if st := w.inputs[ft]; st != nil {
 		st.buttons &^= 1 << uint(button)
+		st.lastX, st.lastY = x, y
+		w.pruneEmptyInputsLocked(ft)
 	}
 	w.mu.Unlock()
 }
 
-func (w *followerWorker) recordKey(ft, code string, down bool) {
+func keyLedgerID(key, code string) string {
+	if code != "" {
+		return code
+	}
+	return "key:" + key
+}
+
+func (w *followerWorker) recordKey(ft, key, code string, vk int, down bool) {
+	id := keyLedgerID(key, code)
 	w.mu.Lock()
 	if down {
-		w.inputsLocked(ft).keys[code] = true
+		w.inputsLocked(ft).keys[id] = heldKey{key: key, code: code, vk: vk}
 	} else if st := w.inputs[ft]; st != nil {
-		delete(st.keys, code)
+		delete(st.keys, id)
+		w.pruneEmptyInputsLocked(ft)
 	}
 	w.mu.Unlock()
+}
+
+func (w *followerWorker) heldKeyOf(ft, key, code string) (heldKey, bool) {
+	id := keyLedgerID(key, code)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if st := w.inputs[ft]; st != nil {
+		hk, ok := st.keys[id]
+		return hk, ok
+	}
+	return heldKey{}, false
+}
+
+func (w *followerWorker) isTargetDead(ft string) bool {
+	if _, ok := w.track.Session(ft); !ok {
+		return true
+	}
+	if w.client != nil {
+		select {
+		case <-w.client.Done():
+			return true
+		default:
+		}
+	}
+	return false
 }
 
 // Typed CDP parameter payloads avoid per-event map[string]any allocations.
@@ -712,9 +856,47 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 		} else if ev.Kind == "pointerup" {
 			p.Type, p.ClickCount = "mouseReleased", 1
 		}
-		_, _ = w.client.Call(ctx, sid, "Input.dispatchMouseEvent", p)
-		if ev.Kind != "pointermove" {
-			w.recordButton(ft, ev.Button, ev.Kind == "pointerdown")
+		_, err := w.client.Call(ctx, sid, "Input.dispatchMouseEvent", p)
+		switch ev.Kind {
+		case "pointermove":
+			w.notePointerPos(ft, x, y)
+		case "pointerdown":
+			if err == nil {
+				w.recordButton(ft, ev.Button, true, x, y)
+			}
+		case "pointerup":
+			if err == nil || w.isTargetDead(ft) {
+				w.recordButton(ft, ev.Button, false, x, y)
+			}
+		}
+	case "pointercancel":
+		x, y := w.scale(ev.X, ev.Y)
+		w.notePointerPos(ft, x, y)
+		w.mu.Lock()
+		buttons := 0
+		if st := w.inputs[ft]; st != nil {
+			buttons = st.buttons
+		}
+		w.mu.Unlock()
+		if ev.Button >= 0 && ev.Button < 5 && ev.Button != 2 {
+			buttons |= 1 << uint(ev.Button)
+		}
+		for b := 0; b < 5; b++ {
+			if buttons&(1<<uint(b)) == 0 || b == 2 {
+				continue
+			}
+			_, err := w.client.Call(ctx, sid, "Input.dispatchMouseEvent", mouseEventParam{
+				Type:       "mouseReleased",
+				X:          x,
+				Y:          y,
+				Button:     cdpMouseButton(b),
+				Buttons:    0,
+				Modifiers:  ev.Modifiers(),
+				ClickCount: 1,
+			})
+			if err == nil || w.isTargetDead(ft) {
+				w.recordButton(ft, b, false, x, y)
+			}
 		}
 	case "wheel":
 		x, y := w.scale(ev.X, ev.Y)
@@ -722,11 +904,28 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 			Type: "mouseWheel", X: x, Y: y, DeltaX: ev.DeltaX, DeltaY: ev.DeltaY, Modifiers: ev.Modifiers(),
 		})
 	case "keydown", "keyup":
-		if ev.Composing {
-			return // IME composition text is committed via compositionend/input
-		}
 		if ev.Code == "ContextMenu" {
 			return // menu key opens native context menu on follower
+		}
+		key := ev.Key
+		vk := vkForKey(ev)
+		if ev.Composing {
+			if ev.Kind == "keydown" {
+				return // IME composition keydown is not forwarded
+			}
+			// A key pressed before IME composition started (isComposing=false)
+			// may receive its keyup with isComposing=true (Windows TSF). Still
+			// dispatch keyUp and clear the ledger if the key is currently held.
+			held, ok := w.heldKeyOf(ft, ev.Key, ev.Code)
+			if !ok {
+				return
+			}
+			if key == "" || key == "Process" {
+				key = held.key
+			}
+			if vk == 0 {
+				vk = held.vk
+			}
 		}
 		// Key events omit text intentionally: characters are inserted once via
 		// Input.insertText on input/compositionend events.
@@ -734,16 +933,22 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 		if ev.Kind == "keyup" {
 			typ = "keyUp"
 		}
-		_, _ = w.client.Call(ctx, sid, "Input.dispatchKeyEvent", keyEventParam{
+		_, err := w.client.Call(ctx, sid, "Input.dispatchKeyEvent", keyEventParam{
 			Type:                  typ,
-			Key:                   ev.Key,
+			Key:                   key,
 			Code:                  ev.Code,
-			WindowsVirtualKeyCode: vkForKey(ev),
+			WindowsVirtualKeyCode: vk,
 			Modifiers:             ev.Modifiers(),
 			IsKeypad:              ev.Location == 3,
 			AutoRepeat:            ev.Repeat,
 		})
-		w.recordKey(ft, ev.Code, ev.Kind == "keydown")
+		if ev.Kind == "keydown" {
+			if err == nil {
+				w.recordKey(ft, key, ev.Code, vk, true)
+			}
+		} else if err == nil || w.isTargetDead(ft) {
+			w.recordKey(ft, key, ev.Code, vk, false)
+		}
 	case "input", "compositionend":
 		if ev.Text != "" {
 			_, _ = w.client.Call(ctx, sid, "Input.insertText", insertTextParam{Text: ev.Text})
@@ -752,9 +957,9 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 }
 
 func (w *followerWorker) releaseTargetInputs(ctx context.Context, ft string) {
-	// Check an already-expired deadline-bearing context BEFORE consuming
-	// w.inputs[ft], so a subsequent drainPendingCloses releaseAllInputs call
-	// with a fresh teardown budget still finds and releases held keys/buttons.
+	// Check an already-expired deadline-bearing context BEFORE dispatching so a
+	// subsequent drainPendingCloses releaseAllInputs call with a fresh teardown
+	// budget still finds and releases held keys/buttons.
 	var (
 		cctx   context.Context
 		cancel context.CancelFunc
@@ -772,27 +977,74 @@ func (w *followerWorker) releaseTargetInputs(ctx context.Context, ft string) {
 		cctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
 	}
 	defer cancel()
+
 	w.mu.Lock()
 	st := w.inputs[ft]
-	delete(w.inputs, ft)
-	w.mu.Unlock()
 	if st == nil || (len(st.keys) == 0 && st.buttons == 0) {
+		delete(w.inputs, ft)
+		w.mu.Unlock()
 		return
 	}
+	keys := make(map[string]heldKey, len(st.keys))
+	for code, hk := range st.keys {
+		keys[code] = hk
+	}
+	buttons := st.buttons
+	lastX, lastY := st.lastX, st.lastY
+	w.mu.Unlock()
+
 	sid, ok := w.track.Session(ft)
 	if !ok {
+		w.mu.Lock()
+		delete(w.inputs, ft)
+		w.mu.Unlock()
 		return
 	}
-	for code := range st.keys {
-		_, _ = w.client.Call(cctx, sid, "Input.dispatchKeyEvent", keyEventParam{
-			Type: "keyUp", Code: code, WindowsVirtualKeyCode: vkForCode(code),
+	for ledgerKey, hk := range keys {
+		if cctx.Err() != nil {
+			break
+		}
+		vk := hk.vk
+		if vk == 0 {
+			vk = vkForCode(hk.code)
+		}
+		_, err := w.client.Call(cctx, sid, "Input.dispatchKeyEvent", keyEventParam{
+			Type:                  "keyUp",
+			Key:                   hk.key,
+			Code:                  hk.code,
+			WindowsVirtualKeyCode: vk,
 		})
+		if err == nil {
+			w.mu.Lock()
+			if cur := w.inputs[ft]; cur != nil {
+				delete(cur.keys, ledgerKey)
+				w.pruneEmptyInputsLocked(ft)
+			}
+			w.mu.Unlock()
+		}
 	}
 	for b := 0; b < 5; b++ {
-		if st.buttons&(1<<uint(b)) != 0 {
-			_, _ = w.client.Call(cctx, sid, "Input.dispatchMouseEvent", mouseEventParam{
-				Type: "mouseReleased", Button: cdpMouseButton(b), Buttons: 0,
-			})
+		if buttons&(1<<uint(b)) == 0 {
+			continue
+		}
+		if cctx.Err() != nil {
+			break
+		}
+		_, err := w.client.Call(cctx, sid, "Input.dispatchMouseEvent", mouseEventParam{
+			Type:       "mouseReleased",
+			X:          lastX,
+			Y:          lastY,
+			Button:     cdpMouseButton(b),
+			Buttons:    0,
+			ClickCount: 1,
+		})
+		if err == nil {
+			w.mu.Lock()
+			if cur := w.inputs[ft]; cur != nil {
+				cur.buttons &^= 1 << uint(b)
+				w.pruneEmptyInputsLocked(ft)
+			}
+			w.mu.Unlock()
 		}
 	}
 }

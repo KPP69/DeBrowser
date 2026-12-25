@@ -101,3 +101,18 @@ func TestLogCapacityRoundTripAndLegacyFile(t *testing.T) {
 		t.Fatal("huge capacity validated")
 	}
 }
+
+func TestLoadStripsUTF8BOM(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	raw := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"theme":"warm","logCapacityBytes":2097152}`+"\n")...)
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(file)
+	if err != nil {
+		t.Fatalf("Load with UTF-8 BOM failed: %v", err)
+	}
+	if got.Theme != ThemeWarm || got.LogCapacityBytes != 2<<20 {
+		t.Fatalf("unexpected loaded settings: %+v", got)
+	}
+}

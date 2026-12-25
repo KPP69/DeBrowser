@@ -83,19 +83,37 @@ func ListMonitors() ([]Monitor, error) { return listMonitors() }
 // ListProcessWindows returns the visible top-level windows owned by pid.
 func ListProcessWindows(pid int) ([]WindowInfo, error) { return listProcessWindows(pid) }
 
-// PlanWindowMirror decides how a follower window mirrors the master while
-// keeping workspace (WINDOWPLACEMENT) and screen (SetWindowPos) coordinates apart:
-// master minimized is a no-op; both normal mirrors masterScreen non-activating;
-// any state change applies master's full Placement.
-func PlanWindowMirror(master Placement, masterScreen Rect, follower Placement) (screen *Rect, placement *Placement) {
+// PlanWindowMirror decides how a follower window mirrors the master without
+// clobbering the follower's tiled position or NormalRect:
+//   - master minimized is a no-op;
+//   - both normal mirrors size only (masterScreen.Width, masterScreen.Height)
+//     at followerScreen's current (X, Y), returning nil when size already matches;
+//   - any state transition (maximize/restore) mirrors ShowCmd only while
+//     preserving the follower's own NormalRect, MinPosition, MaxPosition, and Flags.
+func PlanWindowMirror(master Placement, masterScreen Rect, follower Placement, followerScreen Rect) (screen *Rect, placement *Placement) {
 	if master.ShowCmd == ShowMinimized {
 		return nil, nil
 	}
 	if master.ShowCmd == ShowNormal && follower.ShowCmd == ShowNormal {
-		r := masterScreen
+		if masterScreen.Width <= 0 || masterScreen.Height <= 0 {
+			return nil, nil
+		}
+		if followerScreen.Width == masterScreen.Width && followerScreen.Height == masterScreen.Height {
+			return nil, nil
+		}
+		r := Rect{
+			X:      followerScreen.X,
+			Y:      followerScreen.Y,
+			Width:  masterScreen.Width,
+			Height: masterScreen.Height,
+		}
 		return &r, nil
 	}
-	p := master
+	if master.ShowCmd == follower.ShowCmd {
+		return nil, nil
+	}
+	p := follower
+	p.ShowCmd = master.ShowCmd
 	return nil, &p
 }
 

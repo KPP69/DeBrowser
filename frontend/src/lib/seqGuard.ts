@@ -54,25 +54,36 @@ export function createExclusiveGuard(): ExclusiveGuard {
   };
 }
 
+export type LayerKind = "dialog" | "popover";
+
 export interface LayerStack {
-  push(entry: object): void;
+  push(entry: object, kind?: LayerKind): void;
   remove(entry: object): void;
   isTop(entry: object): boolean;
+  isTopOfKind(entry: object, kind: LayerKind): boolean;
   size(): number;
 }
 
 export function createLayerStack(): LayerStack {
-  const stack: object[] = [];
+  const stack: Array<{ entry: object; kind: LayerKind }> = [];
   return {
-    push(entry) {
-      stack.push(entry);
+    push(entry, kind: LayerKind = "dialog") {
+      stack.push({ entry, kind });
     },
     remove(entry) {
-      const i = stack.indexOf(entry);
+      const i = stack.findIndex((item) => item.entry === entry);
       if (i >= 0) stack.splice(i, 1);
     },
     isTop(entry) {
-      return stack.length > 0 && stack[stack.length - 1] === entry;
+      return stack.length > 0 && stack[stack.length - 1].entry === entry;
+    },
+    isTopOfKind(entry, kind) {
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i].kind === kind) {
+          return stack[i].entry === entry;
+        }
+      }
+      return false;
     },
     size: () => stack.length,
   };

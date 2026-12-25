@@ -68,6 +68,9 @@ type Process interface {
 	// error and the process is left running: this package never
 	// force-kills.
 	CloseGracefully(timeout time.Duration) error
+	// Close detaches tracking and releases OS handles/watcher resources without
+	// terminating the process. Safe to call more than once.
+	Close() error
 }
 
 // Launcher starts and re-attaches browser main processes.

@@ -26,6 +26,25 @@ export function subscribeEvent(eventName: string, handler: (data?: unknown) => v
 }
 
 /**
+ * Subscribe to a typed Wails custom event safely; preserves generated payload
+ * types while guarding against runtime errors outside the WebView.
+ */
+export function subscribeTypedEvent<K extends keyof Events.CustomEvents>(
+  eventName: K,
+  handler: (data: Events.CustomEvents[K]) => void,
+): () => void {
+  try {
+    return Events.On(eventName, (event) => {
+      if (event?.data !== undefined) {
+        handler(event.data as Events.CustomEvents[K]);
+      }
+    });
+  } catch {
+    return () => {};
+  }
+}
+
+/**
  * Emit a custom event to the Wails backend safely. Resolves to true when
  * dispatched without error, or false if the transport rejects or is unavailable.
  */

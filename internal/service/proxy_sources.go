@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,50 +13,35 @@ import (
 
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/store"
+	"github.com/KPP69/DeBrowser/internal/winfs"
 )
 
 const proxyMaxSourceBytes = 32 << 20
 
+// readBoundedSourceFile opens and reads path fail-closed via winfs.OpenRegularNoReparse
+// so symlinks, Windows junctions, ancestor reparse points, non-regular files,
+// and oversized files are rejected without Lstat->Open TOCTOU.
 func readBoundedSourceFile(path string, maxBytes int64) ([]byte, error) {
-	info, err := os.Lstat(path)
+	data, err := winfs.OpenRegularNoReparse(path, maxBytes)
 	if err != nil {
-		return nil, fmt.Errorf("读取文件失败：%w", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("拒绝读取符号链接文件")
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("只能导入普通配置文件")
-	}
-	if info.Size() > maxBytes {
-		return nil, fmt.Errorf("选择的文件过大（上限 %d MB）", maxBytes>>20)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("读取文件失败：%w", err)
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("读取文件失败：%w", err)
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("只能导入普通配置文件")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("读取文件失败：%w", err)
+		switch {
+		case errors.Is(err, winfs.ErrReparsePoint):
+			return nil, fmt.Errorf("拒绝读取符号链接文件")
+		case errors.Is(err, winfs.ErrNotRegularFile):
+			return nil, fmt.Errorf("只能导入普通配置文件")
+		case errors.Is(err, winfs.ErrFileTooLarge):
+			return nil, fmt.Errorf("选择的文件过大（上限 %d MB）", maxBytes>>20)
+		default:
+			return nil, fmt.Errorf("读取文件失败：%w", err)
+		}
 	}
 	if len(data) == 0 {
 		return nil, fmt.Errorf("选择的文件为空")
 	}
-	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("选择的文件过大（上限 %d MB）", maxBytes>>20)
-	}
 	return data, nil
 }
 
-func (s *ProxyService) insertSourceLocked(ctx context.Context, src model.ProxySource, nodes []parsedNode) error {
+func (s *ProxyService) insertSourceTx(ctx context.Context, src model.ProxySource, nodes []parsedNode) error {
 	return s.store.WithTx(ctx, func(tx *store.Store) error {
 		if err := tx.CreateProxySource(ctx, src); err != nil {
 			return err
@@ -128,7 +112,7 @@ func (s *ProxyService) addSubscriptionSource(name, rawURL string) (SourceView, e
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return SourceView{}, fmt.Errorf("订阅地址无效，请填写完整的 http/https 地址")
 	}
-	dctx, dcancel := context.WithTimeout(context.Background(), 45*time.Second)
+	dctx, dcancel := context.WithTimeout(s.shutdownCtx, 45*time.Second)
 	data, err := s.fetchSubscription(dctx, rawURL)
 	dcancel()
 	if err != nil {
@@ -145,13 +129,10 @@ func (s *ProxyService) addSubscriptionSource(name, rawURL string) (SourceView, e
 	src := model.ProxySource{ID: id, Name: name, Kind: model.ProxySourceKindSubscription, SubscriptionURL: rawURL}
 	ctx, cancel := proxyDBCtx()
 	defer cancel()
-	s.mu.Lock()
-	if err := s.insertSourceLocked(ctx, src, nodes); err != nil {
-		s.mu.Unlock()
+	if err := s.insertSourceTx(ctx, src, nodes); err != nil {
 		return SourceView{}, err
 	}
-	err = s.reloadLocked(ctx)
-	s.mu.Unlock()
+	err = s.markDesiredAndReload(ctx)
 	s.notifyStateChange()
 	if err != nil {
 		return SourceView{}, err
@@ -189,23 +170,21 @@ func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 			s.notifyStateChange()
 		}
 	}()
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := os.MkdirAll(s.sourcesDir(), 0o750); err != nil {
 		return SourceView{}, err
 	}
 	fileName := id + ".yaml"
 	filePath := filepath.Join(s.sourcesDir(), fileName)
-	if err := writeFileAtomic(filePath, data, 0o600); err != nil {
+	if err := winfs.WritePrivateFileAtomic(filePath, data); err != nil {
 		return SourceView{}, fmt.Errorf("保存配置文件副本失败：%w", err)
 	}
 	src := model.ProxySource{ID: id, Name: name, Kind: model.ProxySourceKindFile, FileName: fileName}
-	if err := s.insertSourceLocked(ctx, src, nodes); err != nil {
+	if err := s.insertSourceTx(ctx, src, nodes); err != nil {
 		_ = os.Remove(filePath)
 		return SourceView{}, err
 	}
 	changed = true
-	if err := s.reloadLocked(ctx); err != nil {
+	if err := s.markDesiredAndReload(ctx); err != nil {
 		return SourceView{}, err
 	}
 	return SourceView{ID: id, Name: name, Kind: src.Kind, NodeCount: len(nodes)}, nil
@@ -229,6 +208,33 @@ func (s *ProxyService) ReimportFileSource(operationID, id string) (SourceView, e
 	return view, err
 }
 
+// boundInstancesForSource returns instance IDs currently bound to any node
+// belonging to sourceID.
+func boundInstancesForSource(ctx context.Context, st *store.Store, sourceID string) ([]string, error) {
+	nodes, err := st.ListProxyNodesOfSource(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	if len(nodes) == 0 {
+		return nil, nil
+	}
+	nodeSet := make(map[string]struct{}, len(nodes))
+	for _, n := range nodes {
+		nodeSet[n.ID] = struct{}{}
+	}
+	bindings, err := st.ListProxyBindings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, b := range bindings {
+		if _, ok := nodeSet[b.NodeID]; ok {
+			ids = append(ids, b.InstanceID)
+		}
+	}
+	return ids, nil
+}
+
 func (s *ProxyService) commitReplacedNodes(src model.ProxySource, nodes []parsedNode, afterReplace func()) (SourceView, error) {
 	ctx, cancel := proxyDBCtx()
 	defer cancel()
@@ -238,16 +244,34 @@ func (s *ProxyService) commitReplacedNodes(src model.ProxySource, nodes []parsed
 			s.notifyStateChange()
 		}
 	}()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.replaceNodesLocked(ctx, src.ID, nodes); err != nil {
+
+	affected, err := boundInstancesForSource(ctx, s.store, src.ID)
+	if err != nil {
 		return SourceView{}, err
 	}
-	changed = true
-	if afterReplace != nil {
-		afterReplace()
+	lockedSet := make(map[string]struct{}, len(affected))
+	for _, id := range affected {
+		lockedSet[id] = struct{}{}
 	}
-	if err := s.reloadLocked(ctx); err != nil {
+
+	run := func() error {
+		if err := s.replaceNodesTx(ctx, src.ID, nodes, lockedSet); err != nil {
+			return err
+		}
+		changed = true
+		if afterReplace != nil {
+			afterReplace()
+		}
+		return s.markDesiredAndReload(ctx)
+	}
+
+	if s.withInstancesAtRest != nil && len(affected) > 0 {
+		if err := s.withInstancesAtRest(ctx, affected, "更新代理配置", func([]model.Instance) error {
+			return run()
+		}); err != nil {
+			return SourceView{}, err
+		}
+	} else if err := run(); err != nil {
 		return SourceView{}, err
 	}
 	return SourceView{ID: src.ID, Name: src.Name, Kind: src.Kind, NodeCount: len(nodes)}, nil
@@ -272,7 +296,7 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 	return s.commitReplacedNodes(src, nodes, func() {
 		if isSafeSourceFileName(src.FileName) {
 			if err := os.MkdirAll(s.sourcesDir(), 0o750); err == nil {
-				if err := writeFileAtomic(filepath.Join(s.sourcesDir(), src.FileName), data, 0o600); err != nil {
+				if err := winfs.WritePrivateFileAtomic(filepath.Join(s.sourcesDir(), src.FileName), data); err != nil {
 					s.warnLog("proxy: refresh source file copy", "source", id, "error", err)
 				}
 			}
@@ -293,7 +317,7 @@ func (s *ProxyService) refreshSource(id string) (SourceView, error) {
 	if src.SubscriptionURL == "" {
 		return SourceView{}, fmt.Errorf("订阅地址缺失，无法刷新")
 	}
-	dctx, dcancel := context.WithTimeout(context.Background(), 45*time.Second)
+	dctx, dcancel := context.WithTimeout(s.shutdownCtx, 45*time.Second)
 	data, err := s.fetchSubscription(dctx, src.SubscriptionURL)
 	dcancel()
 	if err != nil {
@@ -306,11 +330,28 @@ func (s *ProxyService) refreshSource(id string) (SourceView, error) {
 	return s.commitReplacedNodes(src, nodes, nil)
 }
 
-// replaceNodesLocked reconciles one source's nodes in a single transaction
-// under s.mu. Matching by name preserves existing node IDs (and thus instance
-// bindings); removed nodes are deleted and their bindings cascade away.
-func (s *ProxyService) replaceNodesLocked(ctx context.Context, sourceID string, nodes []parsedNode) error {
+// replaceNodesTx reconciles one source's nodes in a single transaction,
+// re-verifying the source still exists (preventing RefreshSource vs DeleteSource
+// race) and rejecting concurrent newly-bound unlocked instances.
+func (s *ProxyService) replaceNodesTx(ctx context.Context, sourceID string, nodes []parsedNode, lockedSet map[string]struct{}) error {
 	return s.store.WithTx(ctx, func(tx *store.Store) error {
+		if _, err := tx.GetProxySource(ctx, sourceID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return fmt.Errorf("配置不存在")
+			}
+			return err
+		}
+		if s.withInstancesAtRest != nil {
+			nowBound, err := boundInstancesForSource(ctx, tx, sourceID)
+			if err != nil {
+				return err
+			}
+			for _, id := range nowBound {
+				if _, ok := lockedSet[id]; !ok {
+					return fmt.Errorf("更新期间有新实例绑定到此配置，请重试")
+				}
+			}
+		}
 		existing, err := tx.ListProxyNodesOfSource(ctx, sourceID)
 		if err != nil {
 			return err
@@ -373,28 +414,64 @@ func (s *ProxyService) deleteSource(id string) error {
 	if err != nil {
 		return fmt.Errorf("配置不存在")
 	}
+	affected, err := boundInstancesForSource(ctx, s.store, id)
+	if err != nil {
+		return err
+	}
+	lockedSet := make(map[string]struct{}, len(affected))
+	for _, instID := range affected {
+		lockedSet[instID] = struct{}{}
+	}
+
 	deleted := false
 	defer func() {
 		if deleted {
 			s.notifyStateChange()
 		}
 	}()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.store.DeleteProxySource(ctx, id); err != nil {
-		return err
-	}
-	deleted = true
-	if src.Kind == model.ProxySourceKindFile && isSafeSourceFileName(src.FileName) {
-		if err := os.Remove(filepath.Join(s.sourcesDir(), src.FileName)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			s.warnLog("proxy: source file copy cleanup failed after deletion", "source", id, "error", err)
+
+	run := func() error {
+		if err := s.store.WithTx(ctx, func(tx *store.Store) error {
+			if _, err := tx.GetProxySource(ctx, id); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return fmt.Errorf("配置不存在")
+				}
+				return err
+			}
+			if s.withInstancesAtRest != nil {
+				nowBound, err := boundInstancesForSource(ctx, tx, id)
+				if err != nil {
+					return err
+				}
+				for _, instID := range nowBound {
+					if _, ok := lockedSet[instID]; !ok {
+						return fmt.Errorf("删除期间有新实例绑定到此配置，请重试")
+					}
+				}
+			}
+			return tx.DeleteProxySource(ctx, id)
+		}); err != nil {
+			return err
 		}
+		deleted = true
+		if src.Kind == model.ProxySourceKindFile && isSafeSourceFileName(src.FileName) {
+			if err := os.Remove(filepath.Join(s.sourcesDir(), src.FileName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				s.warnLog("proxy: source file copy cleanup failed after deletion", "source", id, "error", err)
+			}
+		}
+		if err := s.markDesiredAndReload(ctx); err != nil {
+			s.warnLog("proxy: core reload after source deletion failed", "source", id, "error", err)
+			return err
+		}
+		return nil
 	}
-	if err := s.reloadLocked(ctx); err != nil {
-		s.warnLog("proxy: core reload after source deletion failed", "source", id, "error", err)
-		return err
+
+	if s.withInstancesAtRest != nil && len(affected) > 0 {
+		return s.withInstancesAtRest(ctx, affected, "删除代理配置", func([]model.Instance) error {
+			return run()
+		})
 	}
-	return nil
+	return run()
 }
 
 // ListSources returns all imported proxy sources with their node counts.

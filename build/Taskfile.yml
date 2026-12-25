@@ -5,14 +5,13 @@ version: '3'
 
 tasks:
   go:mod:tidy:
-    summary: Runs `go mod tidy`
-    internal: true
+    desc: Runs `go mod tidy` explicitly (manual only; never run during builds)
     run: once
     cmds:
       - go mod tidy
 
   install:frontend:deps:
-    summary: Installs frontend dependencies with npm
+    summary: Installs frontend dependencies deterministically with npm ci
     run: once
     dir: frontend
     sources:
@@ -24,13 +23,11 @@ tasks:
       - sh: npm version
         msg: "npm is not installed. It is part of the Node.js installer: https://nodejs.org/en/download/"
     cmds:
-      - npm install
+      - npm ci
 
   generate:bindings:
     summary: Generates TypeScript bindings for the Go services
     run: once
-    deps:
-      - task: go:mod:tidy
     sources:
       - "**/*.go"
       - go.mod
@@ -73,8 +70,8 @@ tasks:
       - sh: test -f build/appicon.png
         msg: "build/appicon.png is missing. Add a 1024x1024 PNG application icon before running the full packaged build (see docs/DEVELOPMENT.md)."
     cmds:
-      # -macfilename "" disables the macOS icon output (Windows-only project).
-      - wails3 generate icons -input build/appicon.png -macfilename "" -windowsfilename build/windows/icon.ico
+      # "-macfilename=" disables the macOS icon output (Windows-only project) safely across sh/pwsh/Windows PowerShell 5.1.
+      - wails3 generate icons -input build/appicon.png "-macfilename=" -windowsfilename build/windows/icon.ico
 
   dev:frontend:
     summary: Runs the frontend dev server

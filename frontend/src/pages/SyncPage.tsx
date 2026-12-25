@@ -115,7 +115,7 @@ export default function SyncPage() {
         const list = ms ?? [];
         setMonitors(list);
         setMonitorsError(null);
-        setMonitorId((cur) => (list.some((m) => m.id === cur) ? cur : (list.find((m) => m.primary)?.id ?? cur)));
+        setMonitorId((cur) => (list.some((m) => m.id === cur) ? cur : (list.find((m) => m.primary)?.id ?? list[0]?.id ?? 0)));
       })
       .catch((err: unknown) => {
         if (!monitorsGuard.isCurrent(seq)) return;
@@ -180,6 +180,7 @@ export default function SyncPage() {
   };
 
   const arrangeIds = [...(selection.masterId ? [selection.masterId] : []), ...selection.followerIds];
+  const hasValidMonitor = monitors.length > 0 && monitors.some((m) => m.id === monitorId);
 
   return (
     <PageShell variant="standard">
@@ -229,7 +230,7 @@ export default function SyncPage() {
           <Button
             variant="secondary"
             size="md"
-            disabled={busy || arrangeIds.length === 0}
+            disabled={busy || arrangeIds.length === 0 || !hasValidMonitor}
             onClick={() => void run("arrange", (op) => SyncService.ArrangeSyncWindows(op, arrangeIds, monitorId), "窗口已排列")}
           >
             <AppWindow size={14} /> 排列窗口
@@ -245,12 +246,17 @@ export default function SyncPage() {
         </div>
         <div className="flex shrink-0 flex-nowrap items-center gap-2">
           <select
+            aria-label="选择目标显示器"
             className="h-9 rounded-md border border-(--border-strong) bg-(--panel-bg) px-2 text-sm text-(--text-main)"
-            disabled={busy}
+            disabled={busy || monitors.length === 0}
             value={monitorId}
             onChange={(e) => setMonitorId(Number(e.target.value))}
           >
-            {monitors.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+            {monitors.length === 0 ? (
+              <option value={0} disabled>暂无可用显示器</option>
+            ) : (
+              monitors.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)
+            )}
           </select>
           {monitorsError && monitors.length === 0 && (
             <>
@@ -269,6 +275,7 @@ export default function SyncPage() {
         )}
         {state === null && !statusError && <LoadingState label="正在加载同步状态…" />}
 
+        {state !== null && (
         <SurfaceCard>
           <div className="mb-3 flex items-center justify-between gap-2">
             <h2 className="text-sm font-medium text-(--text-main)">同步控制</h2>
@@ -329,6 +336,7 @@ export default function SyncPage() {
             </tbody>
           </table>
         </SurfaceCard>
+        )}
 
         <SurfaceCard className="text-sm leading-relaxed text-(--text-dim)">
           <h2 className="mb-2 text-sm font-medium text-(--text-main)">使用说明</h2>

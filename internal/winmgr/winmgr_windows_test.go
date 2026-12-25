@@ -59,3 +59,18 @@ func TestPlacementRoundTripOnRealWindow(t *testing.T) {
 		t.Fatalf("WindowOwnerPID = %d, want a real pid", got)
 	}
 }
+
+func TestListMonitorsPopulatesDPI(t *testing.T) {
+	monitors, err := ListMonitors()
+	if err != nil {
+		t.Fatalf("ListMonitors: %v", err)
+	}
+	if len(monitors) == 0 {
+		t.Fatal("expected at least one display monitor")
+	}
+	for _, m := range monitors {
+		if m.DPI < defaultMonitorDPI {
+			t.Fatalf("monitor %d (%s) DPI = %d, want >= %d", m.ID, m.DeviceKey, m.DPI, defaultMonitorDPI)
+		}
+	}
+}

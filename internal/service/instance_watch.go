@@ -48,9 +48,16 @@ type procWatch struct {
 	clearUnverifiedOnExit bool
 }
 
-func (s *InstanceService) startWatch(instanceID string, w *procWatch) {
+// startWatchLocked spawns watchProcess under s.rtMu, rejecting launches once
+// shutdown has started so watchWG.Add(1) never races shutdown's watchWG.Wait().
+func (s *InstanceService) startWatchLocked(instanceID string, w *procWatch) bool {
+	if s.shuttingDown {
+		close(w.done)
+		return false
+	}
 	s.watchWG.Add(1)
 	lifecycle.SafeGo(s.log, "instance.watchProcess", func() { s.watchProcess(instanceID, w) })
+	return true
 }
 
 func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
@@ -112,13 +119,17 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 		if code != 0 && !stopAsked {
 			status, action, recStatus = model.StatusError, "浏览器进程异常退出", logging.StatusFailed
 		}
-		if txErr := s.store.WithTx(c, func(tx *store.Store) error {
+		txErr := s.store.WithTx(c, func(tx *store.Store) error {
 			if err := tx.DeleteInstanceRuntime(c, instanceID); err != nil {
 				return err
 			}
 			return tx.SetInstanceStatus(c, instanceID, status)
-		}); txErr == nil {
-			s.clearUnverifiedMark(instanceID)
+		})
+		if txErr != nil {
+			if s.log != nil {
+				s.log.Error("failed to persist instance exit status; holding as unknown",
+					"instance", instanceID, "pid", w.proc.PID(), "error", txErr)
+			}
 		}
 		if s.Auditor != nil {
 			s.Auditor.RecordRuntime("浏览器实例", action, recStatus, map[string]string{
@@ -129,6 +140,11 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 		}
 		s.log.Info("browser process exited", "instance", instanceID, "pid", w.proc.PID(), "exitCode", code)
 		s.rtMu.Lock()
+		if txErr != nil {
+			s.unverified[instanceID] = unverifiedSession
+		} else {
+			delete(s.unverified, instanceID)
+		}
 		delete(s.transient, instanceID)
 		s.rtMu.Unlock()
 		s.notifyStateChange()

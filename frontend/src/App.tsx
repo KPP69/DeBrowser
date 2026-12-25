@@ -7,7 +7,6 @@ import {
   useState,
   type ComponentType,
 } from "react";
-import { Events } from "@wailsio/runtime";
 import { AppService } from "../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { AppStatus } from "../bindings/events";
 import Sidebar from "./components/layout/Sidebar";
@@ -18,7 +17,7 @@ import InstancesPage from "./pages/InstancesPage";
 import { LoadingState } from "./components/ui";
 import { useAppStore, type PageKey } from "./stores/useAppStore";
 import { notifyError } from "./stores/useNotificationStore";
-import { AppEvents, emitEvent, subscribeEvent } from "./lib/events";
+import { AppEvents, emitEvent, subscribeEvent, subscribeTypedEvent } from "./lib/events";
 import { recordPageNavigation } from "./lib/operations";
 import { isTheme } from "./lib/theme";
 
@@ -48,7 +47,9 @@ export default function App() {
   // 主窗口关闭二次确认弹窗状态（拦截右上角关闭按钮，防止误关）。
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [closing, setClosing] = useState(false);
+  const [slowShutdown, setSlowShutdown] = useState(false);
   const closingRef = useRef(false);
+  const confirmAcceptedRef = useRef(false);
   const mountedRef = useRef(true);
   const closeFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -63,8 +64,10 @@ export default function App() {
     (showError: boolean) => {
       clearCloseFallbackTimer();
       closingRef.current = false;
+      confirmAcceptedRef.current = false;
       if (!mountedRef.current) return;
       setClosing(false);
+      setSlowShutdown(false);
       if (showError) {
         notifyError("退出请求发送失败，请重试。");
       }
@@ -80,17 +83,26 @@ export default function App() {
   const handleConfirmClose = useCallback(() => {
     if (closingRef.current) return;
     closingRef.current = true;
+    confirmAcceptedRef.current = false;
     setClosing(true);
+    setSlowShutdown(false);
     clearCloseFallbackTimer();
     closeFallbackTimerRef.current = setTimeout(() => {
-      if (closingRef.current) {
+      if (!closingRef.current || !mountedRef.current) return;
+      if (confirmAcceptedRef.current) {
+        // 后端已受理退出请求但仍在收尾，保持锁定并提示等待，不误报发送失败。
+        setSlowShutdown(true);
+      } else {
         resetClosingState(true);
       }
     }, CLOSE_CONFIRM_TIMEOUT_MS);
     void emitEvent(AppEvents.ConfirmClose).then((ok) => {
-      if (!ok && closingRef.current) {
-        resetClosingState(true);
+      if (!closingRef.current) return;
+      if (ok) {
+        confirmAcceptedRef.current = true;
+        return;
       }
+      resetClosingState(true);
     });
   }, [clearCloseFallbackTimer, resetClosingState]);
 
@@ -117,9 +129,11 @@ export default function App() {
   const refreshStatus = useCallback(() => {
     AppService.GetStatus()
       .then((status) => {
+        if (!mountedRef.current) return;
         setStatus(status);
       })
       .catch((err: unknown) => {
+        if (!mountedRef.current) return;
         const message = err instanceof Error ? err.message : String(err);
         notifyError(`读取应用状态失败：${message}`);
       });
@@ -147,9 +161,9 @@ export default function App() {
         notifyError(`加载设置失败：${message}`);
       });
     // 后端通过类型化事件 app:status 推送的实时更新。
-    const cancelStatus = Events.On(AppStatus, (event) => {
-      if (event.data) {
-        setStatus(event.data);
+    const cancelStatus = subscribeTypedEvent(AppStatus, (data) => {
+      if (!cancelled && data) {
+        setStatus(data);
       }
     });
     // 订阅后端主窗口关闭请求，携带序号回执弹窗已打开，并通知后端前端已就绪。
@@ -162,7 +176,7 @@ export default function App() {
       mountedRef.current = false;
       cancelled = true;
       clearCloseFallbackTimer();
-      if (typeof cancelStatus === "function") cancelStatus();
+      cancelStatus();
       cancelCloseRequest();
     };
   }, [clearCloseFallbackTimer, refreshStatus, setStatus, setTheme]);
@@ -204,7 +218,7 @@ export default function App() {
         open={closeConfirmOpen}
         title="确认退出"
         impact="确认退出 DeBrowser 吗？"
-        note="退出后将关闭主程序并停止内置代理内核。"
+        note={slowShutdown ? "正在等待后台服务安全退出…" : "退出后将关闭主程序并停止内置代理内核。"}
         confirmLabel={closing ? "正在退出..." : "确认退出"}
         cancelLabel="取消"
         danger

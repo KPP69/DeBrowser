@@ -24,15 +24,15 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26.10"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -118,13 +118,27 @@ jobs:
       - name: Generate application icon
         # build/appicon.png is the committed 1024x1024 brand asset; the
         # Windows .ico is generated from it (macOS output disabled).
-        run: wails3 generate icons -input build/appicon.png -macfilename "" -windowsfilename build/windows/icon.ico
+        run: wails3 generate icons -input build/appicon.png "-macfilename=" -windowsfilename build/windows/icon.ico
+
+      - name: Verify generated icon is committed
+        shell: pwsh
+        run: |
+          git diff --exit-code -- build/windows/icon.ico
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Generated icon differs from the committed one. Run 'wails3 generate icons -input build/appicon.png `"-macfilename=`" -windowsfilename build/windows/icon.ico' locally and commit the result."
+            exit 1
+          }
+          $untracked = git status --porcelain -- build/windows/icon.ico
+          if ($untracked) {
+            Write-Error "Untracked generated icon detected:`n$untracked`nRun 'wails3 generate icons -input build/appicon.png `"-macfilename=`" -windowsfilename build/windows/icon.ico' locally and commit the result."
+            exit 1
+          }
 
       - name: Build Windows x64 application (Wails v3)
         run: wails3 build
 
       - name: Upload application artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: DeBrowser-windows-amd64
           path: bin/*.exe

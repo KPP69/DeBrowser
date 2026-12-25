@@ -60,14 +60,19 @@ export default function NotificationCenter() {
   const notifications = useNotificationStore((s) => s.notifications);
   const clearAll = useNotificationStore((s) => s.clearAll);
   const drawerRef = useRef<HTMLElement | null>(null);
-  useDialogBehavior(open, drawerRef, () => setCenterOpen(false));
+  const isTopLayer = useDialogBehavior(open, drawerRef, () => setCenterOpen(false));
   const ordered = useMemo(() => [...notifications].reverse(), [notifications]);
 
   if (!open) return null;
 
   return (
     <div className="fixed inset-0 z-50">
-      <div className="absolute inset-0 bg-(--overlay)" onClick={() => setCenterOpen(false)} />
+      <div
+        className="absolute inset-0 bg-(--overlay)"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget && isTopLayer()) setCenterOpen(false);
+        }}
+      />
       <aside
         ref={drawerRef}
         role="dialog"

@@ -103,6 +103,13 @@ func (c *cachedQuerier) QueryRowContext(ctx context.Context, query string, args 
 	return st.QueryRowContext(ctx, args...)
 }
 
+func (c *cachedQuerier) isClosed() bool {
+	c.mu.RLock()
+	closed := c.closed
+	c.mu.RUnlock()
+	return closed
+}
+
 func (c *cachedQuerier) Close() error {
 	c.mu.Lock()
 	c.closed = true
@@ -145,6 +152,9 @@ func (s *Store) WithTx(ctx context.Context, fn func(tx *Store) error) error {
 	if s.tx {
 		return fmt.Errorf("store: nested transactions are not supported")
 	}
+	if cq, ok := s.q.(*cachedQuerier); ok && cq.isClosed() {
+		return fmt.Errorf("store: begin transaction: %w", sql.ErrConnDone)
+	}
 	return s.db.WithTx(ctx, func(sqlTx *sql.Tx) error {
 		return fn(&Store{q: sqlTx, tx: true})
 	})
@@ -178,6 +188,13 @@ func nullStr(p *string) sql.NullString {
 		return sql.NullString{}
 	}
 	return sql.NullString{String: *p, Valid: true}
+}
+
+func nullEmptyStr(s string) sql.NullString {
+	if s == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: s, Valid: true}
 }
 
 type rowScanner interface{ Scan(dest ...any) error }

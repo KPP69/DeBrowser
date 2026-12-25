@@ -103,7 +103,9 @@ func NewSystem(cfg config.Config) (*System, error) {
 	// main once AppService has loaded it, so a short session must
 	// not trim logs against the 100 MB default first.
 	atomic.StoreInt64(&s.capacityLimit, DefaultCapacityBytes)
+	rollLimit := activeRollLimit(DefaultCapacityBytes)
 	for _, w := range s.writers {
+		w.setMaxFileBytes(rollLimit)
 		w.onThreshold = s.enforceThrottled
 		w.onRoll = func() {
 			if err := s.enforceCapacity(false); err != nil {

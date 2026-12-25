@@ -10,10 +10,11 @@ import {
   type SourceView,
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { Instance } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
-import { notifyError, notifySuccess } from "../stores/useNotificationStore";
-import { newOperationId, recordOperationFeedback, runOperation } from "../lib/operations";
+import { notifyError, notifyWarning } from "../stores/useNotificationStore";
+import { runOperation } from "../lib/operations";
 import { useAppStore } from "../stores/useAppStore";
 import { AppEvents, subscribeEvent } from "../lib/events";
+import { useExclusiveAction } from "../hooks/useAsyncAction";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import AddSourceDialog, { type AddSourceTab } from "../components/proxy/AddSourceDialog";
 import SourceCard from "../components/proxy/SourceCard";
@@ -35,18 +36,14 @@ export default function ProxyConfigPage() {
   const [instances, setInstances] = useState<Instance[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const action = useExclusiveAction();
   const [coreStarting, setCoreStarting] = useState(false);
   const [coreStopping, setCoreStopping] = useState(false);
   const coreInFlightRef = useRef(0);
   const coreStartingRef = useRef(false);
   const coreStoppingRef = useRef(false);
-  const runBusyRef = useRef(false);
-  const testingRef = useRef(false);
-  const addBusyRef = useRef(false);
   const [addOpen, setAddOpen] = useState(false);
   const [confirmDeleteSource, setConfirmDeleteSource] = useState<SourceView | null>(null);
-  const [testing, setTesting] = useState(false);
   const [testResults, setTestResults] = useState<Record<string, NodeTestResultView>>({});
   const loadedRef = useRef(false);
   const lastStatusRef = useRef("");
@@ -54,6 +51,8 @@ export default function ProxyConfigPage() {
   const statusGuard = useRef(createSeqGuard()).current;
   const testGuard = useRef(createSeqGuard()).current;
   const nodesRef = useRef<NodeView[]>([]);
+  const testing = action.busyKey === "test";
+  const busy: string | null = coreStarting || coreStopping ? "core" : action.busyKey;
 
   const reload = useCallback(async (): Promise<string | null> => {
     const seq = reloadGuard.next();
@@ -104,7 +103,7 @@ export default function ProxyConfigPage() {
     void reload().then((msg) => { if (msg) notifyError(`加载代理配置失败：${msg}`); });
   }, [reload]);
 
-  usePageRefresh("proxyconfig", reload);
+  usePageRefresh("proxyconfig", reloadWithNotify);
   useEffect(() => { reloadWithNotify(); }, [reloadWithNotify]);
   useEffect(() => () => { reloadGuard.invalidate(); statusGuard.invalidate(); testGuard.invalidate(); }, [reloadGuard, statusGuard, testGuard]);
 
@@ -133,53 +132,45 @@ export default function ProxyConfigPage() {
   const bindingByInstance = useMemo(() => new Map(bindings.map((b) => [b.instanceId, b])), [bindings]);
 
   const hasCoreBusy = () => coreStartingRef.current || coreStoppingRef.current || coreInFlightRef.current > 0;
-  const hasAnyBusyRef = () => runBusyRef.current || addBusyRef.current || testingRef.current || hasCoreBusy();
 
-  const run = async (key: string, action: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string, important?: boolean) => {
-    if (hasAnyBusyRef() || busy) return;
-    runBusyRef.current = true;
-    try {
-      await runOperation(
-        {
-          module: "代理",
-          action,
-          successMessage: label,
-          errorPrefix: errorPrefix ?? `${label}失败：`,
-          ignoreError,
-          important,
-          onStart: () => setBusy(key),
-          onFinally: async () => {
-            await reload();
-            if (!addBusyRef.current && !hasCoreBusy()) setBusy(null);
-          },
-        },
-        fn,
-      );
-    } finally {
-      runBusyRef.current = false;
+  const run = async (key: string, act: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string, important?: boolean): Promise<boolean> => {
+    if (hasCoreBusy()) {
+      notifyWarning("代理核心正在切换状态，请稍后再试", { important: true });
+      return false;
     }
+    return await action.run(
+      key,
+      {
+        module: "代理",
+        action: act,
+        successMessage: label,
+        errorPrefix: errorPrefix ?? `${label}失败：`,
+        ignoreError,
+        important,
+        onFinally: async () => {
+          await reload();
+        },
+      },
+      fn,
+    );
   };
 
   const runTest = async () => {
     const nodeIds = nodes.map((n) => n.id);
-    if (hasAnyBusyRef() || busy || testing || nodeIds.length === 0) return;
-    testingRef.current = true;
+    if (hasCoreBusy() || nodeIds.length === 0) return;
     const seq = testGuard.next();
-    try {
-      await runOperation(
-        { module: "代理", action: "proxy.node_test", errorPrefix: "测速失败：", important: true, onStart: () => setTesting(true), onFinally: () => setTesting(false) },
-        async (opId) => {
-          const results = (await ProxyService.TestNodes(opId, nodeIds)) ?? [];
-          if (!testGuard.isCurrent(seq)) return;
-          const liveIds = new Set(nodesRef.current.map((n) => n.id));
-          const validEntries = results.filter((r) => liveIds.has(r.nodeId)).map((r) => [r.nodeId, r] as const);
-          setTestResults((prev) => ({ ...prev, ...Object.fromEntries(validEntries) }));
-          return `测速完成：${results.filter((r) => r.ok).length}/${nodeIds.length} 个节点可用`;
-        },
-      );
-    } finally {
-      testingRef.current = false;
-    }
+    await action.run(
+      "test",
+      { module: "代理", action: "proxy.node_test", errorPrefix: "测速失败：", important: true },
+      async (opId) => {
+        const results = (await ProxyService.TestNodes(opId, nodeIds)) ?? [];
+        if (!testGuard.isCurrent(seq)) return;
+        const liveIds = new Set(nodesRef.current.map((n) => n.id));
+        const validEntries = results.filter((r) => liveIds.has(r.nodeId)).map((r) => [r.nodeId, r] as const);
+        setTestResults((prev) => ({ ...prev, ...Object.fromEntries(validEntries) }));
+        return `测速完成：${results.filter((r) => r.ok).length}/${nodeIds.length} 个节点可用`;
+      },
+    );
   };
 
   const updateSource = (src: SourceView) => {
@@ -191,7 +182,7 @@ export default function ProxyConfigPage() {
   };
 
   const toggleCore = () => {
-    if (runBusyRef.current || addBusyRef.current || testingRef.current) return;
+    if (action.isBusy()) return;
     const isStarting = coreStarting || coreStartingRef.current;
     const isStopping = coreStopping || coreStoppingRef.current;
     if (isCoreToggleDisabled(busy, status, isStarting, isStopping)) return;
@@ -211,7 +202,6 @@ export default function ProxyConfigPage() {
         errorPrefix: meta.errorPrefix,
         onStart: () => {
           coreInFlightRef.current += 1;
-          setBusy("core");
           if (meta.isStop) setCoreStopping(true);
           else setCoreStarting(true);
         },
@@ -225,7 +215,6 @@ export default function ProxyConfigPage() {
             setCoreStarting(false);
           }
           await reload();
-          if (coreInFlightRef.current === 0 && !runBusyRef.current && !addBusyRef.current) setBusy(null);
         },
       },
       async (opId) => {
@@ -236,30 +225,28 @@ export default function ProxyConfigPage() {
   };
 
   const submitAdd = async (tab: AddSourceTab, name: string, url: string) => {
-    if (hasAnyBusyRef() || busy) return;
-    addBusyRef.current = true;
-    setBusy("add");
-    const opId = newOperationId();
-    try {
-      const kind = tab === "subscription" ? "订阅" : "配置文件";
-      const view = tab === "subscription" ? await ProxyService.AddSubscriptionSource(opId, name, url) : await ProxyService.AddFileSource(opId, name);
-      notifySuccess(`${kind}已添加：${view.name}（${view.nodeCount} 个节点）`, { operationId: opId, important: true });
-      recordOperationFeedback(opId, true, `${kind}已添加：${view.name}`, "代理", tab === "subscription" ? "proxy.source_add_subscription" : "proxy.source_add_file");
-      setAddOpen(false);
-    } catch (e) {
-      const message = errText(e);
-      if (message !== PICKER_CANCELLED) {
-        recordOperationFeedback(opId, false, `添加配置失败：${message}`, "代理", "proxy.source_add");
-        throw new Error(message);
-      }
-    } finally {
-      try {
-        await reload();
-      } finally {
-        addBusyRef.current = false;
-        if (!runBusyRef.current && !hasCoreBusy()) setBusy(null);
-      }
-    }
+    if (hasCoreBusy()) return;
+    const kind = tab === "subscription" ? "订阅" : "配置文件";
+    await action.runModal(
+      "add",
+      {
+        module: "代理",
+        action: tab === "subscription" ? "proxy.source_add_subscription" : "proxy.source_add_file",
+        errorPrefix: "添加配置失败：",
+        ignoreError: PICKER_CANCELLED,
+        important: true,
+        onFinally: async () => {
+          await reload();
+        },
+      },
+      async (opId) => {
+        const view = tab === "subscription"
+          ? await ProxyService.AddSubscriptionSource(opId, name, url)
+          : await ProxyService.AddFileSource(opId, name);
+        setAddOpen(false);
+        return `${kind}已添加：${view.name}（${view.nodeCount} 个节点）`;
+      },
+    );
   };
 
   const changeBinding = (instance: Instance, nodeID: string) => {
@@ -278,7 +265,7 @@ export default function ProxyConfigPage() {
 
   const startingNow = isCoreStarting(status, coreStarting);
   const coreMeta = coreToggleMeta(status, coreStarting);
-  const coreToggleDisabled = isCoreToggleDisabled(busy, status, coreStarting, coreStopping) || testing;
+  const coreToggleDisabled = isCoreToggleDisabled(busy, status, coreStarting, coreStopping);
   const coreLoading = busy === "core" && (!startingNow || coreStopping);
   const statusDisplay = describeCoreStatus(status, coreStarting);
 
@@ -295,7 +282,7 @@ export default function ProxyConfigPage() {
           {!coreLoading && (coreMeta.isStop ? <Square size={14} /> : <Play size={14} />)}
           {coreMeta.buttonLabel}
         </Button>
-        <Button variant="secondary" size="md" disabled={busy !== null || testing} onClick={() => setAddOpen(true)}>
+        <Button variant="secondary" size="md" disabled={busy !== null} onClick={() => setAddOpen(true)}>
           <Plus size={14} /> 添加
         </Button>
         <StatusBadge
@@ -326,12 +313,12 @@ export default function ProxyConfigPage() {
         />
       ) : (
         <>
-          <SourceCard sources={sources} disabled={busy !== null || testing} onRefresh={updateSource} onRequestDelete={setConfirmDeleteSource} />
+          <SourceCard sources={sources} disabled={busy !== null} onRefresh={updateSource} onRequestDelete={setConfirmDeleteSource} />
           <BindingCard
             nodes={nodes}
             testResults={testResults}
             testing={testing}
-            disabled={busy !== null || testing}
+            disabled={busy !== null}
             onTest={() => void runTest()}
             instances={instances}
             bindingByInstance={bindingByInstance}
@@ -341,22 +328,21 @@ export default function ProxyConfigPage() {
       )}
 
       {addOpen && (
-        <AddSourceDialog open busy={busy !== null || testing} submitting={busy === "add"} onClose={() => setAddOpen(false)} onSubmit={submitAdd} />
+        <AddSourceDialog open busy={busy !== null} submitting={busy === "add"} onClose={() => setAddOpen(false)} onSubmit={submitAdd} />
       )}
 
       <DeleteSourceDialog
         source={confirmDeleteSource}
-        busy={busy !== null || testing}
-        onCancel={() => setConfirmDeleteSource(null)}
+        busy={busy !== null}
+        onCancel={() => { if (busy === null) setConfirmDeleteSource(null); }}
         onConfirm={(src) => {
-          setConfirmDeleteSource(null);
           void run(
             `delete-${src.id}`,
             "proxy.source_delete",
             `代理配置「${src.name}」已删除`,
             async (opId) => { await ProxyService.DeleteSource(opId, src.id); },
             `删除代理配置「${src.name}」失败：`,
-          );
+          ).then((ok) => { if (ok) setConfirmDeleteSource(null); });
         }}
       />
     </PageShell>

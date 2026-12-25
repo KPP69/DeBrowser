@@ -20,6 +20,7 @@ import (
 // Chromium Bookmarks files. The two data sets are independent.
 type BookmarkService struct {
 	store     *store.Store
+	ownsStore bool
 	instances *InstanceService
 	log       *slog.Logger
 	Auditor   *logging.System
@@ -29,14 +30,20 @@ type BookmarkService struct {
 	sessOrder []string
 }
 
-// NewBookmarkService creates a BookmarkService backed by db and instances
-// (which provides profile paths and stop-gate locks).
+// NewBookmarkService creates a BookmarkService owning its own *store.Store.
 func NewBookmarkService(db *database.DB, instances *InstanceService, logger *slog.Logger) *BookmarkService {
+	s := NewBookmarkServiceWithStore(store.New(db), instances, logger)
+	s.ownsStore = true
+	return s
+}
+
+// NewBookmarkServiceWithStore creates a BookmarkService backed by a shared *store.Store.
+func NewBookmarkServiceWithStore(st *store.Store, instances *InstanceService, logger *slog.Logger) *BookmarkService {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &BookmarkService{
-		store:     store.New(db),
+		store:     st,
 		instances: instances,
 		log:       logger,
 		sessions:  map[string]*bookmarkSearchSession{},
@@ -553,10 +560,20 @@ func (s *BookmarkService) syncToInstance(instanceID string, tops []model.Bookmar
 		return res
 	}
 	initialCount := loaded.CountBookmarks()
-	bar := loaded.EnsureBookmarkBar()
+	bar := loaded.Root("bookmark_bar")
+	dirty := false
+	if bar == nil {
+		bar = loaded.EnsureBookmarkBar()
+		dirty = true
+	}
 	visited := make(map[string]bool)
+	folderIdx := make(map[string]*folderChildrenIndex)
 	for _, top := range tops {
-		s.addLibraryNode(loaded, bar, top, children, visited, &res)
+		s.addLibraryNode(loaded, bar, top, children, visited, folderIdx, &dirty, &res)
+	}
+	if !dirty {
+		res.Status = "success"
+		return res
 	}
 	if err := chromebookmarks.Save(pdir, loaded); err != nil {
 		res.Added = 0
@@ -573,33 +590,81 @@ func (s *BookmarkService) syncToInstance(instanceID string, tops []model.Bookmar
 	return res
 }
 
-func (s *BookmarkService) addLibraryNode(file *chromebookmarks.File, target map[string]any, node model.BookmarkNode, children map[string][]model.BookmarkNode, visited map[string]bool, res *SyncInstanceResult) {
+type folderChildrenIndex struct {
+	folders map[string]map[string]any
+	urls    map[string]struct{}
+}
+
+func getFolderChildrenIndex(cache map[string]*folderChildrenIndex, folder map[string]any) *folderChildrenIndex {
+	id := chromebookmarks.IDOf(folder)
+	if id != "" {
+		if idx, ok := cache[id]; ok {
+			return idx
+		}
+	}
+	children := chromebookmarks.Children(folder)
+	idx := &folderChildrenIndex{
+		folders: make(map[string]map[string]any),
+		urls:    make(map[string]struct{}, len(children)),
+	}
+	for _, c := range children {
+		switch chromebookmarks.TypeOf(c) {
+		case "folder":
+			name := chromebookmarks.NameOf(c)
+			if _, exists := idx.folders[name]; !exists {
+				idx.folders[name] = c
+			}
+		case "url":
+			idx.urls[chromebookmarks.URLOf(c)] = struct{}{}
+		}
+	}
+	if id != "" {
+		cache[id] = idx
+	}
+	return idx
+}
+
+func (s *BookmarkService) addLibraryNode(
+	file *chromebookmarks.File,
+	target map[string]any,
+	node model.BookmarkNode,
+	children map[string][]model.BookmarkNode,
+	visited map[string]bool,
+	folderCache map[string]*folderChildrenIndex,
+	dirty *bool,
+	res *SyncInstanceResult,
+) {
 	if visited[node.ID] {
 		return
 	}
 	visited[node.ID] = true
+	idx := getFolderChildrenIndex(folderCache, target)
 	if node.Kind == model.BookmarkKindFolder {
-		folder := chromebookmarks.FindChildFolder(target, node.Name)
+		folder := idx.folders[node.Name]
 		if folder == nil {
 			folder = file.NewFolder(node.Name)
 			chromebookmarks.AppendChild(target, folder)
+			idx.folders[node.Name] = folder
+			*dirty = true
 		}
 		for _, child := range children[node.ID] {
-			s.addLibraryNode(file, folder, child, children, visited, res)
+			s.addLibraryNode(file, folder, child, children, visited, folderCache, dirty, res)
 		}
 		return
 	}
-	if chromebookmarks.ChildHasURL(target, node.URL) {
+	if _, exists := idx.urls[node.URL]; exists {
 		res.Skipped++
 		return
 	}
 	chromebookmarks.AppendChild(target, file.NewBookmark(node.Name, node.URL))
+	idx.urls[node.URL] = struct{}{}
+	*dirty = true
 	res.Added++
 }
 
-// ServiceShutdown releases cached SQLite prepared statements held by BookmarkService.
-func (s *BookmarkService) ServiceShutdown() error {
-	if s.store != nil {
+// shutdown releases cached SQLite prepared statements held by BookmarkService.
+func (s *BookmarkService) shutdown() error {
+	if s.ownsStore && s.store != nil {
 		return s.store.Close()
 	}
 	return nil
