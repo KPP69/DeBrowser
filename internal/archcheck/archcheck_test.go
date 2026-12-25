@@ -377,6 +377,7 @@ func checkPortableBoundaryFile(relSlash string, file *ast.File) []string {
 }
 
 var allowLANTrueRe = regexp.MustCompile(`["']?allow-lan["']?\s*:\s*true`)
+var wildcardIPv4Re = regexp.MustCompile(`(^|[^0-9.])0\.0\.0\.0($|[^0-9.])`)
 
 func checkLoopbackOnlyFile(relSlash string, file *ast.File) []string {
 	var errs []string
@@ -454,7 +455,7 @@ func checkLoopbackOnlyFile(relSlash string, file *ast.File) []string {
 					val = strings.Trim(node.Value, "`\"")
 				}
 				lower := strings.ToLower(val)
-				if allowLANTrueRe.MatchString(lower) || strings.Contains(lower, "0.0.0.0") || strings.Contains(lower, "[::]:") {
+				if allowLANTrueRe.MatchString(lower) || wildcardIPv4Re.MatchString(lower) || strings.Contains(lower, "[::]:") {
 					errs = append(errs, relSlash+": non-loopback bind literal "+strconv.Quote(val)+" is forbidden")
 				}
 				for _, line := range strings.Split(val, "\n") {
