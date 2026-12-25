@@ -920,6 +920,31 @@ func TestPR2D_DispatchPauseLinearization(t *testing.T) {
 			t.Fatalf("round %d: post-pause dispatch leaked %d events", round, qlen)
 		}
 	}
+
+	// Active dispatchLoop epoch-fence check: a pre-pause event popped before
+	// PauseSync must be dropped by the monotonic epoch fence instead of dispatching.
+	loopWorker := newFollowerWorker("f-loop", nil, nil)
+	loopCtx, loopCancel := context.WithCancel(context.Background())
+	defer loopCancel()
+	loopSess := &syncSession{
+		id:           "lin-active-loop",
+		phase:        syncRunning,
+		systemPauses: map[string]bool{},
+		dialogs:      map[string]struct{}{},
+		followers:    map[string]*followerWorker{},
+	}
+	loopSess.addFollowerIfLive("f-loop", loopWorker)
+	svc.sess = loopSess
+	go loopWorker.dispatchLoop(loopCtx)
+	loopSess.dispatch(PageEvent{Kind: "keydown", Source: "M1", Code: "KeyA"})
+	if _, err := svc.PauseSync(""); err != nil {
+		t.Fatalf("PauseSync active loop: %v", err)
+	}
+	if !loopWorker.isStaleEvent(PageEvent{Kind: "keydown", Source: "M1", Code: "KeyA", Epoch: 1}) {
+		t.Fatal("expected epoch-1 event to be fenced as stale after PauseSync")
+	}
+	close(loopWorker.stopCh)
+	<-loopWorker.loopDone
 }
 
 // TestPR2D_EnsureTargetError_PropagatesToWorkerFailure verifies NEW-4:

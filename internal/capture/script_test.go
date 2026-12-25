@@ -241,9 +241,9 @@ process.stdout.write(JSON.stringify(results));
 		}
 	}
 
-	// 4. pointercancel -> synthetic pointerup for tracked button 1
-	if len(out.PointerCancel) != 2 || out.PointerCancel[1].Kind != "pointerup" || out.PointerCancel[1].Button != 1 || out.PointerCancel[1].X != 70 || out.PointerCancel[1].Y != 80 {
-		t.Fatalf("pointerCancel events = %+v, want pointerdown + synthetic pointerup(button=1,70,80)", out.PointerCancel)
+	// 4. pointercancel -> native pointercancel (no forged pointerup)
+	if len(out.PointerCancel) != 2 || out.PointerCancel[1].Kind != "pointercancel" || out.PointerCancel[1].Button != -1 || out.PointerCancel[1].X != 70 || out.PointerCancel[1].Y != 80 {
+		t.Fatalf("pointerCancel events = %+v, want pointerdown + native pointercancel(button=-1,70,80)", out.PointerCancel)
 	}
 
 	// 5. Input types + dedup

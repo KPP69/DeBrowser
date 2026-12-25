@@ -95,6 +95,9 @@ func PlanWindowMirror(master Placement, masterScreen Rect, follower Placement, f
 		return nil, nil
 	}
 	if master.ShowCmd == ShowNormal && follower.ShowCmd == ShowNormal {
+		if masterScreen.Width <= 0 || masterScreen.Height <= 0 {
+			return nil, nil
+		}
 		if followerScreen.Width == masterScreen.Width && followerScreen.Height == masterScreen.Height {
 			return nil, nil
 		}

@@ -312,8 +312,9 @@ func (s *SyncService) PauseSync(operationID string) (SyncStateView, error) {
 		return SyncStateView{}, err
 	}
 	sess.manualPaused = true
+	epoch := sess.bumpEpochLocked()
 	sess.mu.Unlock()
-	sess.forEachFollower(func(w *followerWorker) { w.requestPurgeAndRelease() })
+	sess.forEachFollower(func(w *followerWorker) { w.advanceEpochAndPurge(epoch) })
 	sess.dispatchMu.Unlock()
 	finishOp(op, nil)
 	s.notifyStateChange()
@@ -341,16 +342,20 @@ func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 			w.markFailed("实例已退出或身份无法确认")
 		}
 	})
+	sess.dispatchMu.Lock()
 	sess.mu.Lock()
 	if sess.tornDown {
 		sess.mu.Unlock()
+		sess.dispatchMu.Unlock()
 		err := fmt.Errorf("同步会话未在运行")
 		finishOp(op, err)
 		return SyncStateView{}, err
 	}
 	sess.manualPaused = false
+	epoch := sess.bumpEpochLocked()
 	sess.mu.Unlock()
-	sess.forEachFollower(func(w *followerWorker) { w.clearPendingNonClose() })
+	sess.forEachFollower(func(w *followerWorker) { w.advanceEpochAndClear(epoch) })
+	sess.dispatchMu.Unlock()
 	sess.refreshActive()
 	sess.mu.Lock()
 	if sess.tornDown {

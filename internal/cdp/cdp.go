@@ -154,6 +154,12 @@ type Client struct {
 	drained          chan struct{}
 }
 
+// DroppedTelemetry reports how many lossy pointermove/wheel telemetry events
+// were dropped due to queue backpressure on this connection.
+func (c *Client) DroppedTelemetry() int64 {
+	return c.droppedTelemetry.Load()
+}
+
 // eventQueueSize bounds one connection's pending event queue.
 // At 60+ events per second of pointer traffic this is many
 // seconds of headroom; overflow of control-plane or discrete

@@ -53,22 +53,36 @@ const Script = `
   }
   var pendingMove = null;
   var pendingWheel = null;
+  var pendingFirst = "";
   var rafScheduled = false;
   var pressedButtons = 0;
   var lastCompKind = "";
   var lastCompText = "";
   var lastCompAt = 0;
-  function flushPending() {
-    rafScheduled = false;
+  function flushMove() {
     if (pendingMove) {
       var m = pendingMove;
       pendingMove = null;
       send("pointermove", m);
     }
+  }
+  function flushWheel() {
     if (pendingWheel) {
       var w = pendingWheel;
       pendingWheel = null;
       send("wheel", w);
+    }
+  }
+  function flushPending() {
+    rafScheduled = false;
+    var first = pendingFirst;
+    pendingFirst = "";
+    if (first === "wheel") {
+      flushWheel();
+      flushMove();
+    } else {
+      flushMove();
+      flushWheel();
     }
   }
   function scheduleFlush() {
@@ -101,28 +115,17 @@ const Script = `
   }, true);
   window.addEventListener("pointercancel", function (e) {
     flushPending();
-    var released = false;
-    if (typeof e.button === "number" && e.button >= 0 && e.button < 5) {
-      pressedButtons &= ~(1 << e.button);
-      send("pointerup", { x: e.clientX, y: e.clientY, button: e.button, buttons: 0 });
-      released = true;
-    }
-    for (var b = 0; b < 5; b++) {
-      if (pressedButtons & (1 << b)) {
-        pressedButtons &= ~(1 << b);
-        send("pointerup", { x: e.clientX, y: e.clientY, button: b, buttons: 0 });
-        released = true;
-      }
-    }
-    if (!released) {
-      send("pointerup", { x: e.clientX, y: e.clientY, button: 0, buttons: 0 });
-    }
+    pressedButtons = 0;
+    var btn = (typeof e.button === "number" && e.button >= 0 && e.button < 5) ? e.button : -1;
+    send("pointercancel", { x: e.clientX, y: e.clientY, button: btn, buttons: 0 });
   }, true);
   window.addEventListener("pointermove", function (e) {
+    if (!pendingMove && !pendingFirst) pendingFirst = "move";
     pendingMove = { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons };
     scheduleFlush();
   }, true);
   window.addEventListener("wheel", function (e) {
+    if (!pendingWheel && !pendingFirst) pendingFirst = "wheel";
     if (!pendingWheel) {
       pendingWheel = { x: e.clientX, y: e.clientY, deltaX: e.deltaX, deltaY: e.deltaY };
     } else {

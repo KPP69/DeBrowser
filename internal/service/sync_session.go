@@ -38,6 +38,7 @@ type syncSession struct {
 
 	mu           sync.Mutex
 	phase        string
+	epoch        uint64
 	manualPaused bool
 	systemPauses map[string]bool
 	// dialogs tracks open JS dialogs per scope/targetID ("master/<tid>" or
@@ -89,9 +90,25 @@ func (sess *syncSession) isTornDown() bool {
 }
 
 func (sess *syncSession) live() bool {
+	live, _ := sess.liveEpoch()
+	return live
+}
+
+func (sess *syncSession) liveEpoch() (bool, uint64) {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	return sess.phase == syncRunning && !sess.pausedLocked() && !sess.tornDown
+	if sess.epoch == 0 {
+		sess.epoch = 1
+	}
+	return sess.phase == syncRunning && !sess.pausedLocked() && !sess.tornDown, sess.epoch
+}
+
+func (sess *syncSession) bumpEpochLocked() uint64 {
+	if sess.epoch == 0 {
+		sess.epoch = 1
+	}
+	sess.epoch++
+	return sess.epoch
 }
 
 func (sess *syncSession) phaseStatus() (code, label string) {
@@ -132,9 +149,15 @@ func (sess *syncSession) withPauseTransition(mutate func()) {
 	was := sess.pausedLocked()
 	mutate()
 	now := sess.pausedLocked()
+	var epoch uint64
+	if was != now {
+		epoch = sess.bumpEpochLocked()
+	}
 	sess.mu.Unlock()
 	if !was && now {
-		sess.forEachFollower(func(w *followerWorker) { w.requestPurgeAndRelease() })
+		sess.forEachFollower(func(w *followerWorker) { w.advanceEpochAndPurge(epoch) })
+	} else if was && !now {
+		sess.forEachFollower(func(w *followerWorker) { w.advanceEpochAndClear(epoch) })
 	}
 	sess.dispatchMu.Unlock()
 	if was == now {
@@ -270,9 +293,11 @@ func (sess *syncSession) followerByID(id string) *followerWorker {
 func (sess *syncSession) dispatch(ev PageEvent) {
 	sess.dispatchMu.RLock()
 	defer sess.dispatchMu.RUnlock()
-	if !sess.live() {
+	live, epoch := sess.liveEpoch()
+	if !live {
 		return
 	}
+	ev.Epoch = epoch
 	sess.compMu.Lock()
 	if ev.Kind == "input" && sess.compPending {
 		sess.compPending = false

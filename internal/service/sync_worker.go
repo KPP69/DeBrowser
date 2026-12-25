@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/cdp"
@@ -154,6 +155,7 @@ type followerWorker struct {
 	log      *slog.Logger
 
 	queue    *syncQueue
+	minEpoch atomic.Uint64
 	control  chan struct{}
 	stopCh   chan struct{}
 	loopDone chan struct{}
@@ -243,6 +245,37 @@ func (w *followerWorker) requestPurgeAndRelease() {
 func (w *followerWorker) clearPending() { w.queue.clear() }
 
 func (w *followerWorker) clearPendingNonClose() { w.queue.clearNonClose() }
+
+func (w *followerWorker) advanceEpochAndPurge(epoch uint64) {
+	if epoch > 0 {
+		for {
+			cur := w.minEpoch.Load()
+			if epoch <= cur || w.minEpoch.CompareAndSwap(cur, epoch) {
+				break
+			}
+		}
+	}
+	w.requestPurgeAndRelease()
+}
+
+func (w *followerWorker) advanceEpochAndClear(epoch uint64) {
+	if epoch > 0 {
+		for {
+			cur := w.minEpoch.Load()
+			if epoch <= cur || w.minEpoch.CompareAndSwap(cur, epoch) {
+				break
+			}
+		}
+	}
+	w.clearPendingNonClose()
+}
+
+func (w *followerWorker) isStaleEvent(ev PageEvent) bool {
+	if ev.Kind == "targetclosed" || ev.Kind == "release" || ev.Epoch == 0 {
+		return false
+	}
+	return ev.Epoch < w.minEpoch.Load()
+}
 
 func (w *followerWorker) recordPendingClose(masterTarget string) {
 	if masterTarget == "" {
@@ -487,12 +520,18 @@ func (w *followerWorker) dispatchLoop(ctx context.Context) {
 			}
 		default:
 		}
+		if w.isStaleEvent(ev) {
+			continue
+		}
 		w.dispatch(ctx, ev)
 	}
 }
 
 func (w *followerWorker) dispatch(ctx context.Context, ev PageEvent) {
 	if w.isFailed() && ev.Kind != "targetclosed" {
+		return
+	}
+	if w.isStaleEvent(ev) {
 		return
 	}
 	// targetclosed uses an independent context so tab teardown still reaches
@@ -526,11 +565,13 @@ func (w *followerWorker) dispatch(ctx context.Context, ev PageEvent) {
 			_, _ = w.client.Call(cctx, "", "Target.activateTarget", targetIDParam{TargetID: ft})
 		}
 	case "navigate":
-		if _, sid, ok := w.sessionFor(ev.Source); ok {
+		if ft, sid, ok := w.sessionFor(ev.Source); ok {
+			w.forgetFollowerTarget(ft)
 			_, _ = w.client.Call(cctx, sid, "Page.navigate", urlParam{URL: ev.Text})
 		}
 	case "reload":
-		if _, sid, ok := w.sessionFor(ev.Source); ok {
+		if ft, sid, ok := w.sessionFor(ev.Source); ok {
+			w.forgetFollowerTarget(ft)
 			_, _ = w.client.Call(cctx, sid, "Page.reload", nil)
 		}
 	case "release":
@@ -700,22 +741,31 @@ func (w *followerWorker) recordButton(ft string, button int, down bool, x, y flo
 	w.mu.Unlock()
 }
 
+func keyLedgerID(key, code string) string {
+	if code != "" {
+		return code
+	}
+	return "key:" + key
+}
+
 func (w *followerWorker) recordKey(ft, key, code string, vk int, down bool) {
+	id := keyLedgerID(key, code)
 	w.mu.Lock()
 	if down {
-		w.inputsLocked(ft).keys[code] = heldKey{key: key, code: code, vk: vk}
+		w.inputsLocked(ft).keys[id] = heldKey{key: key, code: code, vk: vk}
 	} else if st := w.inputs[ft]; st != nil {
-		delete(st.keys, code)
+		delete(st.keys, id)
 		w.pruneEmptyInputsLocked(ft)
 	}
 	w.mu.Unlock()
 }
 
-func (w *followerWorker) heldKeyOf(ft, code string) (heldKey, bool) {
+func (w *followerWorker) heldKeyOf(ft, key, code string) (heldKey, bool) {
+	id := keyLedgerID(key, code)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if st := w.inputs[ft]; st != nil {
-		hk, ok := st.keys[code]
+		hk, ok := st.keys[id]
 		return hk, ok
 	}
 	return heldKey{}, false
@@ -858,7 +908,7 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 			// A key pressed before IME composition started (isComposing=false)
 			// may receive its keyup with isComposing=true (Windows TSF). Still
 			// dispatch keyUp and clear the ledger if the key is currently held.
-			held, ok := w.heldKeyOf(ft, ev.Code)
+			held, ok := w.heldKeyOf(ft, ev.Key, ev.Code)
 			if !ok {
 				return
 			}
