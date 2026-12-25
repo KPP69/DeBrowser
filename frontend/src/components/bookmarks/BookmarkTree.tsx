@@ -23,6 +23,7 @@ export interface BookmarkTreeProps {
   onToggleCollapse: (id: string) => void;
   onEdit: (id: string) => void;
   onDragStart: (id: string) => void;
+  onDragEnd?: () => void;
   onDrop: (target: BookmarkDropTarget, position: BookmarkDropPosition) => void;
 }
 
@@ -36,6 +37,7 @@ export default function BookmarkTree({
   onToggleCollapse,
   onEdit,
   onDragStart,
+  onDragEnd,
   onDrop,
 }: BookmarkTreeProps) {
   return (
@@ -52,6 +54,7 @@ export default function BookmarkTree({
           onToggleCollapse={() => onToggleCollapse(row.node.id)}
           onEdit={() => onEdit(row.node.id)}
           onDragStart={() => onDragStart(row.node.id)}
+          onDragEnd={onDragEnd}
           onDrop={(pos) => onDrop(row.node, pos)}
         />
       ))}
@@ -69,6 +72,7 @@ function LibraryRow(props: {
   onToggleCollapse: () => void;
   onEdit: () => void;
   onDragStart: () => void;
+  onDragEnd?: () => void;
   onDrop: (pos: "before" | "into" | "after") => void;
 }) {
   const { row } = props;
@@ -78,8 +82,9 @@ function LibraryRow(props: {
     <div
       className="flex items-center gap-1.5 rounded-md px-1.5 py-1 text-sm hover:bg-(--hover-bg)"
       style={{ paddingLeft: 6 + row.depth * 18 }}
-      draggable
+      draggable={!props.busy}
       onDragStart={props.onDragStart}
+      onDragEnd={props.onDragEnd}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -95,7 +100,7 @@ function LibraryRow(props: {
       ) : (
         <span className="w-3.5 shrink-0" />
       )}
-      <input type="checkbox" checked={props.checked} onChange={props.onToggleSelect} />
+      <input type="checkbox" checked={props.checked} disabled={props.busy} onChange={props.onToggleSelect} />
       {isFolder ? (
         <Folder size={15} className="shrink-0 text-(--accent)" />
       ) : (

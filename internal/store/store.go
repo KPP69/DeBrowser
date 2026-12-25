@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/KPP69/DeBrowser/internal/database"
 )
@@ -25,6 +26,105 @@ type querier interface {
 
 // Store groups the repositories over one database handle (or one
 // transaction, inside WithTx).
+type cachedQuerier struct {
+	db     *sql.DB
+	mu     sync.RWMutex
+	closed bool
+	stmts  map[string]*sql.Stmt
+}
+
+func newCachedQuerier(db *sql.DB) *cachedQuerier {
+	return &cachedQuerier{db: db, stmts: make(map[string]*sql.Stmt, 32)}
+}
+
+func (c *cachedQuerier) stmt(ctx context.Context, query string) (*sql.Stmt, error) {
+	c.mu.RLock()
+	if c.closed {
+		c.mu.RUnlock()
+		return nil, sql.ErrConnDone
+	}
+	st := c.stmts[query]
+	c.mu.RUnlock()
+	if st != nil {
+		return st, nil
+	}
+	prepared, err := c.db.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		_ = prepared.Close()
+		return nil, sql.ErrConnDone
+	}
+	if existing := c.stmts[query]; existing != nil {
+		c.mu.Unlock()
+		_ = prepared.Close()
+		return existing, nil
+	}
+	c.stmts[query] = prepared
+	c.mu.Unlock()
+	return prepared, nil
+}
+
+func (c *cachedQuerier) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	st, err := c.stmt(ctx, query)
+	if err != nil {
+		if errors.Is(err, sql.ErrConnDone) {
+			return nil, err
+		}
+		return c.db.ExecContext(ctx, query, args...)
+	}
+	return st.ExecContext(ctx, args...)
+}
+
+func (c *cachedQuerier) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	st, err := c.stmt(ctx, query)
+	if err != nil {
+		if errors.Is(err, sql.ErrConnDone) {
+			return nil, err
+		}
+		return c.db.QueryContext(ctx, query, args...)
+	}
+	return st.QueryContext(ctx, args...)
+}
+
+func (c *cachedQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	st, err := c.stmt(ctx, query)
+	if err != nil {
+		if errors.Is(err, sql.ErrConnDone) {
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			return c.db.QueryRowContext(cancelled, query, args...)
+		}
+		return c.db.QueryRowContext(ctx, query, args...)
+	}
+	return st.QueryRowContext(ctx, args...)
+}
+
+func (c *cachedQuerier) isClosed() bool {
+	c.mu.RLock()
+	closed := c.closed
+	c.mu.RUnlock()
+	return closed
+}
+
+func (c *cachedQuerier) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	stmts := c.stmts
+	c.stmts = nil
+	c.mu.Unlock()
+	var firstErr error
+	for _, st := range stmts {
+		if err := st.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 type Store struct {
 	db *database.DB // nil when bound to a transaction
 	q  querier
@@ -33,7 +133,15 @@ type Store struct {
 
 // New returns a Store over db.
 func New(db *database.DB) *Store {
-	return &Store{db: db, q: db.SQL()}
+	return &Store{db: db, q: newCachedQuerier(db.SQL())}
+}
+
+// Close releases any cached prepared statements held by this Store.
+func (s *Store) Close() error {
+	if cq, ok := s.q.(*cachedQuerier); ok {
+		return cq.Close()
+	}
+	return nil
 }
 
 // WithTx runs fn with a transaction-bound Store: every repository call
@@ -43,6 +151,9 @@ func New(db *database.DB) *Store {
 func (s *Store) WithTx(ctx context.Context, fn func(tx *Store) error) error {
 	if s.tx {
 		return fmt.Errorf("store: nested transactions are not supported")
+	}
+	if cq, ok := s.q.(*cachedQuerier); ok && cq.isClosed() {
+		return fmt.Errorf("store: begin transaction: %w", sql.ErrConnDone)
 	}
 	return s.db.WithTx(ctx, func(sqlTx *sql.Tx) error {
 		return fn(&Store{q: sqlTx, tx: true})
@@ -79,6 +190,13 @@ func nullStr(p *string) sql.NullString {
 	return sql.NullString{String: *p, Valid: true}
 }
 
+func nullEmptyStr(s string) sql.NullString {
+	if s == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: s, Valid: true}
+}
+
 type rowScanner interface{ Scan(dest ...any) error }
 
 func ensureID(id string) (string, error) {
@@ -107,7 +225,7 @@ func queryList[T any](ctx context.Context, q querier, op string, scan func(rowSc
 		return nil, fmt.Errorf("store: %s: %w", op, err)
 	}
 	defer func() { _ = rows.Close() }()
-	out := []T{}
+	out := make([]T, 0, 64)
 	for rows.Next() {
 		v, err := scan(rows)
 		if err != nil {

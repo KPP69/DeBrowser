@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppWindow, FolderOpen, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { AppWindow, FolderOpen, Plus, Trash2 } from "lucide-react";
 import { BrowserService, type BrowserView } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { notifyError, notifyWarning } from "../stores/useNotificationStore";
-import { runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
 import { PICKER_CANCELLED } from "../lib/constants";
+import { useExclusiveAction } from "../hooks/useAsyncAction";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { ConfirmDialog } from "../components/Modal";
-import { Button, EmptyState, ErrorState, LoadingState, PageShell, SurfaceCard } from "../components/ui";
+import { AlertBanner, Button, EmptyState, ErrorState, LoadingState, PageShell, SurfaceCard } from "../components/ui";
 
 // 浏览器内核：纯路径登记，不做探测/验证/下载。
 export default function KernelsPage() {
   const [browsers, setBrowsers] = useState<BrowserView[]>([]);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState<string | null>(null);
+  const action = useExclusiveAction();
+  const busy = action.busyKey;
   const [pendingRemove, setPendingRemove] = useState<BrowserView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -48,18 +49,18 @@ export default function KernelsPage() {
 
   usePageRefresh("kernels", reload);
   useEffect(() => { retryLoad(); }, [retryLoad]);
+  useEffect(() => () => reloadGuard.invalidate(), [reloadGuard]);
 
-  const run = (key: string, action: string, fn: (opId: string) => Promise<string | void>) =>
-    runOperation(
+  const run = (key: string, act: string, fn: (opId: string) => Promise<string | void>): Promise<boolean> =>
+    action.run(
+      key,
       {
         module: "浏览器内核",
-        action,
+        action: act,
         ignoreError: PICKER_CANCELLED,
-        onStart: () => setBusy(key),
         onSuccess: async () => {
           if (await reload()) notifyWarning("列表刷新失败，请重新加载。");
         },
-        onFinally: () => setBusy(null),
       },
       fn,
     );
@@ -90,13 +91,15 @@ export default function KernelsPage() {
       </div>
 
       {refreshError && browsers.length > 0 && (
-        <div role="alert" className="flex shrink-0 items-center gap-2 rounded-lg border border-(--danger-border) bg-(--danger-bg) px-3 py-2 text-sm text-(--danger)">
-          <TriangleAlert size={16} className="shrink-0" aria-hidden="true" />
-          <span className="min-w-0 flex-1">列表刷新失败：{refreshError}</span>
-          <Button variant="secondary" size="sm" onClick={retryLoad}>
-            重新加载
-          </Button>
-        </div>
+        <AlertBanner
+          action={
+            <Button variant="secondary" size="sm" onClick={retryLoad}>
+              重新加载
+            </Button>
+          }
+        >
+          列表刷新失败：{refreshError}
+        </AlertBanner>
       )}
 
       <SurfaceCard padding="none" className="overflow-hidden">
@@ -151,7 +154,7 @@ export default function KernelsPage() {
         danger
         busy={pendingRemove !== null && busy === `remove-${pendingRemove.id}`}
         onCancel={() => {
-          if (busy == null) setPendingRemove(null);
+          if (!action.isBusy()) setPendingRemove(null);
         }}
         onConfirm={confirmRemoveRegistration}
       />

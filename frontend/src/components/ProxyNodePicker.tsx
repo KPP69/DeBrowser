@@ -27,16 +27,21 @@ export default function ProxyNodePicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
-  // 菜单打开时注册为顶层栈的一层：Esc 先由菜单响应，
-  // 而不是直接关掉下层表单弹窗。
-  const isTopLayer = useTopLayer(open);
+  // 菜单打开时注册为 popover 层：Esc 与背景点击优先关闭菜单，
+  // 同时保持下层 Modal 的 Tab 焦点陷阱持续生效。
+  const isTopLayer = useTopLayer(open, "popover");
 
   const selected = nodes.find((n) => n.id === value);
+  const isInvalid = value !== "" && !selected;
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return nodes;
     return nodes.filter((n) => n.name.toLowerCase().includes(q));
   }, [nodes, query]);
+
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
 
   // 点击组件外或按 Escape 关闭菜单。
   useEffect(() => {
@@ -64,6 +69,7 @@ export default function ProxyNodePicker({
   }, [open, isTopLayer]);
 
   const choose = (nodeId: string) => {
+    if (disabled) return;
     setOpen(false);
     setQuery("");
     onChange(nodeId);
@@ -78,14 +84,21 @@ export default function ProxyNodePicker({
         type="button"
         disabled={disabled}
         aria-label={ariaLabel}
-        className="flex w-full items-center gap-2 rounded-md border border-(--border) bg-(--input-bg) px-2.5 py-1.5 text-left text-sm text-(--text-main) outline-none transition enabled:hover:bg-(--hover-bg) disabled:opacity-40 disabled:cursor-not-allowed"
-        onClick={() => setOpen((v) => !v)}
+        className={`flex w-full items-center gap-2 rounded-md border bg-(--input-bg) px-2.5 py-1.5 text-left text-sm outline-none transition enabled:hover:bg-(--hover-bg) disabled:opacity-40 disabled:cursor-not-allowed ${
+          isInvalid ? "border-(--warn) text-(--warn)" : "border-(--border) text-(--text-main)"
+        }`}
+        onClick={() => { if (!disabled) setOpen((v) => !v); }}
       >
-        <span className="min-w-0 flex-1 truncate">{selected ? selected.name : "未设置"}</span>
+        <span className="min-w-0 flex-1 truncate">{selected ? selected.name : isInvalid ? "已失效节点" : "未设置"}</span>
         <ChevronDown size={14} className="shrink-0 text-(--text-faint)" />
       </button>
-      {open && (
+      {open && !disabled && (
         <div className="absolute right-0 z-30 mt-1 w-64 max-w-[80vw] overflow-hidden rounded-md border border-(--border-strong) bg-(--panel-bg) shadow-xl">
+          {isInvalid && (
+            <p className="border-b border-(--border) bg-(--warn-bg) px-3 py-1.5 text-xs text-(--warn)">
+              当前节点已失效，请重新选择或改为未设置
+            </p>
+          )}
           <div className="border-b border-(--border) p-2">
             <div className="relative">
               <Search
@@ -102,7 +115,7 @@ export default function ProxyNodePicker({
               />
             </div>
           </div>
-          <button type="button" className={rowCls} onClick={() => choose("")}>
+          <button type="button" disabled={disabled} className={rowCls} onClick={() => choose("")}>
             <span className="min-w-0 flex-1 truncate">未设置</span>
             {value === "" && <Check size={14} className="shrink-0 text-(--accent)" />}
           </button>
@@ -111,7 +124,7 @@ export default function ProxyNodePicker({
               <p className="px-3 py-2 text-sm text-(--text-faint)">无匹配结果</p>
             ) : (
               filtered.map((n) => (
-                <button key={n.id} type="button" className={rowCls} onClick={() => choose(n.id)}>
+                <button key={n.id} type="button" disabled={disabled} className={rowCls} onClick={() => choose(n.id)}>
                   <span className="min-w-0 flex-1 truncate">{n.name}</span>
                   {value === n.id && <Check size={14} className="shrink-0 text-(--accent)" />}
                 </button>

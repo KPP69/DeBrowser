@@ -76,25 +76,29 @@ func streamFor(category string) (Category, bool) {
 	return "", false
 }
 
-var sensitiveMetaKeyParts = []string{
-	"password", "passwd", "pwd", "secret", "token", "cookie",
-	"credential", "auth", "api_key", "apikey", "vault", "url",
-}
-
-// sanitizeEvent scrubs free-text fields and drops sensitive metadata keys
-// before persistence without mutating the caller's metadata map.
+// sanitizeEvent scrubs and length-caps all string fields on Event and filters
+// Event.Metadata through the unified key-denial matcher without mutating the
+// caller's metadata map.
 func sanitizeEvent(e *Event) {
+	for _, f := range []*string{
+		&e.EventID, &e.Timestamp, &e.EventType, &e.Category,
+		&e.Module, &e.Action, &e.TargetType, &e.TargetID,
+		&e.OperationID, &e.ParentEventID, &e.Trigger, &e.Status,
+		&e.ErrorCode, &e.ErrorCategory,
+	} {
+		*f = scrubEventField(*f, maxEventFieldBytes)
+	}
 	e.ErrorDetail = ScrubErrorText(e.ErrorDetail)
 	e.UserMessage = ScrubErrorText(e.UserMessage)
 	if len(e.Metadata) == 0 {
 		e.Metadata = nil
 		return
 	}
-	// Fast path: check whether any key must be dropped or any value changes
-	// before allocating a replacement map (never mutating caller's map).
+	// Fast path: check whether any key must be dropped/scrubbed or any value
+	// changes before allocating a replacement map (never mutating caller's map).
 	dirty := false
 	for k, v := range e.Metadata {
-		if isSensitiveMetaKey(k) || ScrubErrorText(v) != v {
+		if isDeniedKey(k) || scrubEventField(k, maxEventFieldBytes) != k || ScrubErrorText(v) != v {
 			dirty = true
 			break
 		}
@@ -104,10 +108,14 @@ func sanitizeEvent(e *Event) {
 	}
 	clean := make(map[string]string, len(e.Metadata))
 	for k, v := range e.Metadata {
-		if isSensitiveMetaKey(k) {
+		if isDeniedKey(k) {
 			continue
 		}
-		clean[k] = ScrubErrorText(v)
+		ck := scrubEventField(k, maxEventFieldBytes)
+		if ck == "" || isDeniedKey(ck) {
+			continue
+		}
+		clean[ck] = ScrubErrorText(v)
 	}
 	if len(clean) == 0 {
 		e.Metadata = nil

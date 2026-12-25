@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
 	"github.com/KPP69/DeBrowser/internal/mihomo"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/store"
@@ -54,10 +55,10 @@ func (s *ProxyService) ListBindings() ([]BindingView, error) {
 
 // --- bindings ---
 
-// allocatePortLocked picks the lowest free listener port: not
-// held by another binding and not answering on loopback.
-func (s *ProxyService) allocatePortLocked(ctx context.Context) (int, error) {
-	used, err := s.store.UsedProxyPorts(ctx)
+// allocateFreePort picks the lowest free listener port not held by another
+// binding in SQLite and not occupied on loopback (<0.1ms per check via net.Listen).
+func allocateFreePort(ctx context.Context, st *store.Store) (int, error) {
+	used, err := st.UsedProxyPorts(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -88,39 +89,60 @@ func (s *ProxyService) SetBinding(operationID, instanceID, nodeID string) (Bindi
 func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error) {
 	ctx, cancel := proxyDBCtx()
 	defer cancel()
-	if _, err := s.store.GetInstance(ctx, instanceID); err != nil {
-		return BindingView{}, fmt.Errorf("实例不存在")
+
+	var (
+		port    int
+		node    model.ProxyNode
+		srcName string
+	)
+	run := func() error {
+		if err := s.store.WithTx(ctx, func(tx *store.Store) error {
+			if _, err := tx.GetInstance(ctx, instanceID); err != nil {
+				return fmt.Errorf("实例不存在")
+			}
+			n, err := tx.GetProxyNode(ctx, nodeID)
+			if err != nil {
+				return fmt.Errorf("代理节点不存在")
+			}
+			node = n
+			if existing, err := tx.GetProxyBinding(ctx, instanceID); err == nil {
+				port = existing.ListenPort
+			} else if errors.Is(err, store.ErrNotFound) {
+				p, err := allocateFreePort(ctx, tx)
+				if err != nil {
+					return err
+				}
+				port = p
+			} else {
+				return fmt.Errorf("读取实例现有代理绑定失败，已中止设置：%w", err)
+			}
+			if err := tx.UpsertProxyBinding(ctx, model.InstanceProxyBinding{
+				InstanceID: instanceID, NodeID: nodeID, ListenPort: port,
+			}); err != nil {
+				return err
+			}
+			if src, err := tx.GetProxySource(ctx, node.SourceID); err == nil {
+				srcName = src.Name
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		return s.markDesiredAndReload(ctx)
 	}
-	node, err := s.store.GetProxyNode(ctx, nodeID)
-	if err != nil {
-		return BindingView{}, fmt.Errorf("代理节点不存在")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	port := 0
-	if existing, err := s.store.GetProxyBinding(ctx, instanceID); err == nil {
-		port = existing.ListenPort
-	} else if errors.Is(err, store.ErrNotFound) {
-		p, err := s.allocatePortLocked(ctx)
-		if err != nil {
+
+	// Acquire InstanceService fileLock + verify AtRest BEFORE ProxyService locks
+	// (strict Level 2 -> Level 7 reloadMu -> Level 8 s.mu DAG).
+	if s.withInstanceAtRest != nil {
+		if err := s.withInstanceAtRest(ctx, instanceID, "修改代理绑定", func(model.Instance) error {
+			return run()
+		}); err != nil {
 			return BindingView{}, err
 		}
-		port = p
-	} else {
-		return BindingView{}, fmt.Errorf("读取实例现有代理绑定失败，已中止设置：%w", err)
-	}
-	if err := s.store.UpsertProxyBinding(ctx, model.InstanceProxyBinding{
-		InstanceID: instanceID, NodeID: nodeID, ListenPort: port,
-	}); err != nil {
+	} else if err := run(); err != nil {
 		return BindingView{}, err
 	}
-	if err := s.reloadLocked(ctx); err != nil {
-		return BindingView{}, err
-	}
-	srcName := ""
-	if src, err := s.store.GetProxySource(ctx, node.SourceID); err == nil {
-		srcName = src.Name
-	}
+
 	return BindingView{
 		InstanceID: instanceID, NodeID: nodeID, NodeName: node.Name,
 		SourceName: srcName, ListenPort: port,
@@ -141,32 +163,44 @@ func (s *ProxyService) ClearBinding(operationID, instanceID string) error {
 func (s *ProxyService) clearBinding(instanceID string) error {
 	ctx, cancel := proxyDBCtx()
 	defer cancel()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.store.DeleteProxyBinding(ctx, instanceID); err != nil {
-		return err
+
+	run := func() error {
+		if err := s.store.DeleteProxyBinding(ctx, instanceID); err != nil {
+			return err
+		}
+		return s.markDesiredAndReload(ctx)
 	}
-	return s.reloadLocked(ctx)
+
+	if s.withInstanceAtRest != nil {
+		// Unbound or missing instance: only enforce AtRest when the instance exists.
+		if _, err := s.store.GetInstance(ctx, instanceID); err == nil {
+			return s.withInstanceAtRest(ctx, instanceID, "取消代理绑定", func(model.Instance) error {
+				return run()
+			})
+		}
+	}
+	return run()
 }
 
-// WireProxy connects InstanceService's launch-time proxy lookup hook to
-// ProxyService without exporting an internal method on ProxyService.
+// WireProxy connects InstanceService's launch-time proxy lookup, deletion hook,
+// and authoritative AtRest guards to ProxyService without exporting internal
+// methods into Wails bindings.
 func WireProxy(inst *InstanceService, proxy *ProxyService) {
+	if inst == nil || proxy == nil {
+		return
+	}
 	inst.ProxyPortFor = proxy.proxyPortForInstance
 	inst.onInstanceDeleted = proxy.onInstanceDeleted
+	proxy.withInstanceAtRest = inst.withInstanceAtRest
+	proxy.withInstancesAtRest = inst.withInstancesAtRest
 }
 
 func (s *ProxyService) onInstanceDeleted(ctx context.Context, instanceID string) {
 	defer s.notifyStateChange()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.reloadLocked(ctx); err != nil {
-		// Advance configGen even on error so an in-flight StartCore retries
-		// regeneration/reload after startup instead of keeping a ghost listener.
-		s.configGen++
-		if s.log != nil {
-			s.log.Warn("proxy: reload after instance delete failed", "instance", instanceID, "error", err)
-		}
+	// Always bump desiredGen before attempting reload so even a canceled ctx
+	// during coreStarting forces StartCore to reload after startup.
+	if err := s.markDesiredAndReload(ctx); err != nil {
+		s.warnLog("proxy: reload after instance delete failed", "instance", instanceID, "error", err)
 	}
 }
 
@@ -190,14 +224,21 @@ func (s *ProxyService) proxyPortForInstance(instanceID string) (int, error) {
 	if inst, err := s.store.GetInstance(ctx, instanceID); err == nil {
 		instName = inst.Name
 	}
-	s.mu.Lock()
-	running := false
-	if err := s.initCoreLocked(); err == nil {
-		running = s.coreRunningLocked()
+	if b.NodeID == "" {
+		return 0, fmt.Errorf("实例「%s」绑定的代理节点已失效，请重新选择代理节点或取消该实例的代理绑定", instName)
 	}
+
+	s.mu.Lock()
+	state := s.state
+	desired, applied := s.desiredGen, s.appliedGen
+	mgr, cl, hasStartHook := s.manager, s.httpClient, s.startCoreFn != nil
 	s.mu.Unlock()
-	if !running {
+
+	if state != coreRunning || !s.probeCoreHealthy(mgr, cl, hasStartHook) {
 		return 0, fmt.Errorf("实例「%s」已绑定代理节点，但代理核心未启动；请先在代理配置页面启动核心，或取消该实例的代理绑定", instName)
+	}
+	if applied != desired {
+		return 0, fmt.Errorf("实例「%s」的代理配置尚未成功重载到代理核心，请重启代理核心后重试", instName)
 	}
 	if !mihomo.ProbeListener(b.ListenPort) {
 		return 0, fmt.Errorf("实例「%s」的代理监听端口 %d 未就绪，请重启代理核心后重试", instName, b.ListenPort)

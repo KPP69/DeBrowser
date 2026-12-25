@@ -19,18 +19,26 @@ import (
 // created twice; a target whose URL is still unknown is
 // left to the targetInfoChanged path, as before.
 func (s *SyncService) reconcileMasterTargets(sess *syncSession) {
+	sess.mu.Lock()
+	client := sess.masterClient
+	track := sess.masterTrack
+	sess.mu.Unlock()
+	if client == nil || track == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(sess.ctx, 10*time.Second)
 	defer cancel()
-	targets, err := listPageTargets(ctx, sess.masterClient)
+	targets, err := listPageTargets(ctx, client)
 	if err != nil {
 		return
 	}
 	for _, ti := range targets {
-		if ti.URL != "" {
-			sess.noteTargetURL(ti.ID, ti.URL)
+		// Always record the target even when ti.URL == "" so a subsequent
+		// Target.targetInfoChanged resolving its URL is never dropped.
+		sess.noteTargetURL(ti.ID, ti.URL)
+		if err := track.Attach(ctx, ti.ID); err == nil {
+			sess.offerTarget(ti.ID)
 		}
-		_ = sess.masterTrack.Attach(ctx, ti.ID)
-		sess.offerTarget(ti.ID)
 	}
 }
 
@@ -56,29 +64,17 @@ func (s *SyncService) startFollower(sess *syncSession, followerID string, master
 		sess.dropDialogScope("follower:" + id)
 		sess.noteFollowerFailed(id, reason)
 	})
-	if _, err := client.Call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}); err != nil {
-		client.Close()
-		return nil, "发现标签失败"
+	w.identity = info
+	if s.Auditor != nil {
+		w.log = s.Auditor.Logger()
 	}
-	// Initial mapping for every pre-existing master tab:
-	// the follower's own existing tabs are reused first and
-	// new tabs are created only where no counterpart can be
-	// reused. A tab whose correspondence cannot be
-	// established reliably fails THIS follower's start with
-	// a clear reason — mappings are never guessed.
-	if err := w.initTargets(ctx, masterTargets, activeMasterTarget); err != nil {
-		client.Close()
-		if errors.Is(err, errInitialMapping) {
-			return nil, errInitialMapping.Error() + "，请关闭多余标签页后重试"
-		}
-		return nil, "建立已有标签页对应关系失败"
-	}
-	// A JavaScript dialog on a follower is never answered
-	// automatically (the user might cancel on the master
-	// while a follower accepted — the operations would
-	// diverge). It pauses the session like a master dialog;
-	// when it closes, target state is re-confirmed through
-	// the normal activation refresh before dispatch resumes.
+	// Register follower event handlers BEFORE Target.setDiscoverTargets so no
+	// targetDestroyed or javascriptDialogOpening is missed during startup.
+	// A JavaScript dialog on a follower is never answered automatically (the
+	// user might cancel on the master while a follower accepted — the
+	// operations would diverge). It pauses the session like a master dialog;
+	// when it closes, target state is re-confirmed through the normal
+	// activation refresh before dispatch resumes.
 	client.On("Page.javascriptDialogOpening", func(ev cdp.Event) {
 		tid, ok := w.track.TargetOfSession(ev.SessionID)
 		if !ok {
@@ -102,11 +98,29 @@ func (s *SyncService) startFollower(sess *syncSession, followerID string, master
 			return
 		}
 		sid := w.track.Forget(p.TargetID)
+		w.forgetFollowerTarget(p.TargetID)
 		sess.dropDialogTarget(scope, p.TargetID)
 		if sid != "" {
 			sess.dropDialogTarget(scope, sid)
 		}
 	})
+	if _, err := client.Call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}); err != nil {
+		client.Close()
+		return nil, "发现标签失败"
+	}
+	// Initial mapping for every pre-existing master tab:
+	// the follower's own existing tabs are reused first and
+	// new tabs are created only where no counterpart can be
+	// reused. A tab whose correspondence cannot be
+	// established reliably fails THIS follower's start with
+	// a clear reason — mappings are never guessed.
+	if err := w.initTargets(ctx, masterTargets, activeMasterTarget); err != nil {
+		client.Close()
+		if errors.Is(err, errInitialMapping) {
+			return nil, errInitialMapping.Error() + "，请关闭多余标签页后重试"
+		}
+		return nil, "建立已有标签页对应关系失败"
+	}
 	w.start(sess.ctx)
 	return w, ""
 }

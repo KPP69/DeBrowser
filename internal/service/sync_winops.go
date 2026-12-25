@@ -95,12 +95,8 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 	if work == nil {
 		return fmt.Errorf("所选显示器不存在")
 	}
-	type winRef struct {
-		hwnd    uintptr
-		current winmgr.Placement
-		screen  winmgr.Rect
-	}
-	wins := make([]winRef, 0, len(instanceIDs))
+	wins := make([]arrangeWinRef, 0, len(instanceIDs))
+	pendingSaved := make(map[uintptr]savedWindow, len(instanceIDs))
 	seen := make(map[string]bool, len(instanceIDs))
 	for _, id := range instanceIDs {
 		if seen[id] {
@@ -111,30 +107,82 @@ func (s *SyncService) arrange(instanceIDs []string, monitorID int) error {
 		if err != nil {
 			return fmt.Errorf("实例 %s：%w", id, err)
 		}
-		pl, scr, err := defaultWindowGeometry(hwnd)
+		pl, scr, err := s.geometryOf(hwnd)
 		if err != nil {
 			return err
 		}
-		s.savedMu.Lock()
-		if _, kept := s.savedPlacements[hwnd]; !kept {
-			s.savedPlacements[hwnd] = savedWindow{
+		if _, dup := pendingSaved[hwnd]; !dup {
+			pendingSaved[hwnd] = savedWindow{
 				InstanceID: id, PID: info.PID, CreatedAt: info.ProcessCreateAt, Placement: pl,
 			}
 		}
-		s.savedMu.Unlock()
-		wins = append(wins, winRef{hwnd: hwnd, current: pl, screen: scr})
+		wins = append(wins, arrangeWinRef{hwnd: hwnd, current: pl, screen: scr})
 	}
 	rects := winmgr.ArrangeRects(*work, len(wins))
+	return s.applyArrangePlan(wins, rects, pendingSaved)
+}
+
+type arrangeWinRef struct {
+	hwnd    uintptr
+	current winmgr.Placement
+	screen  winmgr.Rect
+}
+
+func (s *SyncService) applyArrangePlan(wins []arrangeWinRef, rects []winmgr.Rect, pendingSaved map[uintptr]savedWindow) error {
+	newlySaved := make(map[uintptr]bool, len(pendingSaved))
+	s.savedMu.Lock()
+	if s.savedPlacements == nil {
+		s.savedPlacements = map[uintptr]savedWindow{}
+	}
+	for hwnd, sw := range pendingSaved {
+		prev, kept := s.savedPlacements[hwnd]
+		sameProcess := kept && prev.InstanceID == sw.InstanceID && prev.PID == sw.PID && prev.CreatedAt == sw.CreatedAt
+		if !sameProcess {
+			s.savedPlacements[hwnd] = sw
+			newlySaved[hwnd] = true
+		}
+	}
+	s.savedMu.Unlock()
+	moved := make([]arrangeWinRef, 0, len(wins))
+	rollback := func(moveErr error) error {
+		rolledBack := make(map[uintptr]bool, len(moved))
+		movedSet := make(map[uintptr]bool, len(moved))
+		rollbackFailed := false
+		for j := len(moved) - 1; j >= 0; j-- {
+			mw := moved[j]
+			movedSet[mw.hwnd] = true
+			if err := s.setWindowPlacement(mw.hwnd, mw.current); err != nil {
+				rollbackFailed = true
+			} else {
+				rolledBack[mw.hwnd] = true
+			}
+		}
+		s.savedMu.Lock()
+		for hwnd := range newlySaved {
+			if !movedSet[hwnd] || rolledBack[hwnd] {
+				delete(s.savedPlacements, hwnd)
+			}
+		}
+		s.savedMu.Unlock()
+		if rollbackFailed {
+			return fmt.Errorf("%w（部分窗口未能自动回滚，请点击「恢复窗口」重试）", moveErr)
+		}
+		return moveErr
+	}
 	for i, w := range wins {
 		restore, screen := planArrange(w.current, w.screen, rects[i])
 		if restore != nil {
 			if err := s.setWindowPlacement(w.hwnd, *restore); err != nil {
-				return err
+				return rollback(err)
 			}
+			moved = append(moved, w)
 		}
 		if screen != nil {
 			if err := s.applyWindowRect(w.hwnd, *screen); err != nil {
-				return err
+				return rollback(err)
+			}
+			if restore == nil {
+				moved = append(moved, w)
 			}
 		}
 	}
@@ -203,23 +251,45 @@ func planArrange(current winmgr.Placement, currentScreen, target winmgr.Rect) (*
 // starting the 300ms poll loop, so pre-existing layout is not mistaken for a
 // change and stacked onto followers.
 func (s *SyncService) startMirror(sess *syncSession) {
-	masterHWND, _, err := s.resolveWindow(sess.masterID)
-	if err != nil || masterHWND == 0 {
+	s.winMu.Lock()
+	if sess.isTornDown() {
+		s.winMu.Unlock()
+		return
+	}
+	masterHWND, masterInfo, err := s.resolveWindow(sess.masterID)
+	if err != nil || masterHWND == 0 ||
+		masterInfo.PID != sess.master.PID || masterInfo.ProcessCreateAt != sess.master.ProcessCreateAt {
+		s.winMu.Unlock()
 		return
 	}
 	pl, scr, err := s.geometryOf(masterHWND)
 	if err != nil {
+		s.winMu.Unlock()
 		return
 	}
+	resolvedFollowers := map[string]followerWinRef{}
+	sess.forEachFollower(func(w *followerWorker) {
+		if w.isFailed() {
+			return
+		}
+		if hwnd, info, err := s.resolveWindow(w.id); err == nil && hwnd != 0 &&
+			info.PID == w.identity.PID && info.ProcessCreateAt == w.identity.ProcessCreateAt {
+			resolvedFollowers[w.id] = followerWinRef{
+				hwnd:      hwnd,
+				pid:       info.PID,
+				createdAt: info.ProcessCreateAt,
+			}
+		}
+	})
 	sess.mu.Lock()
 	sess.lastMasterPl = &pl
 	sess.lastMasterScr = &scr
 	sess.masterHWND = masterHWND
+	sess.followerHWNDs = resolvedFollowers
 	sess.mu.Unlock()
-	for id := range sess.followersSnapshot() {
-		if hwnd, _, err := s.resolveWindow(id); err == nil && hwnd != 0 {
-			sess.followerHWNDs[id] = hwnd
-		}
+	s.winMu.Unlock()
+	if sess.isTornDown() {
+		return
 	}
 	lifecycle.SafeGo(nil, "sync.mirrorLoop", func() {
 		tick := time.NewTicker(300 * time.Millisecond)
@@ -279,6 +349,10 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 	}
 	sess.mu.Lock()
 	masterHWND := sess.masterHWND
+	followerWins := make(map[string]followerWinRef, len(sess.followerHWNDs))
+	for id, ref := range sess.followerHWNDs {
+		followerWins[id] = ref
+	}
 	sess.mu.Unlock()
 	if masterHWND == 0 || s.ownerPID(masterHWND) != sess.master.PID {
 		return
@@ -287,24 +361,26 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 	if err != nil || !sess.noteMasterGeometry(pl, scr) {
 		return
 	}
-	for id, hwnd := range sess.followerHWNDs {
+	for id, ref := range followerWins {
 		w := sess.followerByID(id)
 		if w == nil || w.isFailed() {
 			continue
 		}
-		info, ok := s.instances.syncRuntimeInfo(id)
-		if !ok || !s.instances.verifySyncIdentity(info) || s.ownerPID(hwnd) != info.PID {
+		if !s.instances.verifySyncIdentity(w.identity) ||
+			ref.pid != w.identity.PID ||
+			ref.createdAt != w.identity.ProcessCreateAt ||
+			s.ownerPID(ref.hwnd) != w.identity.PID {
 			continue
 		}
-		fpl, err := winmgr.GetPlacement(hwnd)
+		fpl, fscr, err := s.geometryOf(ref.hwnd)
 		if err != nil {
 			continue
 		}
-		screen, placement := winmgr.PlanWindowMirror(pl, scr, fpl)
+		screen, placement := winmgr.PlanWindowMirror(pl, scr, fpl, fscr)
 		if screen != nil {
-			_ = s.applyWindowRect(hwnd, *screen)
+			_ = s.applyWindowRect(ref.hwnd, *screen)
 		} else if placement != nil {
-			_ = s.setWindowPlacement(hwnd, *placement)
+			_ = s.setWindowPlacement(ref.hwnd, *placement)
 		}
 	}
 }

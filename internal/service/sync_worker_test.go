@@ -170,3 +170,86 @@ func popQueueForTest(q *syncQueue, wait time.Duration) (PageEvent, bool) {
 	}
 	return q.tryPop()
 }
+
+func TestFollowerWorker_SkipsComposingKeyEvents(t *testing.T) {
+	f := newFakeBrowserCDP(t)
+	w := startedWorker(t, f)
+
+	// IME composition keydown/keyup must be skipped (text arrives via inserttext).
+	w.enqueue(PageEvent{Kind: "keydown", Source: "M1", Key: "Process", Code: "KeyA", Composing: true})
+	w.enqueue(PageEvent{Kind: "keyup", Source: "M1", Key: "Process", Code: "KeyA", Composing: true})
+	// Non-composing keydown acts as a barrier proving the worker processed prior events.
+	w.enqueue(PageEvent{Kind: "keydown", Source: "M1", Key: "b", Code: "KeyB", Composing: false})
+
+	waitFor(t, "non-composing key dispatched", func() bool {
+		return f.findCalls("Input.dispatchKeyEvent", "S-FT-1", "keyDown", "KeyB") == 1
+	})
+	if n := f.findCalls("Input.dispatchKeyEvent", "S-FT-1", "keyDown", "KeyA"); n != 0 {
+		t.Fatalf("composing keyDown was forwarded %d times, want 0", n)
+	}
+	if n := f.findCalls("Input.dispatchKeyEvent", "S-FT-1", "keyUp", "KeyA"); n != 0 {
+		t.Fatalf("composing keyUp was forwarded %d times, want 0", n)
+	}
+}
+
+func TestFollowerWorker_DrainPendingClosesCoversOverflowTargetClosed(t *testing.T) {
+	f := newFakeBrowserCDP(t)
+	client := dialFake(t, f)
+	w := newFollowerWorker("f1", client, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	t.Cleanup(w.close)
+
+	ft, err := w.ensureTarget(ctx, "M1", "https://example.test/")
+	if err != nil {
+		t.Fatalf("ensureTarget M1: %v", err)
+	}
+	w.pairWith("M1", ft)
+
+	// Fill syncQueue to capacity (256/256) before starting the worker so the
+	// next targetclosed event overflows the queue and must be preserved in pendingCloses.
+	for i := 0; i < w.queue.cap; i++ {
+		w.enqueue(PageEvent{Kind: "keydown", Source: "M2", Key: "a", Code: "KeyA"})
+	}
+	w.enqueue(PageEvent{Kind: "targetclosed", Source: "M1"})
+
+	w.start(ctx)
+	waitFor(t, "overflowed targetclosed still closes follower tab", func() bool {
+		_, stillMapped := w.mappedTarget("M1")
+		return !stillMapped && f.closes.Load() >= 1
+	})
+}
+
+func TestFollowerWorker_DrainPendingClosesCoversTargetClosedAfterFailed(t *testing.T) {
+	f := newFakeBrowserCDP(t)
+	client := dialFake(t, f)
+	w := newFollowerWorker("f1", client, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	t.Cleanup(w.close)
+
+	ft1, err := w.ensureTarget(ctx, "M1", "https://example.test/1")
+	if err != nil {
+		t.Fatalf("ensureTarget M1: %v", err)
+	}
+	w.pairWith("M1", ft1)
+	ft2, err := w.ensureTarget(ctx, "M2", "https://example.test/2")
+	if err != nil {
+		t.Fatalf("ensureTarget M2: %v", err)
+	}
+	w.pairWith("M2", ft2)
+
+	// Fill syncQueue to capacity so M1's targetclosed triggers overflow + markFailed,
+	// and M2's targetclosed arrives when w.isFailed() is already true (teardownMasterGone pattern).
+	for i := 0; i < w.queue.cap; i++ {
+		w.enqueue(PageEvent{Kind: "keydown", Source: "M9", Key: "a", Code: "KeyA"})
+	}
+	w.enqueueMasterGoneTargets()
+
+	w.start(ctx)
+	waitFor(t, "both M1 and M2 follower tabs closed after overflow", func() bool {
+		_, ok1 := w.mappedTarget("M1")
+		_, ok2 := w.mappedTarget("M2")
+		return !ok1 && !ok2 && f.closes.Load() >= 2
+	})
+}

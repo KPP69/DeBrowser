@@ -26,6 +26,11 @@ const BindingName = "__debrowserSyncReport"
 //	input   {text}          — an insertion increment only
 //	compositionend {text}   — final IME text
 //	visibility {visible}
+//	blur
+//
+// High-rate pointermove/wheel traffic is coalesced per animation frame
+// (requestAnimationFrame) and flushed immediately before any discrete
+// event so causal ordering is strictly preserved without flooding CDP.
 //
 // Input increments: the script diffs nothing and stores no
 // field content; it forwards the InputEvent's own data payload
@@ -36,6 +41,8 @@ const Script = `
   if (window.top !== window.self) return;
   var report = window.__debrowserSyncReport;
   if (typeof report !== "function") return;
+  if (window.__debrowserSyncInstalled) return;
+  window.__debrowserSyncInstalled = true;
   function send(kind, fields) {
     var ev = { kind: kind };
     for (var k in fields) ev[k] = fields[k];
@@ -44,43 +51,151 @@ const Script = `
   function mods(e) {
     return { ctrl: !!e.ctrlKey, alt: !!e.altKey, shift: !!e.shiftKey, meta: !!e.metaKey };
   }
+  var pendingMove = null;
+  var pendingWheel = null;
+  var pendingFirst = "";
+  var rafScheduled = false;
+  var pressedButtons = 0;
+  var lastCompKind = "";
+  var lastCompText = "";
+  var lastCompAt = 0;
+  function flushMove() {
+    if (pendingMove) {
+      var m = pendingMove;
+      pendingMove = null;
+      send("pointermove", m);
+    }
+  }
+  function flushWheel() {
+    if (pendingWheel) {
+      var w = pendingWheel;
+      pendingWheel = null;
+      send("wheel", w);
+    }
+  }
+  function flushPending() {
+    rafScheduled = false;
+    var first = pendingFirst;
+    pendingFirst = "";
+    if (first === "wheel") {
+      flushWheel();
+      flushMove();
+    } else {
+      flushMove();
+      flushWheel();
+    }
+  }
+  function scheduleFlush() {
+    if (rafScheduled) return;
+    rafScheduled = true;
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(flushPending);
+    } else if (typeof setTimeout === "function") {
+      setTimeout(flushPending, 16);
+    } else {
+      flushPending();
+    }
+  }
   window.addEventListener("pointerdown", function (e) {
+    flushPending();
+    lastCompKind = "";
+    if (typeof e.button === "number" && e.button >= 0 && e.button < 5) {
+      pressedButtons |= (1 << e.button);
+    }
     var f = { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons };
     send("pointerdown", f);
   }, true);
   window.addEventListener("pointerup", function (e) {
+    flushPending();
+    if (typeof e.button === "number" && e.button >= 0 && e.button < 5) {
+      pressedButtons &= ~(1 << e.button);
+    }
     var f = { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons };
     send("pointerup", f);
   }, true);
+  window.addEventListener("pointercancel", function (e) {
+    flushPending();
+    pressedButtons = 0;
+    var btn = (typeof e.button === "number" && e.button >= 0 && e.button < 5) ? e.button : -1;
+    send("pointercancel", { x: e.clientX, y: e.clientY, button: btn, buttons: 0 });
+  }, true);
   window.addEventListener("pointermove", function (e) {
-    send("pointermove", { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons });
+    if (!pendingMove && !pendingFirst) pendingFirst = "move";
+    pendingMove = { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons };
+    scheduleFlush();
   }, true);
   window.addEventListener("wheel", function (e) {
-    send("wheel", { x: e.clientX, y: e.clientY, deltaX: e.deltaX, deltaY: e.deltaY });
+    if (!pendingWheel && !pendingFirst) pendingFirst = "wheel";
+    if (!pendingWheel) {
+      pendingWheel = { x: e.clientX, y: e.clientY, deltaX: e.deltaX, deltaY: e.deltaY };
+    } else {
+      pendingWheel.x = e.clientX;
+      pendingWheel.y = e.clientY;
+      pendingWheel.deltaX += e.deltaX;
+      pendingWheel.deltaY += e.deltaY;
+    }
+    scheduleFlush();
   }, true);
   window.addEventListener("keydown", function (e) {
     if (e.key === "Dead") return;
+    flushPending();
+    lastCompKind = "";
     var f = { key: e.key, code: e.code, location: e.location || 0, repeat: !!e.repeat, composing: !!e.isComposing };
     var m = mods(e); for (var k in m) f[k] = m[k];
     send("keydown", f);
   }, true);
   window.addEventListener("keyup", function (e) {
     if (e.key === "Dead") return;
+    flushPending();
     var f = { key: e.key, code: e.code, location: e.location || 0, repeat: false, composing: !!e.isComposing };
     var m = mods(e); for (var k in m) f[k] = m[k];
     send("keyup", f);
   }, true);
   window.addEventListener("input", function (e) {
     if (e.isComposing) return;
-    if (e.inputType === "insertText" && typeof e.data === "string" && e.data) {
+    var t = e.inputType;
+    if ((t === "insertText" || t === "insertFromComposition" || t === "insertReplacementText" || t === "insertFromDrop") &&
+        typeof e.data === "string" && e.data) {
+      flushPending();
+      if (t === "insertFromComposition") {
+        var now = Date.now();
+        if (lastCompKind === "compositionend" && lastCompText === e.data && now - lastCompAt < 50) {
+          lastCompKind = "";
+          return;
+        }
+        lastCompKind = "insertFromComposition";
+        lastCompText = e.data;
+        lastCompAt = now;
+      } else {
+        lastCompKind = "";
+      }
       send("input", { text: e.data });
     }
   }, true);
   window.addEventListener("compositionend", function (e) {
     var text = e.data || "";
-    if (text) send("compositionend", { text: text });
+    if (!text) return;
+    flushPending();
+    var now = Date.now();
+    if (lastCompKind === "insertFromComposition" && lastCompText === text && now - lastCompAt < 50) {
+      lastCompKind = "";
+      return;
+    }
+    lastCompKind = "compositionend";
+    lastCompText = text;
+    lastCompAt = now;
+    send("compositionend", { text: text });
   }, true);
-  function visibility() { send("visibility", { visible: document.visibilityState === "visible" }); }
+  window.addEventListener("blur", function () {
+    flushPending();
+    pressedButtons = 0;
+    lastCompKind = "";
+    send("blur", {});
+  });
+  function visibility() {
+    if (document.visibilityState !== "visible") flushPending();
+    send("visibility", { visible: document.visibilityState === "visible" });
+  }
   document.addEventListener("visibilitychange", visibility);
   visibility();
 })();

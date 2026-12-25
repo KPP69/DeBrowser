@@ -42,7 +42,11 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 			}
 			if !sess.hasTargetURL(tid) {
 				// Target was destroyed while Attach was in flight.
-				sess.masterTrack.Forget(tid)
+				if sid := sess.masterTrack.Forget(tid); sid != "" {
+					dctx, dcancel := context.WithTimeout(context.Background(), 3*time.Second)
+					_, _ = client.Call(dctx, "", "Target.detachFromTarget", map[string]any{"sessionId": sid})
+					dcancel()
+				}
 				return
 			}
 			if !sess.live() {
@@ -234,6 +238,16 @@ func (s *SyncService) onMasterEvent(sess *syncSession, targetID string, ev PageE
 	if targetID != active {
 		return // only the confirmed active page is a source
 	}
+	if ev.Kind == "blur" {
+		sess.compMu.Lock()
+		sess.compPending = false
+		sess.compText = ""
+		sess.compMu.Unlock()
+		sess.forEachFollower(func(w *followerWorker) {
+			w.enqueue(PageEvent{Kind: "release", Source: targetID})
+		})
+		return
+	}
 	sess.dispatch(ev)
 }
 
@@ -263,23 +277,17 @@ func (s *SyncService) watchdog(sess *syncSession) {
 				return
 			}
 			sess.forEachFollower(func(w *followerWorker) {
-				if info, ok := s.instances.syncRuntimeInfo(w.id); !ok || !s.instances.verifySyncIdentity(info) {
+				if !s.instances.verifySyncIdentity(w.identity) {
 					w.markFailed("实例已退出或身份无法确认")
 				}
 			})
 
 			// Window sizes can change while sync runs (user resize,
 			// arrangement, DPI change). Re-read both viewports so the
-			// coordinate scaling stays correct; refreshViewports is
-			// idempotent and runs off this goroutine.
-			if active := sess.activeTargetID(); active != "" {
-				if sess.viewportRefreshing.CompareAndSwap(false, true) {
-					target := active
-					lifecycle.SafeGo(nil, "sync.refreshViewports", func() {
-						defer sess.viewportRefreshing.Store(false)
-						sess.refreshViewports(target)
-					})
-				}
+			// coordinate scaling stays correct; scheduleViewportRefresh is
+			// single-flight and runs off this goroutine.
+			if sess.activeTargetID() != "" {
+				sess.scheduleViewportRefresh()
 			}
 		}
 	}

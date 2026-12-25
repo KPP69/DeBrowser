@@ -283,3 +283,11 @@ func TestUpdateNameUniqueness(t *testing.T) {
 		t.Errorf("keeping own name refused: %v", err)
 	}
 }
+
+func TestValidateProfileComponentRejectsTrailingSpaceReservedNames(t *testing.T) {
+	for _, bad := range []string{"CON .txt", "NUL .dir", "COM1 .x", "LPT9   .log"} {
+		if err := validateProfileComponent(bad); err == nil {
+			t.Fatalf("validateProfileComponent(%q) = nil, want Windows reserved-name error", bad)
+		}
+	}
+}

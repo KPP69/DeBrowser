@@ -56,7 +56,7 @@ function renderTable(over: Partial<InstanceTableProps> = {}) {
         allSelected={false}
         batchBusy={false}
         browsersLoaded={true}
-        actingId={null}
+        actingIds={new Set()}
         proxyBindings={bindings}
         onToggleSelected={record("toggleSelected")}
         onToggleSelectAll={record("toggleSelectAll")}
@@ -229,6 +229,24 @@ test("actions column uses 3-part layout (primary button, aria-hidden divider, se
       assert.equal(deleteBtn.tagName, "BUTTON");
       assert.ok(deleteBtn.className.includes("h-7") && deleteBtn.className.includes("w-7") && deleteBtn.className.includes("enabled:hover:bg-(--danger-bg)"));
     }
+  } finally {
+    cleanup(root, container);
+  }
+});
+
+test("actingIds disables multiple rows independently including checkbox, edit, and delete", () => {
+  const { container, root } = renderTable({ actingIds: new Set(["i1", "i2"]) });
+  try {
+    const startBtn = buttonByTitle(container, "启动");
+    const stopBtn = buttonByTitle(container, "关闭");
+    assert.equal(startBtn.disabled, true, "first in-flight row primary button disabled");
+    assert.equal(stopBtn.disabled, true, "second in-flight row primary button disabled");
+    const box1 = container.querySelector('input[aria-label="选择实例 甲"]') as HTMLInputElement;
+    assert.equal(box1.disabled, true, "in-flight row checkbox disabled");
+    const editButtons = [...container.querySelectorAll('button[title="编辑"]')] as HTMLButtonElement[];
+    assert.equal(editButtons[0]?.disabled, true, "in-flight row edit button disabled");
+    const deleteBtn1 = container.querySelector('button[title="删除实例"]') as HTMLButtonElement;
+    assert.equal(deleteBtn1.disabled, true, "in-flight row delete button disabled");
   } finally {
     cleanup(root, container);
   }

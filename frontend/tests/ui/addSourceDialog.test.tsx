@@ -317,3 +317,21 @@ test("clicking 取消 calls onClose", () => {
     cleanup(root, container);
   }
 });
+
+test("busy disables tab switching so in-flight submit cannot switch to file tab", () => {
+  const { container, root } = renderDialog({ busy: true });
+  try {
+    const fileTabBtn = buttonByText(container, "本地添加");
+    assert.equal(fileTabBtn.disabled, true);
+    act(() => {
+      fileTabBtn.click();
+    });
+    // Subscription URL input must remain mounted because tab switch is blocked while busy.
+    assert.ok(
+      container.querySelector('input[placeholder="https://…"]'),
+      "subscription URL input must stay visible when busy blocks tab switch",
+    );
+  } finally {
+    cleanup(root, container);
+  }
+});

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/runner"
 	"github.com/KPP69/DeBrowser/internal/store"
+	"github.com/KPP69/DeBrowser/internal/winfs"
 )
 
 const maxReconcileEvents = 256
@@ -57,6 +59,7 @@ func ReportReconciliation(s *InstanceService) {
 // live OS process: confirmed processes are re-attached, disproved ones are
 // cleared, and unverifiable ones enter the StatusUnknown safety hold.
 func (s *InstanceService) reconcileRuntimeAtStartup(c context.Context) error {
+	s.sweepQuarantineDirs()
 	if n, err := s.store.ReconcileInstanceStatuses(c); err != nil {
 		return err
 	} else if n > 0 {
@@ -70,6 +73,43 @@ func (s *InstanceService) reconcileRuntimeAtStartup(c context.Context) error {
 		s.reconcileOne(c, rt)
 	}
 	return nil
+}
+
+const quarantineDirPrefix = ".debrowser-quarantine-"
+
+func (s *InstanceService) sweepQuarantineDirs() {
+	if s.layout.Profiles == "" {
+		return
+	}
+	entries, err := os.ReadDir(s.layout.Profiles)
+	if err != nil {
+		return
+	}
+	resolvedProfiles, err := winfs.ResolveFinalPath(s.layout.Profiles)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, quarantineDirPrefix) {
+			continue
+		}
+		full := filepath.Join(s.layout.Profiles, name)
+		info, lerr := os.Lstat(full)
+		if lerr != nil || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if reparse, rerr := winfs.IsReparsePoint(full); rerr != nil || reparse {
+			continue
+		}
+		resolvedFull, rerr := winfs.ResolveFinalPath(full)
+		if rerr != nil || winfs.SamePath(resolvedFull, resolvedProfiles) || !winfs.WithinDir(resolvedProfiles, resolvedFull) {
+			continue
+		}
+		if rerr := removeAllWritable(resolvedFull); rerr != nil && s.log != nil {
+			s.log.Warn("failed to sweep residual quarantine directory", "name", name, "err", rerr)
+		}
+	}
 }
 
 type verifyOutcome int
@@ -107,7 +147,7 @@ func (s *InstanceService) verifyRecordedProcess(rt model.InstanceRuntime) (verif
 	if rt.ExecutablePath == "" || info.ExecutablePath == "" {
 		return verifyUnknown, nil, 0
 	}
-	if !strings.EqualFold(filepath.Clean(info.ExecutablePath), filepath.Clean(rt.ExecutablePath)) {
+	if !sameExecutablePath(info.ExecutablePath, rt.ExecutablePath) {
 		return verifyNotOurs, nil, 0
 	}
 	if !info.HasCommandLine {
@@ -116,7 +156,7 @@ func (s *InstanceService) verifyRecordedProcess(rt model.InstanceRuntime) (verif
 	absDir := filepath.Join(s.layout.Data, filepath.FromSlash(rt.UserDataDir))
 	uses := commandLineUsesDir(info.CommandLine, absDir)
 	if !uses {
-		if resolved, rerr := resolveFinalPath(absDir); rerr == nil && resolved != absDir {
+		if resolved, rerr := winfs.ResolveFinalPath(absDir); rerr == nil && !winfs.SamePath(resolved, absDir) {
 			uses = commandLineUsesDir(info.CommandLine, resolved)
 		}
 	}
@@ -137,32 +177,96 @@ func (s *InstanceService) verifyRecordedProcess(rt model.InstanceRuntime) (verif
 // (never substring matching, so P-10 never matches P-1).
 func commandLineUsesDir(commandLine, absDir string) bool {
 	value, ok := runner.UserDataDirArg(commandLine)
-	return ok && strings.EqualFold(filepath.Clean(value), filepath.Clean(absDir))
+	return ok && winfs.SamePath(value, absDir)
+}
+
+func sameExecutablePath(a, b string) bool {
+	if winfs.SamePath(a, b) {
+		return true
+	}
+	ra, errA := winfs.ResolveFinalPath(a)
+	rb, errB := winfs.ResolveFinalPath(b)
+	if errA == nil && errB == nil {
+		return winfs.SamePath(ra, rb)
+	}
+	if errA == nil && winfs.SamePath(ra, b) {
+		return true
+	}
+	if errB == nil && winfs.SamePath(a, rb) {
+		return true
+	}
+	return false
 }
 
 func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRuntime) {
 	inst, err := s.store.GetInstance(c, rt.InstanceID)
 	if err != nil {
-		_ = s.store.DeleteInstanceRuntime(c, rt.InstanceID)
-		s.clearUnverifiedMark(rt.InstanceID)
+		if !errors.Is(err, store.ErrNotFound) {
+			s.log.Warn("failed to load instance during reconciliation", "id", rt.InstanceID, "err", err)
+			return
+		}
+		s.rtMu.Lock()
+		skip := s.procs[rt.InstanceID] != nil || s.transient[rt.InstanceID] != "" || s.unverified[rt.InstanceID] == unverifiedSession
+		s.rtMu.Unlock()
+		if skip {
+			return
+		}
+		if err := s.store.DeleteInstanceRuntime(c, rt.InstanceID); err != nil {
+			s.log.Warn("failed to delete orphan instance runtime", "id", rt.InstanceID, "err", err)
+			return
+		}
+		s.rtMu.Lock()
+		if s.unverified[rt.InstanceID] == unverifiedStartup {
+			delete(s.unverified, rt.InstanceID)
+		}
+		s.rtMu.Unlock()
+		return
+	}
+	s.rtMu.Lock()
+	alreadyActive := s.procs[inst.ID] != nil || s.transient[inst.ID] != ""
+	s.rtMu.Unlock()
+	if alreadyActive {
 		return
 	}
 	outcome, proc, cdpPort := s.verifyRecordedProcess(rt)
 	switch outcome {
 	case verifyConfirmed:
+		if err := s.store.SetInstanceStatus(c, inst.ID, model.StatusRunning); err != nil {
+			s.log.Warn("failed to persist running status during reconciliation", "id", inst.ID, "err", err)
+		}
 		w := &procWatch{proc: proc, done: make(chan struct{}), cdpPort: cdpPort, persisted: true}
 		s.rtMu.Lock()
+		if s.procs[inst.ID] != nil || s.transient[inst.ID] != "" || !s.startWatchLocked(inst.ID, w) {
+			s.rtMu.Unlock()
+			_ = proc.Close()
+			return
+		}
 		delete(s.unverified, inst.ID)
 		s.procs[inst.ID] = w
 		s.rtMu.Unlock()
-		_ = s.store.SetInstanceStatus(c, inst.ID, model.StatusRunning)
-		s.startWatch(inst.ID, w)
 		s.noteReconcile(inst.ID, "启动时重新识别运行中的实例", logging.StatusSuccess, "")
 		s.log.Info("re-attached to running browser instance", "id", inst.ID, "pid", rt.PID, "cdpPort", cdpPort)
 	case verifyGone, verifyNotOurs:
-		_ = s.store.DeleteInstanceRuntime(c, rt.InstanceID)
-		_ = s.store.SetInstanceStatus(c, inst.ID, model.StatusStopped)
-		s.clearUnverifiedMark(inst.ID)
+		s.rtMu.Lock()
+		skip := s.procs[inst.ID] != nil || s.transient[inst.ID] != "" || s.unverified[inst.ID] == unverifiedSession
+		s.rtMu.Unlock()
+		if skip {
+			return
+		}
+		if err := s.store.WithTx(c, func(tx *store.Store) error {
+			if err := tx.DeleteInstanceRuntime(c, rt.InstanceID); err != nil {
+				return err
+			}
+			return tx.SetInstanceStatus(c, inst.ID, model.StatusStopped)
+		}); err != nil {
+			s.log.Warn("failed to clear instance runtime during reconciliation", "id", inst.ID, "err", err)
+			return
+		}
+		s.rtMu.Lock()
+		if s.unverified[inst.ID] == unverifiedStartup {
+			delete(s.unverified, inst.ID)
+		}
+		s.rtMu.Unlock()
 		action := "启动时确认实例已关闭"
 		if outcome == verifyNotOurs {
 			action = "启动时确认原记录进程已不属于该实例"
@@ -173,6 +277,10 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		// Keep runtime record and persisted status intact; mark unverifiedStartup so
 		// effective status is StatusUnknown until lazy recovery or next startup.
 		s.rtMu.Lock()
+		if s.procs[inst.ID] != nil || s.transient[inst.ID] != "" || s.unverified[inst.ID] == unverifiedSession {
+			s.rtMu.Unlock()
+			return
+		}
 		s.unverified[inst.ID] = unverifiedStartup
 		s.rtMu.Unlock()
 		s.noteReconcile(inst.ID, "启动时无法确认实例运行状态", logging.StatusFailed, "进程身份无法确认，已进入安全保持状态")
@@ -196,13 +304,11 @@ func (s *InstanceService) tryRecoverUnverified(c context.Context, id string) {
 
 // effectiveStatus overlays in-memory runtime truth (transient -> procs -> unverified)
 // onto the persisted status.
-func (s *InstanceService) effectiveStatus(inst model.Instance) model.InstanceStatus {
-	s.rtMu.Lock()
-	defer s.rtMu.Unlock()
-	if t, ok := s.transient[inst.ID]; ok {
+func (s *InstanceService) effectiveStatusLocked(inst model.Instance) model.InstanceStatus {
+	if t := s.transient[inst.ID]; t != "" {
 		return t
 	}
-	if _, ok := s.procs[inst.ID]; ok {
+	if s.procs[inst.ID] != nil {
 		return model.StatusRunning
 	}
 	if s.unverified[inst.ID] != 0 {
@@ -211,18 +317,16 @@ func (s *InstanceService) effectiveStatus(inst model.Instance) model.InstanceSta
 	return inst.Status
 }
 
+func (s *InstanceService) effectiveStatus(inst model.Instance) model.InstanceStatus {
+	s.rtMu.Lock()
+	defer s.rtMu.Unlock()
+	return s.effectiveStatusLocked(inst)
+}
+
 func (s *InstanceService) applyEffectiveStatuses(list []model.Instance) {
 	s.rtMu.Lock()
 	defer s.rtMu.Unlock()
 	for i := range list {
-		id := list[i].ID
-		switch {
-		case s.transient[id] != "":
-			list[i].Status = s.transient[id]
-		case s.procs[id] != nil:
-			list[i].Status = model.StatusRunning
-		case s.unverified[id] != 0:
-			list[i].Status = model.StatusUnknown
-		}
+		list[i].Status = s.effectiveStatusLocked(list[i])
 	}
 }

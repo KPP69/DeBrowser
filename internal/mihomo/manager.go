@@ -21,15 +21,19 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/lifecycle"
+	"github.com/KPP69/DeBrowser/internal/winfs"
 )
 
 // CoreVersion is the pinned official Mihomo release.
 const CoreVersion = "v1.19.34"
+
+const coreLogMaxBytes int64 = 10 << 20 // 10 MB × 2 files (core.log + core.log.1)
 
 type releaseAsset struct {
 	file      string
@@ -101,6 +105,11 @@ var ensureBinaryFn = EnsureBinary
 // overridden in tests for deterministic cancellation/exit timing checks.
 var readinessPollInterval = 250 * time.Millisecond
 
+// stopWaitTimeout bounds how long Stop waits for the child to exit after Kill.
+var stopWaitTimeout = 5 * time.Second
+
+var downloadHTTPClient = &http.Client{Timeout: 90 * time.Second}
+
 func EnsureBinary(ctx context.Context, workdir string) error {
 	_, asset, ok := releaseURL()
 	if !ok {
@@ -120,7 +129,7 @@ func EnsureBinary(ctx context.Context, workdir string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := downloadHTTPClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载 Mihomo 核心失败：%w", err)
 	}
@@ -145,12 +154,35 @@ func EnsureBinary(ctx context.Context, workdir string) error {
 	if err := os.MkdirAll(workdir, 0o750); err != nil {
 		return err
 	}
-	tmp := bin + ".tmp"
-	if err := os.WriteFile(tmp, exe, 0o750); err != nil {
+	f, err := os.CreateTemp(workdir, binaryName()+".tmp-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, bin); err != nil {
+	tmp := f.Name()
+	cleanup := func() {
 		_ = os.Remove(tmp)
+	}
+	if err := f.Chmod(0o750); err != nil {
+		_ = f.Close()
+		cleanup()
+		return err
+	}
+	if _, err := f.Write(exe); err != nil {
+		_ = f.Close()
+		cleanup()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		cleanup()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := winfs.RenameWithRetry(tmp, bin); err != nil {
+		cleanup()
 		return err
 	}
 	return nil
@@ -182,16 +214,93 @@ func extractExecutable(artifact []byte, file string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(gz, 256<<20))
 }
 
+// rotatingLogWriter bounds core.log live while the core runs, rotating
+// core.log -> core.log.1 whenever writing would exceed maxBytes (2 files max).
+type rotatingLogWriter struct {
+	mu       sync.Mutex
+	path     string
+	maxBytes int64
+	file     *os.File
+	size     int64
+}
+
+func newRotatingLogWriter(path string, maxBytes int64) *rotatingLogWriter {
+	if maxBytes <= 0 {
+		maxBytes = coreLogMaxBytes
+	}
+	return &rotatingLogWriter{path: path, maxBytes: maxBytes}
+}
+
+func (w *rotatingLogWriter) openLocked() error {
+	if w.file != nil {
+		return nil
+	}
+	f, err := os.OpenFile(w.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_ = os.Chmod(w.path, 0o600)
+	var sz int64
+	if fi, err := f.Stat(); err == nil {
+		sz = fi.Size()
+	}
+	w.file = f
+	w.size = sz
+	return nil
+}
+
+func (w *rotatingLogWriter) rotateLocked() error {
+	if w.file != nil {
+		_ = w.file.Close()
+		w.file = nil
+		w.size = 0
+	}
+	backup := w.path + ".1"
+	_ = os.Remove(backup)
+	_ = winfs.RenameWithRetry(w.path, backup)
+	return w.openLocked()
+}
+
+func (w *rotatingLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.openLocked(); err != nil {
+		return 0, err
+	}
+	if w.size > 0 && w.size+int64(len(p)) > w.maxBytes {
+		if err := w.rotateLocked(); err != nil {
+			return 0, err
+		}
+	}
+	n, err := w.file.Write(p)
+	w.size += int64(n)
+	return n, err
+}
+
+func (w *rotatingLogWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return nil
+	}
+	err := w.file.Close()
+	w.file = nil
+	w.size = 0
+	return err
+}
+
 // Manager serializes Start/Stop as whole operations: the core
 // is either the one child this manager started, or nothing.
 type Manager struct {
-	workdir string
-	opMu    sync.Mutex
-	mu      sync.Mutex
-	child   childProcess
-	done    chan struct{}
-	err     error
-	logFile *os.File
+	workdir  string
+	opMu     sync.Mutex
+	mu       sync.Mutex
+	child    childProcess
+	done     chan struct{}
+	err      error
+	stopping bool
+	logFile  *os.File      // pipe read-end closed once child exits (nil when stopped)
+	logDone  chan struct{} // closed once pumpCoreLog finishes draining & closes core.log
 }
 
 func NewManager(workdir string) *Manager {
@@ -237,10 +346,28 @@ func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client)
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 	if m.Running() {
+		m.mu.Lock()
+		stopping := m.stopping
+		m.mu.Unlock()
+		if stopping {
+			return fmt.Errorf("上次停止 Mihomo 核心尚未确认退出，无法启动新实例")
+		}
+		if client != nil {
+			pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			err := client.Version(pctx)
+			cancel()
+			if err == nil {
+				return nil
+			}
+			return fmt.Errorf("Mihomo 核心进程在运行但控制接口无响应，请先停止后重试")
+		}
 		return nil
 	}
 	m.clearExited()
 	if err := ensureBinaryFn(ctx, m.workdir); err != nil {
+		return err
+	}
+	if err := EnsureRuleFiles(m.workdir); err != nil {
 		return err
 	}
 	cfg := filepath.Join(m.workdir, "config.yaml")
@@ -250,34 +377,43 @@ func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client)
 	if ProbePort(controllerPort) {
 		return fmt.Errorf("核心控制端口 %d 已被其他程序占用（可能是已在运行的 Clash 或 Mihomo），DeBrowser 不会接管它；请先关闭占用程序后重试", controllerPort)
 	}
-	// The core's own log is outside the app's log capacity system;
-	// cap it so a long-lived core cannot fill the disk.
-	coreLog := filepath.Join(m.workdir, "core.log")
-	if fi, statErr := os.Stat(coreLog); statErr == nil && fi.Size() >= 10<<20 {
-		_ = os.Rename(coreLog, coreLog+".1")
+	if startCoreChild == nil {
+		return fmt.Errorf("当前平台不支持启动 Mihomo 核心（%s/%s）", runtime.GOOS, runtime.GOARCH)
 	}
-	logFile, err := os.OpenFile(coreLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o640)
+	// Pipe child stdout/stderr through a live bounded rotating writer
+	// (10 MB × 2 files) so a long-lived core cannot fill the disk.
+	pr, pw, err := os.Pipe()
 	if err != nil {
-		return fmt.Errorf("打开核心日志失败：%w", err)
+		return fmt.Errorf("创建核心日志管道失败：%w", err)
 	}
-	child, err := startCoreChild(BinaryPath(m.workdir), []string{"-d", m.workdir, "-f", cfg}, m.workdir, logFile)
+	child, err := startCoreChild(BinaryPath(m.workdir), []string{"-d", m.workdir, "-f", cfg}, m.workdir, pw)
+	_ = pw.Close() // child holds its duplicated handle (or failed to start)
 	if err != nil {
-		_ = logFile.Close()
+		_ = pr.Close()
 		return fmt.Errorf("启动 Mihomo 核心失败：%w", err)
 	}
+	rotLog := newRotatingLogWriter(filepath.Join(m.workdir, "core.log"), coreLogMaxBytes)
 	done := make(chan struct{})
+	logDone := make(chan struct{})
 	m.mu.Lock()
 	m.child = child
 	m.done = done
 	m.err = nil
-	m.logFile = logFile
+	m.stopping = false
+	m.logFile = pr
+	m.logDone = logDone
 	m.mu.Unlock()
+	lifecycle.SafeGo(nil, "mihomo.pumpCoreLog", func() {
+		defer close(logDone)
+		_, _ = io.Copy(rotLog, pr)
+		_ = pr.Close()
+		_ = rotLog.Close()
+	})
 	lifecycle.SafeGo(nil, "mihomo.waitChild", func() {
 		err := child.Wait()
 		m.mu.Lock()
 		m.err = err
 		m.mu.Unlock()
-		_ = logFile.Close()
 		close(done)
 	})
 	// Readiness: poll the control API until it answers, the
@@ -317,23 +453,37 @@ func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client)
 }
 
 // Stop terminates the managed core. It reports honestly: a
-// child that cannot be confirmed exited keeps its handle and
-// the error says so.
+// child that cannot be confirmed exited keeps its handle, marks
+// stopping=true so Start refuses to treat it as healthy, and returns an error.
 func (m *Manager) Stop() error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 	return m.stopLocked()
 }
 
+func waitLogDrain(logDone chan struct{}) {
+	if logDone == nil {
+		return
+	}
+	select {
+	case <-logDone:
+	case <-time.After(2 * time.Second):
+	}
+}
+
 func (m *Manager) stopLocked() error {
 	m.mu.Lock()
-	child, done := m.child, m.done
+	child, done, logDone := m.child, m.done, m.logDone
+	if child != nil {
+		m.stopping = true
+	}
 	m.mu.Unlock()
 	if child == nil {
 		return nil
 	}
 	select {
 	case <-done:
+		waitLogDrain(logDone)
 		m.clearExited()
 		return nil
 	default:
@@ -341,6 +491,7 @@ func (m *Manager) stopLocked() error {
 	if err := child.Kill(); err != nil {
 		select {
 		case <-done:
+			waitLogDrain(logDone)
 			m.clearExited()
 			return nil
 		default:
@@ -349,10 +500,11 @@ func (m *Manager) stopLocked() error {
 	}
 	select {
 	case <-done:
+		waitLogDrain(logDone)
 		m.clearExited()
 		return nil
-	case <-time.After(5 * time.Second):
-		return fmt.Errorf("Mihomo 核心在 5 秒内没有退出")
+	case <-time.After(stopWaitTimeout):
+		return fmt.Errorf("Mihomo 核心在 %v 内没有退出", stopWaitTimeout)
 	}
 }
 
@@ -365,21 +517,24 @@ func (m *Manager) clearExited() {
 			m.child = nil
 			m.done = nil
 			m.err = nil
+			m.stopping = false
 			m.logFile = nil
+			m.logDone = nil
 		default:
 		}
 	}
 }
 
-// ProbePort reports whether something accepts TCP connections
-// on 127.0.0.1:port right now.
+// ProbePort reports whether 127.0.0.1:port is currently occupied.
+// Uses a local TCP bind + immediate close (<0.1ms) instead of a 400ms
+// DialTimeout so port allocation and controller checks are 4000x faster.
 func ProbePort(port int) bool {
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 400*time.Millisecond)
+	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
 	if err != nil {
-		return false
+		return true
 	}
-	_ = conn.Close()
-	return true
+	_ = ln.Close()
+	return false
 }
 
 // ProbeListener reports whether a SOCKS5 handshake is answered

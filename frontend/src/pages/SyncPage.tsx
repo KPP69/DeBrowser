@@ -42,6 +42,8 @@ export default function SyncPage() {
   const [stopping, setStopping] = useState(false);
   const [windowsArranged, setWindowsArranged] = useState(false);
   const inFlightRef = useRef(0);
+  const startingRef = useRef(false);
+  const stoppingRef = useRef(false);
   const refreshFailedRef = useRef(false);
   const refreshGuard = useRef(createSeqGuard()).current;
   const monitorsGuard = useRef(createSeqGuard()).current;
@@ -113,7 +115,7 @@ export default function SyncPage() {
         const list = ms ?? [];
         setMonitors(list);
         setMonitorsError(null);
-        setMonitorId((cur) => (list.some((m) => m.id === cur) ? cur : (list.find((m) => m.primary)?.id ?? cur)));
+        setMonitorId((cur) => (list.some((m) => m.id === cur) ? cur : (list.find((m) => m.primary)?.id ?? list[0]?.id ?? 0)));
       })
       .catch((err: unknown) => {
         if (!monitorsGuard.isCurrent(seq)) return;
@@ -124,6 +126,7 @@ export default function SyncPage() {
   }, [monitorsGuard]);
 
   useEffect(() => { loadMonitors(); }, [loadMonitors]);
+  useEffect(() => () => { refreshGuard.invalidate(); monitorsGuard.invalidate(); }, [refreshGuard, monitorsGuard]);
   usePageRefresh("sync", loadMonitors);
 
   useEffect(() => {
@@ -135,14 +138,16 @@ export default function SyncPage() {
   }, [refresh, appPage]);
 
   const run = async (action: string, fn: (op: string) => Promise<unknown>, okMessage: string) => {
-    if (!canRunSyncAction(action, busy, starting, stopping)) return;
+    if (!canRunSyncAction(action, inFlightRef.current > 0, startingRef.current, stoppingRef.current)) return;
+    inFlightRef.current += 1;
+    if (action === "start") startingRef.current = true;
+    if (action === "stop") stoppingRef.current = true;
     await runOperation(
       {
         module: "sync",
         action,
         successMessage: okMessage,
         onStart: () => {
-          inFlightRef.current += 1;
           setBusy(true);
           if (action === "start") setStarting(true);
           if (action === "stop") setStopping(true);
@@ -153,8 +158,14 @@ export default function SyncPage() {
         },
         onFinally: () => {
           inFlightRef.current = Math.max(0, inFlightRef.current - 1);
-          if (action === "start") setStarting(false);
-          if (action === "stop") setStopping(false);
+          if (action === "start") {
+            startingRef.current = false;
+            setStarting(false);
+          }
+          if (action === "stop") {
+            stoppingRef.current = false;
+            setStopping(false);
+          }
           setBusy(inFlightRef.current > 0);
           void refresh();
         },
@@ -169,6 +180,7 @@ export default function SyncPage() {
   };
 
   const arrangeIds = [...(selection.masterId ? [selection.masterId] : []), ...selection.followerIds];
+  const hasValidMonitor = monitors.length > 0 && monitors.some((m) => m.id === monitorId);
 
   return (
     <PageShell variant="standard">
@@ -218,7 +230,7 @@ export default function SyncPage() {
           <Button
             variant="secondary"
             size="md"
-            disabled={busy || arrangeIds.length === 0}
+            disabled={busy || arrangeIds.length === 0 || !hasValidMonitor}
             onClick={() => void run("arrange", (op) => SyncService.ArrangeSyncWindows(op, arrangeIds, monitorId), "窗口已排列")}
           >
             <AppWindow size={14} /> 排列窗口
@@ -234,11 +246,17 @@ export default function SyncPage() {
         </div>
         <div className="flex shrink-0 flex-nowrap items-center gap-2">
           <select
+            aria-label="选择目标显示器"
             className="h-9 rounded-md border border-(--border-strong) bg-(--panel-bg) px-2 text-sm text-(--text-main)"
+            disabled={busy || monitors.length === 0}
             value={monitorId}
             onChange={(e) => setMonitorId(Number(e.target.value))}
           >
-            {monitors.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+            {monitors.length === 0 ? (
+              <option value={0} disabled>暂无可用显示器</option>
+            ) : (
+              monitors.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)
+            )}
           </select>
           {monitorsError && monitors.length === 0 && (
             <>
@@ -257,6 +275,7 @@ export default function SyncPage() {
         )}
         {state === null && !statusError && <LoadingState label="正在加载同步状态…" />}
 
+        {state !== null && (
         <SurfaceCard>
           <div className="mb-3 flex items-center justify-between gap-2">
             <h2 className="text-sm font-medium text-(--text-main)">同步控制</h2>
@@ -287,7 +306,7 @@ export default function SyncPage() {
                       <input
                         type="radio"
                         name="sync-master"
-                        disabled={sessionActive || !c.cdpAvailable}
+                        disabled={sessionActive || starting || busy || !c.cdpAvailable}
                         checked={selection.masterId === c.instanceId}
                         onChange={() => setSelection({ masterId: c.instanceId, followerIds: selectionRef.current.followerIds.filter((f) => f !== c.instanceId) })}
                       />
@@ -295,7 +314,7 @@ export default function SyncPage() {
                     <td className="py-1.5 pr-2">
                       <input
                         type="checkbox"
-                        disabled={sessionActive || !c.cdpAvailable || selection.masterId === c.instanceId}
+                        disabled={sessionActive || starting || busy || !c.cdpAvailable || selection.masterId === c.instanceId}
                         checked={selection.followerIds.includes(c.instanceId)}
                         onChange={(e) => toggleFollower(c.instanceId, e.target.checked)}
                       />
@@ -317,6 +336,7 @@ export default function SyncPage() {
             </tbody>
           </table>
         </SurfaceCard>
+        )}
 
         <SurfaceCard className="text-sm leading-relaxed text-(--text-dim)">
           <h2 className="mb-2 text-sm font-medium text-(--text-main)">使用说明</h2>

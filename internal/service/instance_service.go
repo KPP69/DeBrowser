@@ -34,17 +34,20 @@ const (
 //
 // Lock order: fileLock -> nameMu -> rtMu.
 type InstanceService struct {
-	store    *store.Store
-	layout   paths.Layout
-	log      *slog.Logger
-	launcher runner.Launcher
+	store     *store.Store
+	ownsStore bool
+	layout    paths.Layout
+	log       *slog.Logger
+	launcher  runner.Launcher
 
 	// Runtime state guarded by rtMu: live tracked watchers, in-flight
-	// starting/stopping transitions, and StatusUnknown safety holds.
-	rtMu       sync.Mutex
-	procs      map[string]*procWatch
-	transient  map[string]model.InstanceStatus
-	unverified map[string]unverifiedKind
+	// starting/stopping transitions, StatusUnknown safety holds, and shutdown gate.
+	kernelMu     sync.RWMutex
+	rtMu         sync.Mutex
+	shuttingDown bool
+	procs        map[string]*procWatch
+	transient    map[string]model.InstanceStatus
+	unverified   map[string]unverifiedKind
 
 	// fileLock serializes profile-folder operations (start, rename/delete,
 	// bookmark R/W) per instance; nameMu serializes instance name uniqueness.
@@ -69,15 +72,26 @@ type InstanceService struct {
 	deleteRecord  func(ctx context.Context, id string) error
 }
 
-// NewInstanceService builds the service and reconciles persisted statuses against live processes.
+// NewInstanceService builds the service owning its own *store.Store and
+// reconciles persisted statuses against live processes.
 func NewInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger) (*InstanceService, error) {
-	return newInstanceService(db, layout, log, runner.System())
+	return newInstanceServiceWithStore(store.New(db), true, layout, log, runner.System())
+}
+
+// NewInstanceServiceWithStore builds the service backed by a shared *store.Store.
+func NewInstanceServiceWithStore(st *store.Store, layout paths.Layout, log *slog.Logger) (*InstanceService, error) {
+	return newInstanceServiceWithStore(st, false, layout, log, runner.System())
 }
 
 func newInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger, launcher runner.Launcher) (*InstanceService, error) {
+	return newInstanceServiceWithStore(store.New(db), true, layout, log, launcher)
+}
+
+func newInstanceServiceWithStore(st *store.Store, ownsStore bool, layout paths.Layout, log *slog.Logger, launcher runner.Launcher) (*InstanceService, error) {
 	shutCtx, shutCancel := context.WithCancel(context.Background())
 	s := &InstanceService{
-		store:          store.New(db),
+		store:          st,
+		ownsStore:      ownsStore,
 		layout:         layout,
 		log:            log,
 		launcher:       launcher,
@@ -92,14 +106,21 @@ func newInstanceService(db *database.DB, layout paths.Layout, log *slog.Logger, 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := s.reconcileRuntimeAtStartup(ctx); err != nil {
+		s.shutdownCancel()
+		if ownsStore {
+			_ = s.store.Close()
+		}
 		return nil, fmt.Errorf("instance service: %w", err)
 	}
 	return s, nil
 }
 
-// ServiceShutdown stops all background process-watcher goroutines cleanly.
+// shutdown stops all background process-watcher goroutines cleanly.
 // Running user browsers are never closed.
-func (s *InstanceService) ServiceShutdown() error {
+func (s *InstanceService) shutdown() error {
+	s.rtMu.Lock()
+	s.shuttingDown = true
+	s.rtMu.Unlock()
 	if s.shutdownCancel != nil {
 		s.shutdownCancel()
 	}
@@ -108,9 +129,13 @@ func (s *InstanceService) ServiceShutdown() error {
 		s.watchWG.Wait()
 		close(done)
 	})
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
+	lifecycle.WaitForever(5*time.Second, func() {
+		if s.log != nil {
+			s.log.Warn("instance service shutdown still waiting for watchers to drain")
+		}
+	}, done)
+	if s.ownsStore && s.store != nil {
+		return s.store.Close()
 	}
 	return nil
 }
@@ -269,9 +294,24 @@ func (s *InstanceService) createInstance(input CreateInstanceInput, op *logging.
 		s.rollbackCreatedDir(createdDir)
 		return model.Instance{}, err
 	}
-	created, err := s.store.CreateInstance(c, model.Instance{
-		ID: id, Name: name, UserDataDir: dirRel,
-		KernelID: kernelID, KernelName: kernelName,
+	var created model.Instance
+	err = s.store.WithTx(c, func(tx *store.Store) error {
+		if kernelID != "" {
+			b, kerr := tx.GetExternalBrowser(c, kernelID)
+			if kerr != nil {
+				if errors.Is(kerr, store.ErrNotFound) {
+					return fmt.Errorf("所选浏览器内核登记不存在")
+				}
+				return kerr
+			}
+			kernelName = b.Name
+		}
+		var cerr error
+		created, cerr = tx.CreateInstance(c, model.Instance{
+			ID: id, Name: name, UserDataDir: dirRel,
+			KernelID: kernelID, KernelName: kernelName,
+		})
+		return cerr
 	})
 	if err != nil {
 		s.rollbackCreatedDir(createdDir)
@@ -325,14 +365,17 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 		return model.Instance{}, fmt.Errorf("实例文件操作无效")
 	}
 	if profileAction != ProfileActionNone {
-		if err := s.requireInstanceAtRest(current, "更换实例文件"); err != nil {
+		if err := s.requireInstanceAtRest(c, current, "更换实例文件"); err != nil {
 			return model.Instance{}, err
 		}
 	}
-	if browserID != current.KernelID {
-		switch s.effectiveStatus(current) {
-		case model.StatusRunning, model.StatusStarting, model.StatusStopping:
-			return model.Instance{}, fmt.Errorf("实例正在运行，不能更换内核")
+	kernelChanged := browserID != current.KernelID
+	if kernelChanged {
+		// Lock order: fileLock -> nameMu -> kernelMu -> rtMu.
+		s.kernelMu.RLock()
+		defer s.kernelMu.RUnlock()
+		if err := s.requireInstanceAtRest(c, current, "更换内核"); err != nil {
+			return model.Instance{}, err
 		}
 	}
 
@@ -372,7 +415,22 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 		})
 	}
 
-	saved, err := s.store.UpdateInstance(c, updated)
+	var saved model.Instance
+	err = s.store.WithTx(c, func(tx *store.Store) error {
+		if updated.KernelID != "" {
+			b, kerr := tx.GetExternalBrowser(c, updated.KernelID)
+			if kerr != nil {
+				if errors.Is(kerr, store.ErrNotFound) {
+					return fmt.Errorf("所选浏览器内核登记不存在")
+				}
+				return kerr
+			}
+			updated.KernelName = b.Name
+		}
+		var uerr error
+		saved, uerr = tx.UpdateInstanceMetadata(c, updated)
+		return uerr
+	})
 	if err != nil {
 		if rollback != nil {
 			if rerr := rollback(); rerr != nil {
@@ -403,4 +461,42 @@ func (s *InstanceService) notifyStateChange() {
 	if s.OnStateChange != nil {
 		s.OnStateChange()
 	}
+}
+
+// withKernelIdleLock serializes kernel path updates against StartInstance and
+// verifies both in-memory lifecycle states (StatusStarting, StatusStopping,
+// in-memory StatusUnknown holds) and persisted runtime rows before executing fn.
+// Lock order: kernelMu -> rtMu (never acquires fileLock).
+func (s *InstanceService) withKernelIdleLock(kernelID string, fn func() error) error {
+	s.kernelMu.Lock()
+	defer s.kernelMu.Unlock()
+
+	c, cancel := ctx()
+	defer cancel()
+	instances, err := s.store.ListInstances(c)
+	if err != nil {
+		return err
+	}
+	for _, inst := range instances {
+		if inst.KernelID != kernelID {
+			continue
+		}
+		state, aerr := s.checkInstanceAtRest(c, inst)
+		if aerr != nil {
+			return aerr
+		}
+		switch state {
+		case atRestOK:
+		case atRestRunning:
+			return fmt.Errorf("关联实例 %q 未处于已停止状态，无法修改内核路径", inst.Name)
+		case atRestLocked:
+			return fmt.Errorf("关联实例 %q 的实例文件正被浏览器占用，无法修改内核路径", inst.Name)
+		default:
+			return fmt.Errorf("关联实例 %q 仍存在未确认的运行状态，无法修改内核路径", inst.Name)
+		}
+	}
+	if fn != nil {
+		return fn()
+	}
+	return nil
 }

@@ -29,6 +29,9 @@ type PageEvent struct {
 	// Source is set server-side: the CDP target the event was
 	// observed on. The script never sets it.
 	Source string `json:"-"`
+	// Epoch is stamped server-side under dispatchMu.RLock and compared against
+	// each follower's minEpoch to fence in-flight events across pause/resume.
+	Epoch uint64 `json:"-"`
 }
 
 // IsCritical reports events whose loss would corrupt the
@@ -36,8 +39,8 @@ type PageEvent struct {
 // flow (text, navigation, target lifecycle).
 func (e PageEvent) IsCritical() bool {
 	switch e.Kind {
-	case "keyup", "pointerup", "input", "compositionend",
-		"navigate", "reload",
+	case "keyup", "pointerup", "pointercancel", "input", "compositionend",
+		"navigate", "reload", "release",
 		"targetcreated", "targetclosed", "targetactivated":
 		return true
 	}

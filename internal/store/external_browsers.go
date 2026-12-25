@@ -29,6 +29,24 @@ func (s *Store) CreateExternalBrowser(ctx context.Context, b model.ExternalBrows
 	return s.GetExternalBrowser(ctx, b.ID)
 }
 
+// EnsureExternalBrowserByPath idempotently registers b.ExecutablePath using
+// INSERT ... ON CONFLICT(executable_path) DO NOTHING and returns the persisted
+// registration (either newly created or the existing case-insensitive match).
+func (s *Store) EnsureExternalBrowserByPath(ctx context.Context, b model.ExternalBrowser) (model.ExternalBrowser, error) {
+	id, err := ensureID(b.ID)
+	if err != nil {
+		return model.ExternalBrowser{}, err
+	}
+	b.ID = id
+	if err := execWrap(ctx, s.q, "ensure external browser",
+		`INSERT INTO external_browsers (id, name, executable_path) VALUES (?, ?, ?)
+		 ON CONFLICT(executable_path) DO NOTHING`,
+		b.ID, b.Name, b.ExecutablePath); err != nil {
+		return model.ExternalBrowser{}, err
+	}
+	return s.GetExternalBrowserByPath(ctx, b.ExecutablePath)
+}
+
 // GetExternalBrowser returns one registration by ID.
 func (s *Store) GetExternalBrowser(ctx context.Context, id string) (model.ExternalBrowser, error) {
 	return queryOne(ctx, s.q, "scan external browser", scanExternalBrowser,

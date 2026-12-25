@@ -427,3 +427,26 @@ test("Esc in the edit dialog calls onClose", () => {
     cleanup(root, container);
   }
 });
+
+test("busy create dialog disables 取消 and ignores Cancel click and Esc", () => {
+  let closed = 0;
+  const { container, root } = renderCreate({
+    busy: true,
+    onClose: () => {
+      closed += 1;
+    },
+  });
+  try {
+    const cancelBtn = buttonByText(container, "取消");
+    assert.equal(cancelBtn.disabled, true, "cancel button disabled while busy");
+    const folderTab = buttonByText(container, "文件夹");
+    assert.equal(folderTab.disabled, true, "tab switch disabled while busy");
+    act(() => {
+      cancelBtn.click();
+    });
+    pressEsc();
+    assert.equal(closed, 0, "busy dialog must not call onClose");
+  } finally {
+    cleanup(root, container);
+  }
+});

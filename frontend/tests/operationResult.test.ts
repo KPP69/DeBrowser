@@ -117,3 +117,21 @@ test("apply: all skipped -> info", () => {
 test("apply: nothing executed -> null (no notification)", () => {
   assert.equal(classifyApplyResult({ ...applyBase }), null);
 });
+
+test("sync: failed + skipped with zero succeeded -> warning (matches classifyCounts)", () => {
+  assert.equal(
+    classifySyncResult({ ...syncBase, failedInstances: 1, skippedInstances: 1 }),
+    "warning",
+  );
+});
+
+test("sync: nothing executed -> null (no notification)", () => {
+  assert.equal(classifySyncResult({ ...syncBase }), null);
+});
+
+test("apply: failed + skipped with zero succeeded -> warning (matches classifyCounts)", () => {
+  assert.equal(
+    classifyApplyResult({ ...applyBase, failedInstances: 1, skippedInstances: 1 }),
+    "warning",
+  );
+});

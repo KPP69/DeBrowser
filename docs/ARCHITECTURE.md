@@ -64,7 +64,7 @@ DeBrowser 采用模块化单体：单个 Go 二进制内嵌 React 前端，通�
 
 ## 3. 前后端通信规范
 
-- **Bindings**：Go 服务导出方法经 `wails3 generate bindings` 生成 TypeScript，当前共 **7 Services、51 Methods、1 Enum、26 Models、1 Event**。跨服务内部协作不导出到前端，改由包内非导出方法或包级接线函数（如 `service.WireProxy`）连接，避免前端误调内部接口。
+- **Bindings**：Go 服务导出方法经 `wails3 generate bindings` 生成 TypeScript（清单以 `frontend/bindings` 为准）。跨服务内部协作不导出到前端，改由包内非导出方法或包级接线函数（如 `service.WireProxy`）连接，避免前端误调内部接口。
 - **事件**：`app:status` 每 10 秒推送一次应用状态（前端也可按需拉取）；后端在状态变更时推送轻量信号 `instances:changed`、`proxy:changed`、`sync:changed`，驱动页面即时刷新，避免高频轮询。
 - **operation_id**：变更操作由前端生成唯一 ID 作为首参传入，用于将一次用户操作的全部日志串联；纯只读状态查询不传 `operationID`。
 - **稳定状态码**：涉及中文状态展示的视图同时返回稳定的英文状态码（如 `phaseCode`），前端分支判断一律以状态码为准，避免受文案调整影响。
@@ -76,11 +76,7 @@ DeBrowser 采用模块化单体：单个 Go 二进制内嵌 React 前端，通�
 
 ### 4.1 分层与依赖
 
-```text
-model ← store ← service ← app / main
-```
-
-依赖方向、禁止 `service` 引入 SQL、底层包禁止反向依赖 `service`/`app`、便携路径收口于 `internal/paths` 均由 `internal/archcheck` 自动校验。刻意不使用 ORM，也不为“以后可能”预留抽象层，以保持故障排查路径短且直接。
+依赖方向（`model ← store ← service ← app / main`）、禁止 `service` 引入 SQL、底层包禁止反向依赖 `service`/`app`、便携路径收口于 `internal/paths` 均由 `internal/archcheck` 自动校验。刻意不使用 ORM，也不为“以后可能”预留抽象层，以保持故障排查路径短且直接。
 
 ### 4.2 服务职责
 
@@ -123,13 +119,14 @@ model ← store ← service ← app / main
 
 ### 5.2 主题与排版
 
-- 三套主题（`light` 默认、`warm`、`dark`）通过 `<html data-theme="...">` 切换，全部颜色由 `frontend/src/index.css` CSS 变量提供（禁止硬编码色值，由 `internal/archcheck` 拦截）。主题选择经 `AppService.SaveTheme` 持久化到 `config/settings.json`，保存失败时自动回滚并提示。
+- 三套主题（`light` 默认、`warm`、`dark`）通过 `<html data-theme="...">` 切换，颜色由 `frontend/src/index.css` CSS 变量提供；主题选择经 `AppService.SaveTheme` 持久化到 `config/settings.json`，保存失败时自动回滚并提示。
 - UI 与等宽字体定义收口于 `frontend/src/index.css`；所有动态变化的数字位（实例数、端口、延迟、容量、运行时长、批量进度、未读角标）统一使用 `font-mono tabular-nums`，避免实时刷新造成横向抖动。
 
 ### 5.3 基础 UI 原语与交互规范
 
 全站通用控件收口于 `frontend/src/components/ui/`（原语清单与本文档由 `internal/archcheck` 保持同步）：
 
+- `AlertBanner.tsx`：统一的告警横幅原语（危险/警告语义、图标与可选右侧重试动作）。
 - `Button.tsx`：统一按钮尺寸、禁用态与语义变体（常规、柔和高亮、柔和危险、图标按钮及弹窗专用实心主/危按钮）。
 - `PageShell.tsx`：双变体（`workspace` / `standard`，含 `scrollable`）一级页面外壳与 `SurfaceCard` 卡片容器。
 - `SegmentedControl.tsx`：分段切换控件。
@@ -155,14 +152,14 @@ model ← store ← service ← app / main
 
 `main.go` 启动顺序固定，确保任一前置失败都能尽早干净退出：
 
-1. `config`/`paths` 从可执行文件目录解析便携布局并探测可写性；不可写时直接报错中止，绝不回退到 `%AppData%`。
+1. `config`/`paths` 从可执行文件目录只读解析便携布局，绝不回退到 `%AppData%`。
 2. `singleinstance` 取得 `data/app.lock`（OS 仲裁，崩溃自动释放）；重复启动仅写 `data/activate.request` 唤醒已有窗口后直接退出，不碰日志与数据库。
-3. `logging` 在单实例锁之后、数据库与服务之前打开，确保后续初始化故障可记录。
+3. 取得单实例锁后执行 `Layout.Ensure` 校验可写性并创建受管目录，再打开 `logging`，确保后续初始化故障可记录。
 4. `database` 打开 SQLite 并应用待执行迁移；升级前先执行经验证的备份。
 5. 按依赖顺序构建服务：`AppService` → `InstanceService`（重启对账）→ `BrowserService` → `BookmarkService` → `DataService` → `SyncService` → `ProxyService`（经 `service.WireProxy` 接线代理端口查询钩子）。
 6. `app` 组装 Wails 并启动 `lifecycle` 治理的后台循环（状态事件 10 秒、激活监视 500 毫秒）。
 
-关闭按逆序排空：停应用与后台循环 → 清理同步会话（释放 CDP 与窗口钩子）→ 排空进程监视协程（不触碰已运行浏览器）→ 停止自有 Mihomo 核心 → 关闭数据库 → 释放实例锁 → 关闭日志。
+关闭按逆序排空：停应用与后台循环 → 清理同步会话（释放 CDP 与窗口钩子）→ 停止自有 Mihomo 核心 → 排空进程监视协程（不触碰已运行浏览器）→ 释放各服务缓存语句并关闭数据库 → 关闭日志 → 释放实例锁。
 
 ### 6.2 浏览器实例与进程
 

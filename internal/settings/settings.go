@@ -9,10 +9,13 @@
 package settings
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/KPP69/DeBrowser/internal/winfs"
 )
 
 // Supported appearance themes.
@@ -71,6 +74,7 @@ func Load(file string) (Settings, error) {
 	if err != nil {
 		return Settings{}, fmt.Errorf("read settings %s: %w", file, err)
 	}
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	var s Settings
 	if err := json.Unmarshal(data, &s); err != nil {
 		return Settings{}, fmt.Errorf("parse settings %s: %w", file, err)
@@ -113,7 +117,7 @@ func Save(file string, s Settings) error {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("write settings %s: %w", file, err)
 	}
-	if err := os.Rename(tmpName, file); err != nil {
+	if err := winfs.RenameWithRetry(tmpName, file); err != nil {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("replace settings %s: %w", file, err)
 	}

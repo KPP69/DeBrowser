@@ -1,10 +1,10 @@
 /** @jsxRuntime automatic */
 import { useEffect, useMemo, useState } from "react";
-import { Dialog, ModalFooter } from "../Modal";
+import { Modal, ModalFooter } from "../Modal";
 import ProxyNodePicker from "../ProxyNodePicker";
 import { inputCls, labelCls } from "../../lib/uiStyles";
 import ProfileFileField from "./ProfileFileField";
-import { kernelOptionLabels } from "../../pages/instancesLogic";
+import { ACTIVE_STATUSES, kernelOptionLabels } from "../../pages/instancesLogic";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import type { BindingView, BrowserView, NodeView } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 
@@ -81,7 +81,7 @@ export default function InstanceFormDialog({
   }, [appliedProfileName]);
 
   const kernelLabels = useMemo(() => kernelOptionLabels(browsers), [browsers]);
-  const editingRunning = editing ? ["running", "starting", "stopping"].includes(editing.status) : false;
+  const editingRunning = editing ? ACTIVE_STATUSES.has(editing.status) : false;
 
   const submit = async () => {
     if (busy) return;
@@ -115,17 +115,23 @@ export default function InstanceFormDialog({
       : null;
 
   return (
-    <Dialog open onClose={onClose} onSubmit={() => { if (!busy) void submit(); }}>
-      <h3 className="text-base font-semibold">{editing ? "编辑实例" : "新建实例"}</h3>
-      <div className="mt-4 space-y-3">
+    <Modal
+      open
+      busy={busy}
+      title={editing ? "编辑实例" : "新建实例"}
+      onClose={onClose}
+      onSubmit={() => { if (!busy) void submit(); }}
+      footer={<ModalFooter cancelDisabled={busy} submitDisabled={busy} submitLabel="保存" onCancel={onCancel} onSubmit={() => void submit()} />}
+    >
+      <div className="space-y-3">
         <div>
           <label className={labelCls}>实例名称</label>
-          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：工作号" />
+          <input className={inputCls} value={name} disabled={busy} onChange={(e) => setName(e.target.value)} placeholder="例如：工作号" />
           {!name.trim() && <p className="mt-1 text-xs text-(--danger)">实例名称不能为空</p>}
         </div>
         <div>
           <label className={labelCls}>实例内核{editing ? "" : "（必选）"}</label>
-          <select className={inputCls} value={browserId} disabled={!browsersLoaded || editingRunning} onChange={(e) => setBrowserId(e.target.value)}>
+          <select className={inputCls} value={browserId} disabled={busy || !browsersLoaded || editingRunning} onChange={(e) => setBrowserId(e.target.value)}>
             <option value="">{editing ? "不选择内核" : "请选择内核"}</option>
             {browsers.map((b) => <option key={b.id} value={b.id}>{kernelLabels.get(b.id) ?? b.name}</option>)}
           </select>
@@ -136,7 +142,7 @@ export default function InstanceFormDialog({
           ) : browsers.length === 0 ? (
             <p className="mt-1 text-xs text-(--text-faint)">
               尚未登记任何浏览器内核。
-              <button type="button" className="text-(--accent) underline underline-offset-2" onClick={() => onNavigate("kernels")}>
+              <button type="button" disabled={busy} className="text-(--accent) underline underline-offset-2 disabled:opacity-40 disabled:cursor-not-allowed" onClick={() => onNavigate("kernels")}>
                 前往「浏览器内核」页面添加
               </button>
             </p>
@@ -151,12 +157,12 @@ export default function InstanceFormDialog({
         </div>
         <div>
           <label className={labelCls}>代理节点</label>
-          <ProxyNodePicker nodes={proxyNodes} value={proxyNodeId} onChange={setProxyNodeId} ariaLabel="代理节点" />
+          <ProxyNodePicker nodes={proxyNodes} value={proxyNodeId} disabled={busy} onChange={setProxyNodeId} ariaLabel="代理节点" />
           {proxyHint && <p className="mt-1 text-xs text-(--text-faint)">{proxyHint}</p>}
           {proxyNodes.length === 0 && (
             <p className="mt-1 text-xs text-(--text-faint)">
               尚未导入任何代理节点。
-              <button type="button" className="text-(--accent) underline underline-offset-2" onClick={() => onNavigate("proxyconfig")}>
+              <button type="button" disabled={busy} className="text-(--accent) underline underline-offset-2 disabled:opacity-40 disabled:cursor-not-allowed" onClick={() => onNavigate("proxyconfig")}>
                 前往「代理配置」页面添加
               </button>
             </p>
@@ -167,6 +173,7 @@ export default function InstanceFormDialog({
           profileMode={profileMode}
           profileName={profileName}
           pickerBusy={pickerBusy}
+          disabled={busy}
           profileNote={profileNote}
           onModeChange={(mode, nextName) => { setProfileMode(mode); setProfileName(nextName); onClearProfileNote(); }}
           onProfileNameChange={setProfileName}
@@ -174,9 +181,6 @@ export default function InstanceFormDialog({
         />
         {error && <p className="text-sm text-(--danger)">{error}</p>}
       </div>
-      <div className="mt-5 flex justify-end gap-2">
-        <ModalFooter cancelDisabled={false} submitDisabled={busy} submitLabel="保存" onCancel={onCancel} onSubmit={() => void submit()} />
-      </div>
-    </Dialog>
+    </Modal>
   );
 }

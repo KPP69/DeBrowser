@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Layout describes every location under one application root.
@@ -52,13 +53,14 @@ type Layout struct {
 // directory, so tests can pass any root (for example a D: or E: folder
 // on Windows) and get a layout that stays entirely under that root.
 func Resolve(root string) (Layout, error) {
-	if root == "" {
+	trimmed := strings.TrimSpace(root)
+	if trimmed == "" {
 		return Layout{}, fmt.Errorf("application root is empty")
 	}
-	abs, err := filepath.Abs(root)
-	if err != nil {
-		return Layout{}, fmt.Errorf("resolve application root %q: %w", root, err)
+	if !filepath.IsAbs(trimmed) {
+		return Layout{}, fmt.Errorf("application root must be an absolute path: %q", root)
 	}
+	abs := filepath.Clean(trimmed)
 	data := filepath.Join(abs, "data")
 	cfg := filepath.Join(abs, "config")
 	return Layout{

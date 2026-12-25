@@ -10,6 +10,8 @@ import (
 
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/database"
+	"github.com/KPP69/DeBrowser/internal/model"
+	"github.com/KPP69/DeBrowser/internal/store"
 )
 
 // Manual-registration tests. The managed downloadable-kernel
@@ -267,6 +269,129 @@ func TestUpdateBrowserPathSurvivesSlowPicker(t *testing.T) {
 	updated, err := fx.svc.UpdateBrowserPath("", added.ID)
 	if err != nil {
 		t.Fatalf("UpdateBrowserPath failed after slow picker: %v", err)
+	}
+	if updated.ExecutablePath != fx.bravePath {
+		t.Fatalf("updated path = %q, want %q", updated.ExecutablePath, fx.bravePath)
+	}
+}
+
+func TestUpdateBrowserPathRejectsBusyKernel(t *testing.T) {
+	fx := testBrowserFixture(t)
+	fx.svc.ExecutablePicker = func() (string, error) { return fx.chromePath, nil }
+	added, err := fx.svc.AddBrowserManually("")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := database.Open(fx.cfg.Layout.DatabaseFile)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	st := store.New(db)
+
+	pickerCalled := false
+	fx.svc.ExecutablePicker = func() (string, error) {
+		pickerCalled = true
+		return fx.bravePath, nil
+	}
+
+	inst, err := st.CreateInstance(t.Context(), model.Instance{
+		Name:        "busy-browser",
+		KernelID:    added.ID,
+		UserDataDir: "profiles/busy-browser",
+		Status:      model.StatusRunning,
+	})
+	if err != nil {
+		t.Fatalf("seed running instance: %v", err)
+	}
+	if _, err := fx.svc.UpdateBrowserPath("", added.ID); err == nil {
+		t.Fatal("UpdateBrowserPath succeeded while referencing instance is running")
+	}
+	if pickerCalled {
+		t.Fatal("ExecutablePicker should not be invoked when kernel is already busy")
+	}
+
+	if err := st.SetInstanceStatus(t.Context(), inst.ID, model.StatusStopped); err != nil {
+		t.Fatalf("set status stopped: %v", err)
+	}
+	if err := st.UpsertInstanceRuntime(t.Context(), model.InstanceRuntime{
+		InstanceID: inst.ID,
+		PID:        99999,
+	}); err != nil {
+		t.Fatalf("seed runtime row: %v", err)
+	}
+	if _, err := fx.svc.UpdateBrowserPath("", added.ID); err == nil {
+		t.Fatal("UpdateBrowserPath succeeded while referencing instance still has a runtime record")
+	}
+	if err := st.DeleteInstanceRuntime(t.Context(), inst.ID); err != nil {
+		t.Fatalf("delete runtime row: %v", err)
+	}
+	updated, err := fx.svc.UpdateBrowserPath("", added.ID)
+	if err != nil {
+		t.Fatalf("UpdateBrowserPath after stopping instance failed: %v", err)
+	}
+	if updated.ExecutablePath != fx.bravePath {
+		t.Fatalf("updated path = %q, want %q", updated.ExecutablePath, fx.bravePath)
+	}
+}
+
+func TestUpdateBrowserPathRejectsInMemoryStartingAndUnknown(t *testing.T) {
+	fx := testBrowserFixture(t)
+	fx.svc.ExecutablePicker = func() (string, error) { return fx.chromePath, nil }
+	added, err := fx.svc.AddBrowserManually("")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := database.Open(fx.cfg.Layout.DatabaseFile)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	st := store.New(db)
+	instSvc, err := NewInstanceService(db, fx.cfg.Layout, nil)
+	if err != nil {
+		t.Fatalf("NewInstanceService: %v", err)
+	}
+	BindBrowserKernelGuard(fx.svc, instSvc)
+
+	inst, err := st.CreateInstance(t.Context(), model.Instance{
+		Name:        "mem-starting",
+		KernelID:    added.ID,
+		UserDataDir: "profiles/mem-starting",
+		Status:      model.StatusStopped,
+	})
+	if err != nil {
+		t.Fatalf("seed stopped instance: %v", err)
+	}
+
+	fx.svc.ExecutablePicker = func() (string, error) { return fx.bravePath, nil }
+
+	// In-memory StatusStarting (DB still stopped, no runtime row) must block UpdateBrowserPath.
+	instSvc.rtMu.Lock()
+	instSvc.transient[inst.ID] = model.StatusStarting
+	instSvc.rtMu.Unlock()
+	if _, err := fx.svc.UpdateBrowserPath("", added.ID); err == nil {
+		t.Fatal("UpdateBrowserPath succeeded while instance is in-memory StatusStarting")
+	}
+
+	// In-memory StatusUnknown hold (no runtime row) must also block UpdateBrowserPath.
+	instSvc.rtMu.Lock()
+	delete(instSvc.transient, inst.ID)
+	instSvc.unverified[inst.ID] = unverifiedStartup
+	instSvc.rtMu.Unlock()
+	if _, err := fx.svc.UpdateBrowserPath("", added.ID); err == nil {
+		t.Fatal("UpdateBrowserPath succeeded while instance is in-memory StatusUnknown")
+	}
+
+	// Clearing in-memory holds allows UpdateBrowserPath to succeed.
+	instSvc.rtMu.Lock()
+	delete(instSvc.unverified, inst.ID)
+	instSvc.rtMu.Unlock()
+	updated, err := fx.svc.UpdateBrowserPath("", added.ID)
+	if err != nil {
+		t.Fatalf("UpdateBrowserPath after clearing in-memory hold failed: %v", err)
 	}
 	if updated.ExecutablePath != fx.bravePath {
 		t.Fatalf("updated path = %q, want %q", updated.ExecutablePath, fx.bravePath)

@@ -12,6 +12,7 @@ import (
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/runner"
+	"github.com/KPP69/DeBrowser/internal/store"
 )
 
 func processExited(p runner.Process) bool {
@@ -38,17 +39,25 @@ func confirmChildExited(proc runner.Process) bool {
 var watchSettleHook func(instanceID string)
 
 type procWatch struct {
-	proc      runner.Process
-	done      chan struct{}
-	cdpPort   int
-	exited    bool
-	persisted bool
-	stopAsked bool
+	proc                  runner.Process
+	done                  chan struct{}
+	cdpPort               int
+	exited                bool
+	persisted             bool
+	stopAsked             bool
+	clearUnverifiedOnExit bool
 }
 
-func (s *InstanceService) startWatch(instanceID string, w *procWatch) {
+// startWatchLocked spawns watchProcess under s.rtMu, rejecting launches once
+// shutdown has started so watchWG.Add(1) never races shutdown's watchWG.Wait().
+func (s *InstanceService) startWatchLocked(instanceID string, w *procWatch) bool {
+	if s.shuttingDown {
+		close(w.done)
+		return false
+	}
 	s.watchWG.Add(1)
 	lifecycle.SafeGo(s.log, "instance.watchProcess", func() { s.watchProcess(instanceID, w) })
+	return true
 }
 
 func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
@@ -77,26 +86,51 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 	w.exited = true
 	persisted := w.persisted
 	stopAsked := w.stopAsked
+	clearUnverified := false
 	if persisted {
 		// Hold StatusStopping across DB exit cleanup so a concurrent StartInstance
 		// cannot persist a fresh running record that this cleanup would then delete.
 		s.transient[instanceID] = model.StatusStopping
+	} else if w.clearUnverifiedOnExit && s.procs[instanceID] == nil && s.unverified[instanceID] == unverifiedSession {
+		delete(s.unverified, instanceID)
+		clearUnverified = true
 	}
 	s.rtMu.Unlock()
 	if persisted {
 		if watchSettleHook != nil {
 			watchSettleHook(instanceID)
 		}
-		c, cancel := ctx()
+		var c context.Context
+		var cancel context.CancelFunc
+		if s.shutdownCtx != nil {
+			if s.shutdownCtx.Err() != nil {
+				s.rtMu.Lock()
+				delete(s.transient, instanceID)
+				s.rtMu.Unlock()
+				return
+			}
+			c, cancel = context.WithTimeout(s.shutdownCtx, 15*time.Second)
+		} else {
+			c, cancel = ctx()
+		}
 		defer cancel()
-		_ = s.store.DeleteInstanceRuntime(c, instanceID)
 		code := w.proc.ExitCode()
 		status, action, recStatus := model.StatusStopped, "浏览器进程已退出", logging.StatusSuccess
 		if code != 0 && !stopAsked {
 			status, action, recStatus = model.StatusError, "浏览器进程异常退出", logging.StatusFailed
 		}
-		_ = s.store.SetInstanceStatus(c, instanceID, status)
-		s.clearUnverifiedMark(instanceID)
+		txErr := s.store.WithTx(c, func(tx *store.Store) error {
+			if err := tx.DeleteInstanceRuntime(c, instanceID); err != nil {
+				return err
+			}
+			return tx.SetInstanceStatus(c, instanceID, status)
+		})
+		if txErr != nil {
+			if s.log != nil {
+				s.log.Error("failed to persist instance exit status; holding as unknown",
+					"instance", instanceID, "pid", w.proc.PID(), "error", txErr)
+			}
+		}
 		if s.Auditor != nil {
 			s.Auditor.RecordRuntime("浏览器实例", action, recStatus, map[string]string{
 				"instance_id": instanceID,
@@ -106,8 +140,15 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 		}
 		s.log.Info("browser process exited", "instance", instanceID, "pid", w.proc.PID(), "exitCode", code)
 		s.rtMu.Lock()
+		if txErr != nil {
+			s.unverified[instanceID] = unverifiedSession
+		} else {
+			delete(s.unverified, instanceID)
+		}
 		delete(s.transient, instanceID)
 		s.rtMu.Unlock()
+		s.notifyStateChange()
+	} else if clearUnverified {
 		s.notifyStateChange()
 	}
 }
@@ -153,11 +194,13 @@ func (s *InstanceService) holdUnconfirmedInstance(c context.Context, inst model.
 		UserDataDir:      inst.UserDataDir,
 		StartedAt:        time.Now().Format(time.RFC3339),
 	}
-	if err := s.store.UpsertInstanceRuntime(c, rt); err != nil {
+	if err := s.store.WithTx(c, func(tx *store.Store) error {
+		if err := tx.UpsertInstanceRuntime(c, rt); err != nil {
+			return err
+		}
+		return tx.SetInstanceStatus(c, inst.ID, model.StatusRunning)
+	}); err != nil {
 		return fmt.Errorf("运行记录写入失败：%w", err)
-	}
-	if err := s.store.SetInstanceStatus(c, inst.ID, model.StatusRunning); err != nil {
-		s.log.Error("hold unconfirmed instance as running failed", "id", inst.ID, "err", err)
 	}
 	s.log.Warn("instance browser exit unconfirmed; held as unknown", "id", inst.ID, "pid", pid)
 	return nil

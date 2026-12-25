@@ -21,6 +21,7 @@ export default function SyncGateDialog({
   return (
     <Modal
       open
+      busy={gate === "closing"}
       zIndex={20}
       title="同步前关闭所选实例"
       onClose={onClose}
@@ -29,6 +30,7 @@ export default function SyncGateDialog({
           <ModalFooter
             submitLabel="关闭所选实例并同步"
             cancelLabel="取消"
+            autoFocusCancel
             onCancel={onClose}
             onSubmit={onConfirm}
           />

@@ -599,11 +599,14 @@ func TestLibraryStoreRoundTrip(t *testing.T) {
 	if err != nil || len(list) != 2 {
 		t.Fatalf("list = %v, %v", list, err)
 	}
-	// Deleting a folder that still has children must fail at the
-	// store level (no silent orphans); the service deletes
-	// children first.
-	if err := st.DeleteBookmarkNode(c, n.ID); err == nil {
-		t.Error("folder with children deleted at store level")
+	// With 0002 ON DELETE CASCADE, deleting a parent folder at the store level
+	// atomically cascades to its descendants (leaving zero silent orphans).
+	if err := st.DeleteBookmarkNode(c, n.ID); err != nil {
+		t.Fatalf("DeleteBookmarkNode folder cascade failed: %v", err)
+	}
+	after, err := st.ListBookmarkNodes(c)
+	if err != nil || len(after) != 0 {
+		t.Fatalf("expected 0 orphan nodes after folder cascade, got %v (err=%v)", after, err)
 	}
 }
 

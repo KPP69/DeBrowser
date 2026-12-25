@@ -14,6 +14,14 @@ import (
 	"github.com/KPP69/DeBrowser/internal/winmgr"
 )
 
+// followerWinRef binds a follower window handle to the connect-time process
+// identity so mirrorOnce rejects recycled HWNDs from dead/restarted processes.
+type followerWinRef struct {
+	hwnd      uintptr
+	pid       int
+	createdAt int64
+}
+
 // syncSession is one running synchronization session.
 type syncSession struct {
 	id       string
@@ -23,8 +31,14 @@ type syncSession struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	// dispatchMu linearizes hot-path dispatch (RLock across live() + enqueue)
+	// against pause transitions (Lock across pause mutation + follower purge).
+	// Lock order: dispatchMu -> sess.mu -> compMu / w.queue.mu.
+	dispatchMu sync.RWMutex
+
 	mu           sync.Mutex
 	phase        string
+	epoch        uint64
 	manualPaused bool
 	systemPauses map[string]bool
 	// dialogs tracks open JS dialogs per scope/targetID ("master/<tid>" or
@@ -34,14 +48,17 @@ type syncSession struct {
 	tornDown   bool
 	failReason string
 
-	viewportRefreshing atomic.Bool
+	viewportRefreshing     atomic.Bool
+	viewportRefreshPending atomic.Bool
 
 	masterClient *cdp.Client
 	masterTrack  *pageTracker
 	activeTarget string
+	visibleGen   uint64
 
 	followersMu     sync.RWMutex
 	followers       map[string]*followerWorker
+	followerList    atomic.Pointer[[]*followerWorker]
 	failedFollowers map[string]string
 
 	navMu   sync.Mutex
@@ -57,7 +74,7 @@ type syncSession struct {
 	onChange func()
 
 	masterHWND    uintptr
-	followerHWNDs map[string]uintptr
+	followerHWNDs map[string]followerWinRef
 	lastMasterPl  *winmgr.Placement
 	lastMasterScr *winmgr.Rect
 }
@@ -73,9 +90,25 @@ func (sess *syncSession) isTornDown() bool {
 }
 
 func (sess *syncSession) live() bool {
+	live, _ := sess.liveEpoch()
+	return live
+}
+
+func (sess *syncSession) liveEpoch() (bool, uint64) {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	return sess.phase == syncRunning && !sess.pausedLocked() && !sess.tornDown
+	if sess.epoch == 0 {
+		sess.epoch = 1
+	}
+	return sess.phase == syncRunning && !sess.pausedLocked() && !sess.tornDown, sess.epoch
+}
+
+func (sess *syncSession) bumpEpochLocked() uint64 {
+	if sess.epoch == 0 {
+		sess.epoch = 1
+	}
+	sess.epoch++
+	return sess.epoch
 }
 
 func (sess *syncSession) phaseStatus() (code, label string) {
@@ -98,23 +131,42 @@ func (sess *syncSession) phaseStatus() (code, label string) {
 // withPauseTransition mutates pause state under sess.mu and runs edge-triggered
 // side effects only when the aggregate paused state actually flips: purge and
 // release inputs on pause, or re-sync active target on unpause.
+// notifyChange invokes onChange only while the session has not been torn down.
+func (sess *syncSession) notifyChange() {
+	if sess.onChange != nil && !sess.isTornDown() {
+		sess.onChange()
+	}
+}
+
 func (sess *syncSession) withPauseTransition(mutate func()) {
+	sess.dispatchMu.Lock()
 	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
+		sess.dispatchMu.Unlock()
+		return
+	}
 	was := sess.pausedLocked()
 	mutate()
 	now := sess.pausedLocked()
+	var epoch uint64
+	if was != now {
+		epoch = sess.bumpEpochLocked()
+	}
 	sess.mu.Unlock()
+	if !was && now {
+		sess.forEachFollower(func(w *followerWorker) { w.advanceEpochAndPurge(epoch) })
+	} else if was && !now {
+		sess.forEachFollower(func(w *followerWorker) { w.advanceEpochAndClear(epoch) })
+	}
+	sess.dispatchMu.Unlock()
 	if was == now {
 		return
 	}
-	if now {
-		sess.forEachFollower(func(w *followerWorker) { w.requestPurgeAndRelease() })
-	} else {
+	if !now {
 		sess.refreshActive()
 	}
-	if sess.onChange != nil {
-		sess.onChange()
-	}
+	sess.notifyChange()
 }
 
 func (sess *syncSession) setSystemPause(reason string, on bool) {
@@ -186,17 +238,45 @@ func (sess *syncSession) addFollowerIfLive(id string, w *followerWorker) bool {
 		return false
 	}
 	sess.followersMu.Lock()
+	if sess.followers == nil {
+		sess.followers = map[string]*followerWorker{}
+	}
 	sess.followers[id] = w
+	list := make([]*followerWorker, 0, len(sess.followers))
+	for _, fw := range sess.followers {
+		if fw != nil {
+			list = append(list, fw)
+		}
+	}
+	sess.followerList.Store(&list)
 	sess.followersMu.Unlock()
 	sess.mu.Unlock()
 	return true
 }
 
 func (sess *syncSession) forEachFollower(fn func(*followerWorker)) {
-	for _, w := range sess.followersSnapshot() {
-		if w != nil {
+	if lp := sess.followerList.Load(); lp != nil {
+		for _, w := range *lp {
 			fn(w)
 		}
+		return
+	}
+	// Fallback for unit tests that populate sess.followers directly without
+	// calling addFollowerIfLive.
+	sess.followersMu.RLock()
+	if len(sess.followers) == 0 {
+		sess.followersMu.RUnlock()
+		return
+	}
+	list := make([]*followerWorker, 0, len(sess.followers))
+	for _, w := range sess.followers {
+		if w != nil {
+			list = append(list, w)
+		}
+	}
+	sess.followersMu.RUnlock()
+	for _, w := range list {
+		fn(w)
 	}
 }
 
@@ -211,9 +291,13 @@ func (sess *syncSession) followerByID(id string) *followerWorker {
 // "compositionend"; compPending/compText suppresses only that single matching
 // twin and resets on any non-input event so subsequent identical typing is kept.
 func (sess *syncSession) dispatch(ev PageEvent) {
-	if !sess.live() {
+	sess.dispatchMu.RLock()
+	defer sess.dispatchMu.RUnlock()
+	live, epoch := sess.liveEpoch()
+	if !live {
 		return
 	}
+	ev.Epoch = epoch
 	sess.compMu.Lock()
 	if ev.Kind == "input" && sess.compPending {
 		sess.compPending = false
@@ -230,6 +314,12 @@ func (sess *syncSession) dispatch(ev PageEvent) {
 	}
 	sess.compMu.Unlock()
 
+	if lp := sess.followerList.Load(); lp != nil {
+		for _, w := range *lp {
+			w.enqueue(ev)
+		}
+		return
+	}
 	sess.forEachFollower(func(w *followerWorker) { w.enqueue(ev) })
 }
 
@@ -238,7 +328,11 @@ func (sess *syncSession) noteTargetURL(tid, url string) {
 	if sess.targetURLs == nil {
 		sess.targetURLs = map[string]string{}
 	}
-	sess.targetURLs[tid] = url
+	if url != "" {
+		sess.targetURLs[tid] = url
+	} else if _, exists := sess.targetURLs[tid]; !exists {
+		sess.targetURLs[tid] = ""
+	}
 	sess.targetMu.Unlock()
 }
 
@@ -274,29 +368,99 @@ func (sess *syncSession) offerTarget(tid string) {
 // refreshActive pauses sync under reason "target" whenever 0 or >1 master tabs
 // report visible (never guessing), and activates/refreshes viewports on change.
 func (sess *syncSession) refreshActive() {
-	if sess.masterTrack == nil {
-		return
-	}
-	active, visibleCount := sess.masterTrack.visibleState()
-	if visibleCount != 1 {
-		sess.setSystemPause("target", true)
-		return
-	}
-	sess.setSystemPause("target", false)
 	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
+		return
+	}
+	track := sess.masterTrack
+	sess.mu.Unlock()
+	if track == nil {
+		return
+	}
+	active, visibleCount, gen := track.visibleStateGen()
+	sess.dispatchMu.Lock()
+	sess.mu.Lock()
+	if sess.tornDown || gen < sess.visibleGen {
+		sess.mu.Unlock()
+		sess.dispatchMu.Unlock()
+		return
+	}
+	sess.visibleGen = gen
+	wasPaused := sess.pausedLocked()
+	if visibleCount != 1 {
+		if sess.systemPauses == nil {
+			sess.systemPauses = map[string]bool{}
+		}
+		sess.systemPauses["target"] = true
+		nowPaused := sess.pausedLocked()
+		var epoch uint64
+		if !wasPaused && nowPaused {
+			epoch = sess.bumpEpochLocked()
+		}
+		sess.mu.Unlock()
+		if !wasPaused && nowPaused {
+			sess.forEachFollower(func(w *followerWorker) { w.advanceEpochAndPurge(epoch) })
+		}
+		sess.dispatchMu.Unlock()
+		if wasPaused != nowPaused {
+			sess.notifyChange()
+		}
+		return
+	}
+	delete(sess.systemPauses, "target")
+	nowPaused := sess.pausedLocked()
 	changed := active != sess.activeTarget
 	if changed {
 		sess.activeTarget = active
 	}
 	sess.mu.Unlock()
-	if !changed {
+	sess.dispatchMu.Unlock()
+	if sess.isTornDown() {
+		return
+	}
+	if wasPaused != nowPaused {
+		sess.notifyChange()
+	}
+	if !changed || sess.isTornDown() {
 		return
 	}
 	sess.offerTarget(active)
 	sess.forEachFollower(func(w *followerWorker) {
-		w.enqueue(PageEvent{Kind: "targetactivated", Source: active})
+		if !sess.isTornDown() {
+			w.enqueue(PageEvent{Kind: "targetactivated", Source: active})
+		}
 	})
-	lifecycle.SafeGo(nil, "sync.refreshViewports", func() { sess.refreshViewports(active) })
+	sess.scheduleViewportRefresh()
+}
+
+// scheduleViewportRefresh runs refreshViewports single-flight via
+// viewportRefreshing CAS, coalescing any concurrent trigger so rapid tab
+// switches converge to the latest active target without overlapping goroutines.
+func (sess *syncSession) scheduleViewportRefresh() {
+	if sess.isTornDown() {
+		return
+	}
+	sess.viewportRefreshPending.Store(true)
+	if !sess.viewportRefreshing.CompareAndSwap(false, true) {
+		return
+	}
+	lifecycle.SafeGo(nil, "sync.refreshViewports", func() {
+		for {
+			sess.viewportRefreshPending.Store(false)
+			if target := sess.activeTargetID(); target != "" && !sess.isTornDown() {
+				sess.refreshViewports(target)
+			}
+			if !sess.viewportRefreshPending.Load() || sess.isTornDown() {
+				sess.viewportRefreshing.Store(false)
+				if sess.viewportRefreshPending.Load() && !sess.isTornDown() &&
+					sess.viewportRefreshing.CompareAndSwap(false, true) {
+					continue
+				}
+				return
+			}
+		}
+	})
 }
 
 func (sess *syncSession) hasMirrorHWND() bool {
@@ -306,20 +470,43 @@ func (sess *syncSession) hasMirrorHWND() bool {
 }
 
 func (sess *syncSession) refreshViewports(masterTarget string) {
-	if sess.masterClient == nil || sess.masterTrack == nil {
+	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
 		return
 	}
-	mw, mh, ok := viewportOf(sess.ctx, sess.masterClient, sess.masterTrack, masterTarget)
+	client := sess.masterClient
+	track := sess.masterTrack
+	sess.mu.Unlock()
+	if client == nil || track == nil {
+		return
+	}
+	mw, mh, ok := viewportOf(sess.ctx, client, track, masterTarget)
 	if !ok {
 		return
 	}
+	var wg sync.WaitGroup
 	sess.forEachFollower(func(w *followerWorker) {
-		if ft, ok := w.mappedTarget(masterTarget); ok {
-			if fw, fh, ok := viewportOf(sess.ctx, w.client, w.track, ft); ok {
-				w.setViewports(mw, mh, fw, fh)
-			}
+		if w.isFailed() {
+			return
 		}
+		ft, ok := w.mappedTarget(masterTarget)
+		if !ok {
+			return
+		}
+		wg.Add(1)
+		worker := w
+		followerTarget := ft
+		lifecycle.SafeGo(nil, "sync.refreshFollowerViewport", func() {
+			defer wg.Done()
+			if fw, fh, ok := viewportOf(sess.ctx, worker.client, worker.track, followerTarget); ok {
+				if cur := sess.activeTargetID(); cur == "" || cur == masterTarget {
+					worker.setViewports(mw, mh, fw, fh)
+				}
+			}
+		})
 	})
+	wg.Wait()
 }
 
 func viewportOf(parent context.Context, client *cdp.Client, track *pageTracker, targetID string) (float64, float64, bool) {
@@ -360,6 +547,10 @@ func (sess *syncSession) noteFollowerFailed(id, reason string) {
 func (sess *syncSession) pauseReasonText() string {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
+	return sess.pauseReasonTextLocked()
+}
+
+func (sess *syncSession) pauseReasonTextLocked() string {
 	if sess.phase != syncRunning {
 		return "同步会话尚未进入运行状态"
 	}

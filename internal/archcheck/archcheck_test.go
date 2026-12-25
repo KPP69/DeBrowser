@@ -1,6 +1,7 @@
-// Package archcheck mechanically enforces DeBrowser's architectural,
-// security, frontend, and documentation invariants via Go tests
-// (go/ast, reflect, and repository file checks).
+// Package archcheck mechanically enforces DeBrowser's Go architecture,
+// security, cross-layer contract, and documentation invariants via Go AST
+// and repository checks. Pure frontend AST checks live in
+// frontend/tests/frontendArchGates.test.mjs (native TypeScript Compiler API).
 package archcheck_test
 
 import (
@@ -38,21 +39,57 @@ func repoRoot(t *testing.T) string {
 	}
 }
 
-var sensitiveFieldNameRe = regexp.MustCompile(`(?i)(secret|password|token|subscriptionurl|configjson|cookie|privatekey)`)
+func importAliases(file *ast.File, targetPkg, defaultName string) map[string]bool {
+	aliases := map[string]bool{}
+	for _, imp := range file.Imports {
+		impPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || impPath != targetPkg {
+			continue
+		}
+		if imp.Name == nil {
+			aliases[defaultName] = true
+		} else if imp.Name.Name != "_" && imp.Name.Name != "." {
+			aliases[imp.Name.Name] = true
+		}
+	}
+	return aliases
+}
 
-func checkSecretModelFieldsDir(root string) []string {
-	modelDir := filepath.Join(root, "internal", "model")
-	entries, err := os.ReadDir(modelDir)
+func collectProdGoFiles(t *testing.T, root string) []string {
+	t.Helper()
+	var files []string
+	entries, err := os.ReadDir(root)
 	if err != nil {
-		return []string{"read internal/model: " + err.Error()}
+		t.Fatalf("read repo root: %v", err)
 	}
-
-	requiredHidden := map[string][]string{
-		"ProxySource": {"SubscriptionURL", "FileName"},
-		"ProxyNode":   {"ConfigJSON"},
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), "main") && strings.HasSuffix(e.Name(), ".go") && !strings.HasSuffix(e.Name(), "_test.go") {
+			files = append(files, filepath.Join(root, e.Name()))
+		}
 	}
-	foundFields := make(map[string]map[string]string) // structName -> fieldName -> jsonTag
+	err = filepath.WalkDir(filepath.Join(root, "internal"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk internal/: %v", err)
+	}
+	return files
+}
 
+var sensitiveFieldNameRe = regexp.MustCompile(`(?i)(secret|password|token|subscriptionurl|configjson|cookie|privatekey|apikey|authkey|credential|passphrase|bearer)`)
+
+func checkSecretStructFieldsInDir(dirPath, relPrefix string, structFilter func(string) bool) (map[string]map[string]string, int, []string) {
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return nil, 0, []string{"read " + relPrefix + ": " + err.Error()}
+	}
+	foundFields := make(map[string]map[string]string)
 	fset := token.NewFileSet()
 	structCount := 0
 	var errs []string
@@ -61,10 +98,9 @@ func checkSecretModelFieldsDir(root string) []string {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
 			continue
 		}
-		path := filepath.Join(modelDir, e.Name())
-		file, err := parser.ParseFile(fset, path, nil, 0)
+		file, err := parser.ParseFile(fset, filepath.Join(dirPath, e.Name()), nil, 0)
 		if err != nil {
-			errs = append(errs, "parse internal/model/"+e.Name()+": "+err.Error())
+			errs = append(errs, "parse "+relPrefix+e.Name()+": "+err.Error())
 			continue
 		}
 		for _, decl := range file.Decls {
@@ -81,8 +117,11 @@ func checkSecretModelFieldsDir(root string) []string {
 				if !ok || st.Fields == nil {
 					continue
 				}
-				structCount++
 				structName := ts.Name.Name
+				if structFilter != nil && !structFilter(structName) {
+					continue
+				}
+				structCount++
 				if foundFields[structName] == nil {
 					foundFields[structName] = make(map[string]string)
 				}
@@ -94,21 +133,31 @@ func checkSecretModelFieldsDir(root string) []string {
 						}
 					}
 					for _, name := range field.Names {
+						if !name.IsExported() {
+							continue
+						}
 						foundFields[structName][name.Name] = jsonTag
 						if sensitiveFieldNameRe.MatchString(name.Name) && jsonTag != "-" {
-							errs = append(errs, "internal/model/"+e.Name()+": sensitive field "+structName+"."+name.Name+" must have json:\"-\", got json:"+strconv.Quote(jsonTag))
+							errs = append(errs, relPrefix+e.Name()+": sensitive field "+structName+"."+name.Name+" must have json:\"-\", got json:"+strconv.Quote(jsonTag))
 						}
 					}
 				}
 			}
 		}
 	}
+	return foundFields, structCount, errs
+}
 
+func checkSecretModelAndViewFields(root string) []string {
+	requiredHidden := map[string][]string{
+		"ProxySource": {"SubscriptionURL", "FileName"},
+		"ProxyNode":   {"ConfigJSON"},
+	}
+	foundFields, structCount, errs := checkSecretStructFieldsInDir(filepath.Join(root, "internal", "model"), "internal/model/", nil)
 	if structCount == 0 {
 		errs = append(errs, "internal/model: no structs discovered via AST scan")
 		return errs
 	}
-
 	structNames := make([]string, 0, len(requiredHidden))
 	for s := range requiredHidden {
 		structNames = append(structNames, s)
@@ -132,25 +181,36 @@ func checkSecretModelFieldsDir(root string) []string {
 		}
 	}
 
+	serviceDir := filepath.Join(root, "internal", "service")
+	if _, err := os.Stat(serviceDir); err == nil {
+		_, _, viewErrs := checkSecretStructFieldsInDir(serviceDir, "internal/service/", func(name string) bool {
+			return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z' && strings.HasSuffix(name, "View")
+		})
+		errs = append(errs, viewErrs...)
+	}
 	return errs
 }
 
 // TestSecretModelFieldsHiddenFromJSON enforces via Go AST scanning that all
-// secret/sensitive fields across every struct in internal/model/*.go carry
-// json:"-" so they are never serialized to frontend bindings or JSON logs.
+// secret/sensitive exported fields across internal/model/*.go structs AND
+// Wails-exported internal/service/*View structs carry json:"-".
 func TestSecretModelFieldsHiddenFromJSON(t *testing.T) {
 	root := repoRoot(t)
-	for _, e := range checkSecretModelFieldsDir(root) {
+	for _, e := range checkSecretModelAndViewFields(root) {
 		t.Error(e)
 	}
 
-	t.Run("negative_exposed_secret_field", func(t *testing.T) {
+	t.Run("negative_exposed_secret_model_and_view_field", func(t *testing.T) {
 		tmp := t.TempDir()
 		modelDir := filepath.Join(tmp, "internal", "model")
+		serviceDir := filepath.Join(tmp, "internal", "service")
 		if err := os.MkdirAll(modelDir, 0o755); err != nil {
-			t.Fatalf("mkdir: %v", err)
+			t.Fatalf("mkdir model: %v", err)
 		}
-		bad := `package model
+		if err := os.MkdirAll(serviceDir, 0o755); err != nil {
+			t.Fatalf("mkdir service: %v", err)
+		}
+		badModel := `package model
 
 type ProxySource struct {
 	SubscriptionURL string ` + "`json:\"-\"`" + `
@@ -166,49 +226,25 @@ type NewAuthModel struct {
 	Password    string
 }
 `
-		if err := os.WriteFile(filepath.Join(modelDir, "model.go"), []byte(bad), 0o644); err != nil {
-			t.Fatalf("write: %v", err)
+		badView := `package service
+
+type ProxyDebugView struct {
+	ControllerSecret string ` + "`json:\"controllerSecret\"`" + `
+}
+`
+		if err := os.WriteFile(filepath.Join(modelDir, "model.go"), []byte(badModel), 0o644); err != nil {
+			t.Fatalf("write model: %v", err)
 		}
-		got := checkSecretModelFieldsDir(tmp)
-		if len(got) < 3 {
-			t.Fatalf("expected >=3 exposed secret field violations (FileName, AccessToken, Password), got %d: %v", len(got), got)
+		if err := os.WriteFile(filepath.Join(serviceDir, "view.go"), []byte(badView), 0o644); err != nil {
+			t.Fatalf("write view: %v", err)
+		}
+		got := checkSecretModelAndViewFields(tmp)
+		if len(got) < 4 {
+			t.Fatalf("expected >=4 exposed secret field violations (FileName, AccessToken, Password, ProxyDebugView.ControllerSecret), got %d: %v", len(got), got)
 		}
 	})
 }
 
-func collectProdGoFiles(t *testing.T, root string) []string {
-	t.Helper()
-	var files []string
-	// Root main*.go files
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		t.Fatalf("read repo root: %v", err)
-	}
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasPrefix(e.Name(), "main") && strings.HasSuffix(e.Name(), ".go") && !strings.HasSuffix(e.Name(), "_test.go") {
-			files = append(files, filepath.Join(root, e.Name()))
-		}
-	}
-	// All internal/**/*.go production files
-	err = filepath.WalkDir(filepath.Join(root, "internal"), func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
-			files = append(files, path)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk internal/: %v", err)
-	}
-	return files
-}
-
-// nonLowerLayerPackages lists the only internal/* directories that sit outside
-// the lower-layer set: upper layers (app, service), test-only guards (archcheck),
-// and pure data models (model, which has an even stricter zero-internal-import rule).
-// Every other directory under internal/ is auto-discovered as a lower-layer package.
 var nonLowerLayerPackages = map[string]bool{
 	"app":       true,
 	"service":   true,
@@ -268,39 +304,69 @@ func checkServiceBoundaryFile(relSlash string, file *ast.File) []string {
 			errs = append(errs, relSlash+": internal/service 禁止反向依赖 internal/app ("+strconv.Quote(impPath)+")")
 		}
 		if strings.HasPrefix(impPath, "github.com/wailsapp/wails") {
-			errs = append(errs, relSlash+": internal/service 禁止直接依赖 Wails 运行时包 "+strconv.Quote(impPath)+"（Wails 绑定与窗口/事件胶水层属于 internal/app）")
+			errs = append(errs, relSlash+": internal/service 禁止直接依赖 Wails 运行时包 "+strconv.Quote(impPath))
 		}
 	}
 	return errs
 }
 
+func isForbiddenPortableLiteral(val string) bool {
+	lower := strings.ToLower(strings.ReplaceAll(val, `\`, "/"))
+	for _, name := range []string{"debrowser.db", "settings.json", "webview2-data"} {
+		if lower == name || strings.HasSuffix(lower, "/"+name) {
+			return true
+		}
+	}
+	return false
+}
+
 func checkPortableBoundaryFile(relSlash string, file *ast.File) []string {
 	var errs []string
 	inPaths := strings.HasPrefix(relSlash, "internal/paths/")
+	osAliases := importAliases(file, "os", "os")
+	syscallAliases := importAliases(file, "syscall", "syscall")
+
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.CallExpr:
-			if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
-				if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "os" {
-					switch sel.Sel.Name {
-					case "UserConfigDir", "UserCacheDir", "UserHomeDir":
-						errs = append(errs, relSlash+": forbidden call os."+sel.Sel.Name+" (portable-only invariant)")
-					case "Getenv", "LookupEnv":
-						if len(node.Args) > 0 {
-							if lit, ok := node.Args[0].(*ast.BasicLit); ok {
-								envName := strings.ToUpper(strings.Trim(lit.Value, "`\""))
-								if envName == "APPDATA" || envName == "LOCALAPPDATA" {
-									errs = append(errs, relSlash+": forbidden "+envName+" lookup (portable-only invariant)")
-								}
+			sel, ok := node.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			ident, ok := sel.X.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			if osAliases[ident.Name] {
+				switch sel.Sel.Name {
+				case "UserConfigDir", "UserCacheDir", "UserHomeDir", "Environ":
+					errs = append(errs, relSlash+": forbidden call "+ident.Name+"."+sel.Sel.Name+" (portable-only invariant)")
+				case "Getenv", "LookupEnv":
+					if len(node.Args) > 0 {
+						if lit, ok := node.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+							envName := strings.ToUpper(strings.Trim(lit.Value, "`\""))
+							if envName == "APPDATA" || envName == "LOCALAPPDATA" {
+								errs = append(errs, relSlash+": forbidden "+envName+" lookup (portable-only invariant)")
 							}
 						}
 					}
 				}
 			}
+			if syscallAliases[ident.Name] && sel.Sel.Name == "Getenv" && len(node.Args) > 0 {
+				if lit, ok := node.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					envName := strings.ToUpper(strings.Trim(lit.Value, "`\""))
+					if envName == "APPDATA" || envName == "LOCALAPPDATA" {
+						errs = append(errs, relSlash+": forbidden syscall.Getenv("+envName+") lookup (portable-only invariant)")
+					}
+				}
+			}
 		case *ast.BasicLit:
 			if !inPaths && node.Kind == token.STRING {
-				val := strings.Trim(node.Value, "`\"")
-				if val == "debrowser.db" || val == "settings.json" || val == "webview2-data" {
+				val, err := strconv.Unquote(node.Value)
+				if err != nil {
+					val = strings.Trim(node.Value, "`\"")
+				}
+				if isForbiddenPortableLiteral(val) {
 					errs = append(errs, relSlash+": hardcoded portable path literal "+strconv.Quote(val)+" outside internal/paths")
 				}
 			}
@@ -310,25 +376,74 @@ func checkPortableBoundaryFile(relSlash string, file *ast.File) []string {
 	return errs
 }
 
+var allowLANTrueRe = regexp.MustCompile(`["']?allow-lan["']?\s*:\s*true`)
+var wildcardIPv4Re = regexp.MustCompile(`(^|[^0-9.])0\.0\.0\.0($|[^0-9.])`)
+
 func checkLoopbackOnlyFile(relSlash string, file *ast.File) []string {
 	var errs []string
+	netAliases := importAliases(file, "net", "net")
+	httpAliases := importAliases(file, "net/http", "http")
+	tlsAliases := importAliases(file, "crypto/tls", "tls")
+
+	checkAddrArg := func(api string, arg ast.Expr) {
+		if bin, ok := arg.(*ast.BinaryExpr); ok && bin.Op == token.ADD {
+			for {
+				if leftBin, ok := bin.X.(*ast.BinaryExpr); ok && leftBin.Op == token.ADD {
+					bin = leftBin
+					continue
+				}
+				break
+			}
+			arg = bin.X
+		}
+		addrLit, ok := arg.(*ast.BasicLit)
+		if !ok || addrLit.Kind != token.STRING {
+			errs = append(errs, relSlash+": "+api+" must bind explicit 127.0.0.1 literal")
+			return
+		}
+		addr, err := strconv.Unquote(addrLit.Value)
+		if err != nil {
+			addr = strings.Trim(addrLit.Value, "`\"")
+		}
+		if !strings.HasPrefix(addr, "127.0.0.1:") {
+			errs = append(errs, relSlash+": "+api+"("+strconv.Quote(addr)+") must bind 127.0.0.1 only")
+		}
+	}
+
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.CallExpr:
 			if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
-				if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "net" && sel.Sel.Name == "Listen" && len(node.Args) >= 2 {
-					if netLit, ok := node.Args[0].(*ast.BasicLit); ok && netLit.Kind == token.STRING {
-						network := strings.Trim(netLit.Value, "`\"")
-						if strings.HasPrefix(network, "tcp") {
-							addrLit, ok := node.Args[1].(*ast.BasicLit)
-							if !ok || addrLit.Kind != token.STRING {
-								errs = append(errs, relSlash+": net.Listen("+strconv.Quote(network)+", ...) must bind explicit 127.0.0.1 literal")
-							} else {
-								addr := strings.Trim(addrLit.Value, "`\"")
-								if !strings.HasPrefix(addr, "127.0.0.1:") {
-									errs = append(errs, relSlash+": net.Listen("+strconv.Quote(network)+", "+strconv.Quote(addr)+") must bind 127.0.0.1 only")
-								}
-							}
+				if ident, ok := sel.X.(*ast.Ident); ok && netAliases[ident.Name] {
+					switch sel.Sel.Name {
+					case "Listen":
+						if len(node.Args) >= 2 {
+							checkAddrArg("net.Listen", node.Args[1])
+						}
+					case "ListenTCP", "ListenUDP", "ListenPacket":
+						errs = append(errs, relSlash+": net."+sel.Sel.Name+" is forbidden; use net.Listen(\"tcp\", \"127.0.0.1:...\")")
+					}
+				}
+				if ident, ok := sel.X.(*ast.Ident); ok && tlsAliases[ident.Name] && sel.Sel.Name == "Listen" && len(node.Args) >= 2 {
+					checkAddrArg("tls.Listen", node.Args[1])
+				}
+				if ident, ok := sel.X.(*ast.Ident); ok && httpAliases[ident.Name] && (sel.Sel.Name == "ListenAndServe" || sel.Sel.Name == "ListenAndServeTLS") && len(node.Args) >= 1 {
+					checkAddrArg("http."+sel.Sel.Name, node.Args[0])
+				}
+				if sel.Sel.Name == "Listen" && len(node.Args) >= 3 {
+					checkAddrArg("ListenConfig.Listen", node.Args[2])
+				}
+			}
+		case *ast.CompositeLit:
+			if sel, ok := node.Type.(*ast.SelectorExpr); ok {
+				if ident, ok := sel.X.(*ast.Ident); ok && httpAliases[ident.Name] && sel.Sel.Name == "Server" {
+					for _, elt := range node.Elts {
+						kv, ok := elt.(*ast.KeyValueExpr)
+						if !ok {
+							continue
+						}
+						if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "Addr" {
+							checkAddrArg("http.Server{Addr: ...}", kv.Value)
 						}
 					}
 				}
@@ -340,7 +455,7 @@ func checkLoopbackOnlyFile(relSlash string, file *ast.File) []string {
 					val = strings.Trim(node.Value, "`\"")
 				}
 				lower := strings.ToLower(val)
-				if strings.Contains(lower, "allow-lan: true") || strings.Contains(lower, "0.0.0.0") {
+				if allowLANTrueRe.MatchString(lower) || wildcardIPv4Re.MatchString(lower) || strings.Contains(lower, "[::]:") {
 					errs = append(errs, relSlash+": non-loopback bind literal "+strconv.Quote(val)+" is forbidden")
 				}
 				for _, line := range strings.Split(val, "\n") {
@@ -367,14 +482,15 @@ func checkLoopbackOnlyFile(relSlash string, file *ast.File) []string {
 
 func checkNoMkdirTempFile(relSlash string, file *ast.File) []string {
 	var errs []string
+	osAliases := importAliases(file, "os", "os")
 	ast.Inspect(file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-			if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "os" && sel.Sel.Name == "MkdirTemp" {
-				errs = append(errs, relSlash+": forbidden os.MkdirTemp in test (use t.TempDir())")
+			if ident, ok := sel.X.(*ast.Ident); ok && osAliases[ident.Name] && sel.Sel.Name == "MkdirTemp" {
+				errs = append(errs, relSlash+": forbidden "+ident.Name+".MkdirTemp in test (use t.TempDir())")
 			}
 		}
 		return true
@@ -382,14 +498,6 @@ func checkNoMkdirTempFile(relSlash string, file *ast.File) []string {
 	return errs
 }
 
-// TestArchitectureLayering enforces:
-//  1. Complete layering DAG: internal/model imports no internal/*;
-//     internal/service imports no database/sql or sqlite; all auto-discovered
-//     lower-layer packages under internal/ never import internal/service or
-//     internal/app.
-//  2. Portable boundary across both main*.go and internal/**/*.go: no
-//     os.UserConfigDir/UserCacheDir/UserHomeDir, no APPDATA/LOCALAPPDATA,
-//     and portable root filenames live exclusively in internal/paths.
 func TestArchitectureLayering(t *testing.T) {
 	root := repoRoot(t)
 	lowerLayer, err := discoverLowerLayerPackages(root)
@@ -420,18 +528,27 @@ func TestArchitectureLayering(t *testing.T) {
 		}
 	}
 
-	t.Run("negative_portable_boundary", func(t *testing.T) {
+	t.Run("negative_portable_boundary_aliases_and_prefixed_paths", func(t *testing.T) {
 		bad := `package main
-import "os"
-func f() { _, _ = os.UserHomeDir(); _ = os.Getenv("LOCALAPPDATA") }
+import (
+	o "os"
+	sc "syscall"
+)
+func f() {
+	_, _ = o.UserHomeDir()
+	_ = o.Getenv("LOCALAPPDATA")
+	_ = o.Environ()
+	_, _ = sc.Getenv("APPDATA")
+	_ = "data/debrowser.db"
+}
 `
 		f, err := parser.ParseFile(token.NewFileSet(), "main.go", bad, 0)
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
 		got := checkPortableBoundaryFile("main.go", f)
-		if len(got) < 2 {
-			t.Fatalf("expected >=2 portable boundary violations, got %v", got)
+		if len(got) < 5 {
+			t.Fatalf("expected >=5 portable boundary violations (aliased UserHomeDir/Getenv/Environ, syscall.Getenv, prefixed debrowser.db), got %d: %v", len(got), got)
 		}
 	})
 
@@ -447,7 +564,6 @@ func f() { _, _ = os.UserHomeDir(); _ = os.Getenv("LOCALAPPDATA") }
 		if !discovered["newlower"] {
 			t.Fatalf("expected newlower to be auto-discovered, got %v", discovered)
 		}
-
 		bad := `package newlower
 import _ "github.com/KPP69/DeBrowser/internal/service"
 `
@@ -455,19 +571,15 @@ import _ "github.com/KPP69/DeBrowser/internal/service"
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
-		got := checkLayeringFile("internal/newlower/bad.go", f, discovered)
-		if len(got) == 0 {
+		if got := checkLayeringFile("internal/newlower/bad.go", f, discovered); len(got) == 0 {
 			t.Fatal("expected layering DAG violation for auto-discovered newlower -> service, got none")
 		}
 	})
 }
 
-// TestServiceLayerBoundary enforces that internal/service never reverse-depends
-// on internal/app or directly imports Wails runtime packages.
 func TestServiceLayerBoundary(t *testing.T) {
 	root := repoRoot(t)
 	fset := token.NewFileSet()
-
 	for _, path := range collectProdGoFiles(t, root) {
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
@@ -498,19 +610,79 @@ import (
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
-		got := checkServiceBoundaryFile("internal/service/bad.go", f)
-		if len(got) < 2 {
-			t.Fatalf("expected >=2 service boundary violations (internal/app + wails runtime), got %d: %v", len(got), got)
+		if got := checkServiceBoundaryFile("internal/service/bad.go", f); len(got) < 2 {
+			t.Fatalf("expected >=2 service boundary violations, got %d: %v", len(got), got)
 		}
 	})
 }
 
-// TestLoopbackOnlyBinding enforces that production net.Listen(tcp) calls and
-// Mihomo controller/listener configs bind exclusively to 127.0.0.1.
+func checkNoExportedShutdownOnServicesFile(relSlash string, file *ast.File) []string {
+	var errs []string
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 {
+			continue
+		}
+		name := fn.Name.Name
+		if name != "ServiceShutdown" && name != "Shutdown" {
+			continue
+		}
+		recvType := fn.Recv.List[0].Type
+		if star, ok := recvType.(*ast.StarExpr); ok {
+			recvType = star.X
+		}
+		if ident, ok := recvType.(*ast.Ident); ok && strings.HasSuffix(ident.Name, "Service") {
+			errs = append(errs, relSlash+": Wails service "+ident.Name+" must not export "+name+"() (use unexported shutdown() + ShutdownServices to avoid unordered Wails LIFO shutdown and RPC binding leaks)")
+		}
+	}
+	return errs
+}
+
+// TestNoExportedServiceShutdownOnWailsServices AST-verifies that no *Service
+// struct in internal/service exports ServiceShutdown() or Shutdown().
+func TestNoExportedServiceShutdownOnWailsServices(t *testing.T) {
+	root := repoRoot(t)
+	fset := token.NewFileSet()
+	for _, path := range collectProdGoFiles(t, root) {
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			t.Fatalf("rel %s: %v", path, err)
+		}
+		relSlash := filepath.ToSlash(rel)
+		if !strings.HasPrefix(relSlash, "internal/service/") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Errorf("parse %s: %v", relSlash, err)
+			continue
+		}
+		for _, e := range checkNoExportedShutdownOnServicesFile(relSlash, file) {
+			t.Error(e)
+		}
+	}
+
+	t.Run("negative_exported_shutdown_method", func(t *testing.T) {
+		bad := `package service
+type DemoService struct{}
+func (s *DemoService) ServiceShutdown() error { return nil }
+func (s *DemoService) Shutdown() error { return nil }
+func (s *DemoService) shutdown() error { return nil }
+`
+		f, err := parser.ParseFile(token.NewFileSet(), "internal/service/demo.go", bad, 0)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		got := checkNoExportedShutdownOnServicesFile("internal/service/demo.go", f)
+		if len(got) != 2 {
+			t.Fatalf("expected 2 exported shutdown violations (ServiceShutdown + Shutdown), got %d: %v", len(got), got)
+		}
+	})
+}
+
 func TestLoopbackOnlyBinding(t *testing.T) {
 	root := repoRoot(t)
 	fset := token.NewFileSet()
-
 	for _, path := range collectProdGoFiles(t, root) {
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
@@ -528,30 +700,37 @@ func TestLoopbackOnlyBinding(t *testing.T) {
 	}
 
 	t.Run("negative_loopback_only", func(t *testing.T) {
-		bad := `package mihomo
-import "net"
-func f() {
-	_, _ = net.Listen("tcp", ":8080")
-	_ = "external-controller: 0.0.0.0:9090\nlisten: 0.0.0.0"
-}
-`
-		f, err := parser.ParseFile(token.NewFileSet(), "internal/mihomo/bad.go", bad, 0)
-		if err != nil {
-			t.Fatalf("parse: %v", err)
-		}
-		got := checkLoopbackOnlyFile("internal/mihomo/bad.go", f)
-		if len(got) < 2 {
-			t.Fatalf("expected >=2 loopback violations, got %v", got)
+		for _, tc := range []struct {
+			name string
+			src  string
+		}{
+			{"allow_lan_no_space", `package mihomo; var _ = "allow-lan:true"`},
+			{"allow_lan_quoted_yaml", `package mihomo; var _ = "\"allow-lan\": true"`},
+			{"ipv6_wildcard", `package mihomo; var _ = "external-controller: [::]:9090"`},
+			{"http_listen_and_serve", `package mihomo; import "net/http"; func g() { _ = http.ListenAndServe(":8080", nil) }`},
+			{"http_server_struct", `package mihomo; import h "net/http"; func g() { _ = &h.Server{Addr: ":8080"} }`},
+			{"net_listen_tcp", `package mihomo; import "net"; func g() { _, _ = net.ListenTCP("tcp", &net.TCPAddr{Port: 8080}) }`},
+			{"net_listen_udp", `package mihomo; import "net"; func g() { _, _ = net.ListenUDP("udp", nil) }`},
+			{"net_listen_packet", `package mihomo; import "net"; func g() { _, _ = net.ListenPacket("udp", ":8080") }`},
+			{"net_listen_var_proto", `package mihomo; import "net"; func g(proto string) { _, _ = net.Listen(proto, ":8080") }`},
+			{"tls_listen", `package mihomo; import "crypto/tls"; func g() { _, _ = tls.Listen("tcp", ":8443", nil) }`},
+			{"listen_config_listen", `package mihomo; import ("context"; "net"); func g() { var lc net.ListenConfig; _, _ = lc.Listen(context.Background(), "tcp", ":8080") }`},
+			{"aliased_net_listen", `package mihomo; import n "net"; func g() { _, _ = n.Listen("tcp", ":8080") }`},
+		} {
+			tf, err := parser.ParseFile(token.NewFileSet(), "internal/mihomo/"+tc.name+".go", tc.src, 0)
+			if err != nil {
+				t.Fatalf("parse %s: %v", tc.name, err)
+			}
+			if errs := checkLoopbackOnlyFile("internal/mihomo/"+tc.name+".go", tf); len(errs) == 0 {
+				t.Fatalf("expected loopback violation for %s, got none", tc.name)
+			}
 		}
 	})
 }
 
-// TestGoTestsUseTempDir enforces that no *_test.go file calls os.MkdirTemp
-// (tests must use t.TempDir() so temporary files never leak).
 func TestGoTestsUseTempDir(t *testing.T) {
 	root := repoRoot(t)
 	fset := token.NewFileSet()
-
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -585,18 +764,17 @@ func TestGoTestsUseTempDir(t *testing.T) {
 		t.Fatalf("walk repo for *_test.go: %v", err)
 	}
 
-	t.Run("negative_no_mkdir_temp", func(t *testing.T) {
+	t.Run("negative_no_mkdir_temp_aliased", func(t *testing.T) {
 		bad := `package sample_test
-import "os"
-func f() { _, _ = os.MkdirTemp("", "leak-*") }
+import o "os"
+func f() { _, _ = o.MkdirTemp("", "leak-*") }
 `
 		f, err := parser.ParseFile(token.NewFileSet(), "internal/sample/bad_test.go", bad, 0)
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
-		got := checkNoMkdirTempFile("internal/sample/bad_test.go", f)
-		if len(got) == 0 {
-			t.Fatal("expected os.MkdirTemp violation, got none")
+		if got := checkNoMkdirTempFile("internal/sample/bad_test.go", f); len(got) == 0 {
+			t.Fatal("expected aliased o.MkdirTemp violation, got none")
 		}
 	})
 }
@@ -607,7 +785,6 @@ func checkMigrationsSequentialNaming(root string) []string {
 	if err != nil {
 		return []string{"read migrations dir: " + err.Error()}
 	}
-
 	re := regexp.MustCompile(`^(\d{4})_[a-z0-9_]+\.sql$`)
 	var nums []int
 	var errs []string
@@ -628,24 +805,18 @@ func checkMigrationsSequentialNaming(root string) []string {
 		}
 		nums = append(nums, n)
 	}
-
 	if len(nums) == 0 {
-		errs = append(errs, "no migrations found")
-		return errs
+		return append(errs, "no migrations found")
 	}
 	sort.Ints(nums)
 	for i, n := range nums {
-		want := i + 1
-		if n != want {
+		if want := i + 1; n != want {
 			errs = append(errs, "migration numbering gap/duplicate: index "+strconv.Itoa(i)+" has "+strconv.Itoa(n)+", want "+strconv.Itoa(want))
 		}
 	}
 	return errs
 }
 
-// TestMigrationsSequentialNaming enforces that every file in
-// internal/database/migrations/ follows NNNN_description.sql with strict
-// sequential numbering starting at 0001.
 func TestMigrationsSequentialNaming(t *testing.T) {
 	root := repoRoot(t)
 	for _, e := range checkMigrationsSequentialNaming(root) {
@@ -663,9 +834,8 @@ func TestMigrationsSequentialNaming(t *testing.T) {
 				t.Fatalf("write %s: %v", name, err)
 			}
 		}
-		got := checkMigrationsSequentialNaming(tmp)
-		if len(got) < 2 {
-			t.Fatalf("expected >=2 migration violations (bad name + numbering gap), got %d: %v", len(got), got)
+		if got := checkMigrationsSequentialNaming(tmp); len(got) < 2 {
+			t.Fatalf("expected >=2 migration violations, got %d: %v", len(got), got)
 		}
 	})
 }
@@ -685,19 +855,11 @@ func checkFrontendTestsRegistered(root string) []string {
 	if testScript == "" {
 		return []string{"frontend/package.json missing scripts.test"}
 	}
-
+	testsDir := filepath.Join(root, "frontend", "tests")
 	var errs []string
-	testsRoot := filepath.Join(root, "frontend", "tests")
-	err = filepath.WalkDir(testsRoot, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+	err = filepath.WalkDir(testsDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.Contains(d.Name(), ".test.") {
 			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		name := d.Name()
-		if !strings.Contains(name, ".test.") {
-			return nil
 		}
 		rel, err := filepath.Rel(filepath.Join(root, "frontend"), path)
 		if err != nil {
@@ -721,8 +883,6 @@ func checkFrontendTestsRegistered(root string) []string {
 	return errs
 }
 
-// TestFrontendTestsRegisteredInPackageJSON enforces that every test file in
-// frontend/tests/ is executed by frontend/package.json's "test" script.
 func TestFrontendTestsRegisteredInPackageJSON(t *testing.T) {
 	root := repoRoot(t)
 	for _, e := range checkFrontendTestsRegistered(root) {
@@ -735,8 +895,7 @@ func TestFrontendTestsRegisteredInPackageJSON(t *testing.T) {
 		if err := os.MkdirAll(testsDir, 0o755); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
-		pkgJSON := `{"scripts":{"test":"node --test tests/known.test.ts"}}`
-		if err := os.WriteFile(filepath.Join(tmp, "frontend", "package.json"), []byte(pkgJSON), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(tmp, "frontend", "package.json"), []byte(`{"scripts":{"test":"node --test tests/known.test.ts"}}`), 0o644); err != nil {
 			t.Fatalf("write package.json: %v", err)
 		}
 		for _, f := range []string{"known.test.ts", "orphan.test.ts"} {
@@ -744,191 +903,8 @@ func TestFrontendTestsRegisteredInPackageJSON(t *testing.T) {
 				t.Fatalf("write %s: %v", f, err)
 			}
 		}
-		got := checkFrontendTestsRegistered(tmp)
-		if len(got) == 0 {
-			t.Fatal("expected unregistered frontend test violation for tests/orphan.test.ts, got none")
-		}
-	})
-}
-
-var (
-	hexColorRe       = regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`)
-	funcColorRe      = regexp.MustCompile(`\b(?:rgba?|hsla?)\s*\(`)
-	twPaletteColorRe = regexp.MustCompile(`\b(?:bg|text|border|ring|outline|fill|stroke|from|to|via|accent|decoration|divide|placeholder)-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|[1-9]00|950)|white|black)\b`)
-)
-
-func checkFrontendColorsContent(relSlash, content string) []string {
-	var errs []string
-	lines := strings.Split(content, "\n")
-	for idx, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") {
-			continue
-		}
-		if m := hexColorRe.FindString(line); m != "" {
-			errs = append(errs, relSlash+":"+strconv.Itoa(idx+1)+": hardcoded hex color "+strconv.Quote(m)+" (use CSS variables from index.css)")
-		}
-		if m := funcColorRe.FindString(line); m != "" {
-			errs = append(errs, relSlash+":"+strconv.Itoa(idx+1)+": hardcoded CSS color function "+strconv.Quote(m)+" (use CSS variables from index.css)")
-		}
-		if m := twPaletteColorRe.FindString(line); m != "" {
-			errs = append(errs, relSlash+":"+strconv.Itoa(idx+1)+": bare Tailwind palette class "+strconv.Quote(m)+" (use CSS variables from index.css)")
-		}
-	}
-	return errs
-}
-
-// TestFrontendNoHardcodedHexColors enforces that frontend/src/**/*.{ts,tsx}
-// uses CSS design tokens from index.css rather than hardcoded hex colors,
-// rgb()/rgba()/hsl()/hsla() literals, or bare Tailwind palette classes.
-func TestFrontendNoHardcodedHexColors(t *testing.T) {
-	root := repoRoot(t)
-	srcDir := filepath.Join(root, "frontend", "src")
-
-	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || (!strings.HasSuffix(path, ".tsx") && !strings.HasSuffix(path, ".ts")) {
-			return nil
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(root, path)
-		for _, e := range checkFrontendColorsContent(filepath.ToSlash(rel), string(content)) {
-			t.Error(e)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk frontend/src: %v", err)
-	}
-
-	t.Run("negative_hardcoded_colors", func(t *testing.T) {
-		bad := `export function Bad() {
-  return <div className="bg-red-500 text-blue-600 border-gray-300" style={{ color: "#ff0000", background: "rgba(0,0,0,0.5)", borderColor: "hsl(120, 50%, 50%)" }} />;
-}`
-		got := checkFrontendColorsContent("frontend/src/Bad.tsx", bad)
-		if len(got) < 3 {
-			t.Fatalf("expected hex + css func + tailwind palette violations, got %v", got)
-		}
-	})
-}
-
-var (
-	blockCommentRe = regexp.MustCompile(`(?s)/\*.*?\*/`)
-	lineCommentRe  = regexp.MustCompile(`(?m)(?:^|[ \t])//[^\n]*`)
-	uiAttrRe       = regexp.MustCompile(`\b(?:title|placeholder|aria-label)\s*=\s*"([^"]*)"`)
-	jsxLeafTextRe  = regexp.MustCompile(`(?:<[A-Za-z][A-Za-z0-9.]*(?:\s[^<>]*?)?>)>?([^<>{}]+)</[A-Za-z][A-Za-z0-9.]*>`)
-	urlLiteralRe   = regexp.MustCompile(`https?://\S+`)
-	englishWordRe  = regexp.MustCompile(`[A-Za-z][A-Za-z0-9-]*`)
-
-	uiTechAllowlist = map[string]bool{
-		"debrowser": true,
-		"de":        true,
-		"browser":   true,
-		"mihomo":    true,
-		"clash":     true,
-		"cdp":       true,
-		"profile":   true,
-		"url":       true,
-		"zip":       true,
-		"yaml":      true,
-		"sha-256":   true,
-		"webview2":  true,
-		"jsonl":     true,
-		"sqlite":    true,
-		"http":      true,
-		"https":     true,
-		"socks5":    true,
-		"mb":        true,
-		"kb":        true,
-		"gb":        true,
-		"p-1":       true,
-		"p-2":       true,
-		"p-3":       true,
-		"esc":       true,
-		"enter":     true,
-		"id":        true,
-	}
-)
-
-func checkUITextSegment(relSlash, kind, seg string) []string {
-	cleaned := urlLiteralRe.ReplaceAllString(seg, " ")
-	var errs []string
-	for _, w := range englishWordRe.FindAllString(cleaned, -1) {
-		if !uiTechAllowlist[strings.ToLower(w)] {
-			errs = append(errs, relSlash+": non-Chinese UI "+kind+" contains disallowed English word "+strconv.Quote(w)+" in "+strconv.Quote(strings.TrimSpace(seg)))
-		}
-	}
-	return errs
-}
-
-func checkFrontendChineseUIContent(relSlash, content string) []string {
-	noComments := lineCommentRe.ReplaceAllString(blockCommentRe.ReplaceAllString(content, ""), "")
-	var errs []string
-	for _, m := range uiAttrRe.FindAllStringSubmatch(noComments, -1) {
-		errs = append(errs, checkUITextSegment(relSlash, "attribute", m[1])...)
-	}
-	for _, m := range jsxLeafTextRe.FindAllStringSubmatch(noComments, -1) {
-		seg := strings.TrimSpace(m[1])
-		if seg == "" {
-			continue
-		}
-		errs = append(errs, checkUITextSegment(relSlash, "JSX text", seg)...)
-	}
-	return errs
-}
-
-// TestFrontendSimplifiedChineseOnly enforces that user-facing JSX text nodes
-// and visible attributes (title, placeholder, aria-label) in frontend/src/**/*.tsx
-// are Simplified Chinese, allowing only a minimal technical term allowlist.
-func TestFrontendSimplifiedChineseOnly(t *testing.T) {
-	root := repoRoot(t)
-	srcDir := filepath.Join(root, "frontend", "src")
-
-	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(path, ".tsx") {
-			return nil
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(root, path)
-		for _, e := range checkFrontendChineseUIContent(filepath.ToSlash(rel), string(content)) {
-			t.Error(e)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk frontend/src: %v", err)
-	}
-
-	t.Run("negative_english_ui_text", func(t *testing.T) {
-		bad := `export function Bad() {
-  return (
-    <div>
-      <button title="Delete item">Confirm Delete</button>
-      <input placeholder="Enter name" aria-label="Close modal" />
-      <span>实例文件（Profiles）</span>
-    </div>
-  );
-}`
-		got := checkFrontendChineseUIContent("frontend/src/Bad.tsx", bad)
-		if len(got) < 5 {
-			t.Fatalf("expected English JSX text + attr + Profiles violations, got %v", got)
-		}
-		good := `export function Good() {
-  return <button title="导出 ZIP">导出 ZIP（含 SHA-256）</button>;
-}`
-		if gotGood := checkFrontendChineseUIContent("frontend/src/Good.tsx", good); len(gotGood) != 0 {
-			t.Fatalf("expected allowlisted technical terms to pass, got %v", gotGood)
+		if got := checkFrontendTestsRegistered(tmp); len(got) == 0 {
+			t.Fatal("expected unregistered frontend test violation, got none")
 		}
 	})
 }
@@ -943,32 +919,24 @@ func checkVersionConsistency(root string) []string {
 		}
 		return string(b)
 	}
-
-	// 1. internal/version/version.go
 	verGo := read("internal/version/version.go")
 	mGo := regexp.MustCompile(`const\s+Version\s*=\s*"([^"]+)"`).FindStringSubmatch(verGo)
 	if mGo == nil {
-		errs = append(errs, "internal/version/version.go: could not find const Version")
-		return errs
+		return append(errs, "internal/version/version.go: could not find const Version")
 	}
 	want := mGo[1]
 
-	// 2. frontend/package.json
-	pkgRaw := read("frontend/package.json")
-	var pkg struct {
-		Version string `json:"version"`
-	}
-	if pkgRaw != "" {
+	if pkgRaw := read("frontend/package.json"); pkgRaw != "" {
+		var pkg struct {
+			Version string `json:"version"`
+		}
 		if err := json.Unmarshal([]byte(pkgRaw), &pkg); err != nil {
 			errs = append(errs, "parse frontend/package.json: "+err.Error())
 		} else if pkg.Version != want {
 			errs = append(errs, "frontend/package.json version "+strconv.Quote(pkg.Version)+" != internal/version "+strconv.Quote(want))
 		}
 	}
-
-	// 3. build/config.yml (info.version)
-	cfgYml := read("build/config.yml")
-	if cfgYml != "" {
+	if cfgYml := read("build/config.yml"); cfgYml != "" {
 		mCfg := regexp.MustCompile(`(?m)^\s+version:\s*"([^"]+)"`).FindStringSubmatch(cfgYml)
 		if mCfg == nil {
 			errs = append(errs, "build/config.yml: could not find indented info.version")
@@ -976,10 +944,7 @@ func checkVersionConsistency(root string) []string {
 			errs = append(errs, "build/config.yml version "+strconv.Quote(mCfg[1])+" != internal/version "+strconv.Quote(want))
 		}
 	}
-
-	// 4. build/windows/info.json
-	infoRaw := read("build/windows/info.json")
-	if infoRaw != "" {
+	if infoRaw := read("build/windows/info.json"); infoRaw != "" {
 		var info struct {
 			Fixed struct {
 				FileVersion string `json:"file_version"`
@@ -1001,24 +966,17 @@ func checkVersionConsistency(root string) []string {
 			}
 		}
 	}
-
-	// 5. build/windows/wails.exe.manifest
-	manifest := read("build/windows/wails.exe.manifest")
-	if manifest != "" {
+	if manifest := read("build/windows/wails.exe.manifest"); manifest != "" {
 		mMan := regexp.MustCompile(`name="com\.debrowser\.app"\s+version="([^"]+)"`).FindStringSubmatch(manifest)
 		if mMan == nil {
 			errs = append(errs, "build/windows/wails.exe.manifest: could not find com.debrowser.app version")
 		} else if mMan[1] != want {
-			errs = append(errs, "build/windows/wails.exe.manifest version "+strconv.Quote(mMan[1])+" != "+strconv.Quote(want))
+			errs = append(errs, "build/windows/wails.exe.manifest version "+strconv.Quote(mMan[1])+" != internal/version "+strconv.Quote(want))
 		}
 	}
-
 	return errs
 }
 
-// TestVersionConsistency enforces that the application version stays identical
-// across internal/version/version.go, frontend/package.json, build/config.yml,
-// build/windows/info.json, and build/windows/wails.exe.manifest.
 func TestVersionConsistency(t *testing.T) {
 	root := repoRoot(t)
 	for _, e := range checkVersionConsistency(root) {
@@ -1041,20 +999,14 @@ func TestVersionConsistency(t *testing.T) {
 		write("build/config.yml", "version: '3'\ninfo:\n  version: \"0.1.0\"\n")
 		write("build/windows/info.json", `{"fixed":{"file_version":"0.1.0"},"info":{"0409":{"ProductVersion":"0.3.0"}}}`)
 		write("build/windows/wails.exe.manifest", `<assemblyIdentity type="win32" name="com.debrowser.app" version="0.1.0" processorArchitecture="*"/>`)
-
-		got := checkVersionConsistency(tmp)
-		if len(got) < 2 {
+		if got := checkVersionConsistency(tmp); len(got) < 2 {
 			t.Fatalf("expected >=2 version drift violations, got %v", got)
 		}
 	})
 }
 
 func checkMarkdownLinksResolve(root string) []string {
-	docFiles := []string{
-		"README.md",
-		"AGENTS.md",
-		"CHANGELOG.md",
-	}
+	docFiles := []string{"README.md", "AGENTS.md", "CHANGELOG.md"}
 	if entries, err := os.ReadDir(filepath.Join(root, "docs")); err == nil {
 		for _, e := range entries {
 			if !e.IsDir() && strings.HasSuffix(e.Name(), ".md") {
@@ -1063,7 +1015,6 @@ func checkMarkdownLinksResolve(root string) []string {
 		}
 	}
 	linkRe := regexp.MustCompile(`\[[^\]]+\]\(([^)]+)\)`)
-
 	var errs []string
 	for _, relDoc := range docFiles {
 		absDoc := filepath.Join(root, filepath.FromSlash(relDoc))
@@ -1091,8 +1042,6 @@ func checkMarkdownLinksResolve(root string) []string {
 	return errs
 }
 
-// TestMarkdownLinksResolve verifies every relative markdown link across
-// root docs and all docs/*.md files points to an existing file in the repo.
 func TestMarkdownLinksResolve(t *testing.T) {
 	root := repoRoot(t)
 	for _, e := range checkMarkdownLinksResolve(root) {
@@ -1114,40 +1063,31 @@ func TestMarkdownLinksResolve(t *testing.T) {
 		write("AGENTS.md", "# Agents\n")
 		write("CHANGELOG.md", "# Changelog\n")
 		write("docs/sample.md", "See [missing](DOES_NOT_EXIST.md)\n")
-
-		got := checkMarkdownLinksResolve(tmp)
-		if len(got) == 0 {
-			t.Fatal("expected broken relative link violation in docs/sample.md, got none")
+		if got := checkMarkdownLinksResolve(tmp); len(got) == 0 {
+			t.Fatal("expected broken relative link violation, got none")
 		}
 	})
 }
 
 func checkDatabaseDocListsMigrations(root string) []string {
-	var errs []string
 	dbDoc, err := os.ReadFile(filepath.Join(root, "docs", "DATABASE.md"))
 	if err != nil {
 		return []string{"read docs/DATABASE.md: " + err.Error()}
 	}
 	docText := string(dbDoc)
-
 	entries, err := os.ReadDir(filepath.Join(root, "internal", "database", "migrations"))
 	if err != nil {
 		return []string{"read internal/database/migrations: " + err.Error()}
 	}
+	var errs []string
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
-			continue
-		}
-		if !strings.Contains(docText, e.Name()) {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") && !strings.Contains(docText, e.Name()) {
 			errs = append(errs, "docs/DATABASE.md does not mention migration "+e.Name())
 		}
 	}
 	return errs
 }
 
-// TestDatabaseDocListsMigrations verifies every SQL migration file under
-// internal/database/migrations/ is documented in docs/DATABASE.md so schema
-// docs never silently drift behind append-only migrations.
 func TestDatabaseDocListsMigrations(t *testing.T) {
 	root := repoRoot(t)
 	for _, e := range checkDatabaseDocListsMigrations(root) {
@@ -1167,11 +1107,9 @@ func TestDatabaseDocListsMigrations(t *testing.T) {
 		}
 		write("docs/DATABASE.md", "# DB\n- 0001_baseline.sql\n")
 		write("internal/database/migrations/0001_baseline.sql", "SELECT 1;")
-		write("internal/database/migrations/0002_instance_notes.sql", "ALTER TABLE browser_instances ADD COLUMN notes TEXT NOT NULL DEFAULT '';")
-
-		got := checkDatabaseDocListsMigrations(tmp)
-		if len(got) == 0 {
-			t.Fatal("expected missing migration doc violation for 0002_instance_notes.sql, got none")
+		write("internal/database/migrations/0002_instance_notes.sql", "SELECT 1;")
+		if got := checkDatabaseDocListsMigrations(tmp); len(got) == 0 {
+			t.Fatal("expected missing migration doc violation, got none")
 		}
 	})
 }
@@ -1179,19 +1117,17 @@ func TestDatabaseDocListsMigrations(t *testing.T) {
 func checkCIWorkflowContent(ci string) []string {
 	var errs []string
 	if m := regexp.MustCompile(`AGENTS\.md section \d+`).FindString(ci); m != "" {
-		errs = append(errs, ".github/workflows/ci.yml cites stale "+strconv.Quote(m)+" (AGENTS.md has 3 sections; pre-commit commands live in docs/DEVELOPMENT.md)")
+		errs = append(errs, ".github/workflows/ci.yml cites stale "+strconv.Quote(m))
 	}
 	if regexp.MustCompile(`branches:\s*\[[^\]]*\bdevelop\b[^\]]*\]`).MatchString(ci) {
 		errs = append(errs, ".github/workflows/ci.yml references stale 'develop' branch instead of [main, dev, test]")
 	}
 	if !regexp.MustCompile(`branches:\s*\[[^\]]*(?:\btest\b|"\*\*"|'\*\*')[^\]]*\]`).MatchString(ci) {
-		errs = append(errs, ".github/workflows/ci.yml push branches 必须覆盖 test 分支（如 [\"**\"] 或含 test），请更新触发配置")
+		errs = append(errs, ".github/workflows/ci.yml push branches 必须覆盖 test 分支")
 	}
 	return errs
 }
 
-// TestCIWorkflowMatchesAgentsDoc verifies .github/workflows/ci.yml stays
-// aligned with AGENTS.md (branch model and section references).
 func TestCIWorkflowMatchesAgentsDoc(t *testing.T) {
 	root := repoRoot(t)
 	ciBytes, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
@@ -1203,14 +1139,9 @@ func TestCIWorkflowMatchesAgentsDoc(t *testing.T) {
 	}
 
 	t.Run("negative_stale_ci_workflow", func(t *testing.T) {
-		bad := `# See AGENTS.md section 9
-on:
-  push:
-    branches: [main, develop]
-`
-		got := checkCIWorkflowContent(bad)
-		if len(got) < 3 {
-			t.Fatalf("expected >=3 CI workflow violations (stale section ref, develop branch, missing test branch), got %d: %v", len(got), got)
+		bad := "# See AGENTS.md section 9\non:\n  push:\n    branches: [main, develop]\n"
+		if got := checkCIWorkflowContent(bad); len(got) < 3 {
+			t.Fatalf("expected >=3 CI workflow violations, got %d: %v", len(got), got)
 		}
 	})
 }
@@ -1221,7 +1152,6 @@ func checkDevelopmentDocListsFrontendTests(root string) []string {
 		return []string{"read docs/DEVELOPMENT.md: " + err.Error()}
 	}
 	docText := string(devDoc)
-
 	entries, err := os.ReadDir(filepath.Join(root, "frontend", "tests"))
 	if err != nil {
 		return []string{"read frontend/tests: " + err.Error()}
@@ -1231,17 +1161,13 @@ func checkDevelopmentDocListsFrontendTests(root string) []string {
 		if e.IsDir() || !strings.Contains(e.Name(), ".test.") {
 			continue
 		}
-		rel := "tests/" + e.Name()
-		if !strings.Contains(docText, rel) {
+		if rel := "tests/" + e.Name(); !strings.Contains(docText, rel) {
 			errs = append(errs, "docs/DEVELOPMENT.md does not mention frontend test "+rel)
 		}
 	}
 	return errs
 }
 
-// TestDevelopmentDocListsFrontendTests verifies every top-level frontend
-// logic test file under frontend/tests/ is documented in docs/DEVELOPMENT.md
-// so the guide never silently drifts behind frontend/package.json.
 func TestDevelopmentDocListsFrontendTests(t *testing.T) {
 	root := repoRoot(t)
 	for _, e := range checkDevelopmentDocListsFrontendTests(root) {
@@ -1264,9 +1190,8 @@ func TestDevelopmentDocListsFrontendTests(t *testing.T) {
 				t.Fatalf("write %s: %v", f, err)
 			}
 		}
-		got := checkDevelopmentDocListsFrontendTests(tmp)
-		if len(got) == 0 {
-			t.Fatal("expected undocumented frontend test violation for tests/undocumented.test.ts, got none")
+		if got := checkDevelopmentDocListsFrontendTests(tmp); len(got) == 0 {
+			t.Fatal("expected undocumented frontend test violation, got none")
 		}
 	})
 }
@@ -1279,25 +1204,32 @@ func checkNoBareGoFile(relSlash string, fset *token.FileSet, file *ast.File) []s
 	if bareGoAllowlist[relSlash] {
 		return nil
 	}
+	timeAliases := importAliases(file, "time", "time")
 	var errs []string
 	ast.Inspect(file, func(n ast.Node) bool {
-		stmt, ok := n.(*ast.GoStmt)
-		if !ok {
-			return true
+		switch node := n.(type) {
+		case *ast.GoStmt:
+			line := fset.Position(node.Go).Line
+			errs = append(errs, relSlash+":"+strconv.Itoa(line)+": 生产代码禁止使用裸 go 语句，请改用 lifecycle.SafeGo 包裹后台协程以捕获 panic 并记录堆栈")
+		case *ast.CallExpr:
+			if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
+				if ident, ok := sel.X.(*ast.Ident); ok && timeAliases[ident.Name] && sel.Sel.Name == "AfterFunc" {
+					line := fset.Position(node.Pos()).Line
+					errs = append(errs, relSlash+":"+strconv.Itoa(line)+": 生产代码禁止使用裸 time.AfterFunc（会启动未捕获 panic 的后台协程），请改用 lifecycle.SafeGo + time.NewTimer")
+				}
+			}
 		}
-		line := fset.Position(stmt.Go).Line
-		errs = append(errs, relSlash+":"+strconv.Itoa(line)+": 生产代码禁止使用裸 go 语句，请改用 lifecycle.SafeGo 包裹后台协程以捕获 panic 并记录堆栈")
 		return true
 	})
 	return errs
 }
 
-// TestGoProdNoBareGoroutines enforces that all production Go goroutines are
-// launched via lifecycle.SafeGo (with only internal/lifecycle/lifecycle.go whitelisted).
+// TestGoProdNoBareGoroutines enforces that all production Go goroutines (in
+// main*.go and internal/**/*.go) are launched via lifecycle.SafeGo and never
+// via bare `go` statements or `time.AfterFunc`.
 func TestGoProdNoBareGoroutines(t *testing.T) {
 	root := repoRoot(t)
 	fset := token.NewFileSet()
-
 	for _, path := range collectProdGoFiles(t, root) {
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
@@ -1314,544 +1246,18 @@ func TestGoProdNoBareGoroutines(t *testing.T) {
 		}
 	}
 
-	t.Run("negative_bare_go_statement", func(t *testing.T) {
-		bad := "package service\nfunc f() { go func() {}() }\n"
+	t.Run("negative_bare_go_and_afterfunc", func(t *testing.T) {
+		bad := "package service\nimport tm \"time\"\nfunc f() { go func() {}(); tm.AfterFunc(tm.Second, func() {}) }\n"
 		fsBad := token.NewFileSet()
 		f, err := parser.ParseFile(fsBad, "internal/service/bad.go", bad, 0)
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
-		if got := checkNoBareGoFile("internal/service/bad.go", fsBad, f); len(got) == 0 {
-			t.Fatal("expected bare go violation in internal/service/bad.go, got none")
+		if got := checkNoBareGoFile("internal/service/bad.go", fsBad, f); len(got) != 2 {
+			t.Fatalf("expected 2 violations (bare go + aliased time.AfterFunc), got %d: %v", len(got), got)
 		}
 		if got := checkNoBareGoFile("internal/lifecycle/lifecycle.go", fsBad, f); len(got) != 0 {
 			t.Fatalf("expected lifecycle.go whitelist to pass, got %v", got)
-		}
-	})
-}
-
-func checkTopLevelPagesUsePageShell(root string) []string {
-	pagesDir := filepath.Join(root, "frontend", "src", "pages")
-	entries, err := os.ReadDir(pagesDir)
-	if err != nil {
-		return []string{"read frontend/src/pages: " + err.Error()}
-	}
-	var errs []string
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), "Page.tsx") {
-			continue
-		}
-		full := filepath.Join(pagesDir, e.Name())
-		data, err := os.ReadFile(full)
-		if err != nil {
-			errs = append(errs, "read frontend/src/pages/"+e.Name()+": "+err.Error())
-			continue
-		}
-		if !strings.Contains(string(data), "<PageShell") {
-			errs = append(errs, "frontend/src/pages/"+e.Name()+": 一级页面必须使用 <PageShell> 承载布局，请从 components/ui 导入并包裹页面内容")
-		}
-	}
-	return errs
-}
-
-// TestFrontendTopLevelPagesUsePageShell enforces that every top-level *Page.tsx
-// renders inside <PageShell>.
-func TestFrontendTopLevelPagesUsePageShell(t *testing.T) {
-	root := repoRoot(t)
-	for _, e := range checkTopLevelPagesUsePageShell(root) {
-		t.Error(e)
-	}
-
-	t.Run("negative_missing_page_shell", func(t *testing.T) {
-		tmp := t.TempDir()
-		pagesDir := filepath.Join(tmp, "frontend", "src", "pages")
-		if err := os.MkdirAll(pagesDir, 0o755); err != nil {
-			t.Fatalf("mkdir: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(pagesDir, "DemoPage.tsx"), []byte("export function DemoPage() { return <div>demo</div>; }\n"), 0o644); err != nil {
-			t.Fatalf("write: %v", err)
-		}
-		if got := checkTopLevelPagesUsePageShell(tmp); len(got) == 0 {
-			t.Fatal("expected missing <PageShell> violation for DemoPage.tsx, got none")
-		}
-	})
-}
-
-var (
-	roundedXLAllowlist = map[string]bool{
-		"frontend/src/components/Modal.tsx":                         true,
-		"frontend/src/components/instances/ProfilePickerDialog.tsx": true,
-		"frontend/src/pages/BookmarksPageSync.tsx":                  true,
-		"frontend/src/components/ui/StatePanel.tsx":                 true,
-	}
-	dangerBtnAllowlist = map[string]bool{
-		"frontend/src/components/Modal.tsx":     true,
-		"frontend/src/components/ui/Button.tsx": true,
-	}
-	roundedXLRe       = regexp.MustCompile(`\brounded-xl\b`)
-	top16OverlayRe    = regexp.MustCompile(`\btop-16\b`)
-	disabledOpacityRe = regexp.MustCompile(`\bdisabled:opacity-(\d+)\b`)
-	dangerBtnRe       = regexp.MustCompile(`variant\s*=\s*["']danger["']|\bbtnModalDanger\b`)
-)
-
-func checkFrontendUIGuardsContent(relSlash, content string) []string {
-	var errs []string
-	lines := strings.Split(content, "\n")
-	for idx, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") {
-			continue
-		}
-		lineNo := strconv.Itoa(idx + 1)
-
-		if !roundedXLAllowlist[relSlash] && roundedXLRe.MatchString(line) {
-			errs = append(errs, relSlash+":"+lineNo+": 业务卡片禁止使用 rounded-xl（仅弹窗外壳白名单允许），请改用 rounded-lg")
-		}
-		if top16OverlayRe.MatchString(line) {
-			errs = append(errs, relSlash+":"+lineNo+": 禁止使用 top-16 悬浮提示覆盖层，请使用 TopBar 内联反馈槽或统一通知台")
-		}
-		for _, m := range disabledOpacityRe.FindAllStringSubmatch(line, -1) {
-			if m[1] != "40" {
-				errs = append(errs, relSlash+":"+lineNo+": 禁止使用 disabled:opacity-"+m[1]+"，禁用态请统一使用 disabled:opacity-40 disabled:cursor-not-allowed（或使用 <Button>）")
-			}
-		}
-		if !dangerBtnAllowlist[relSlash] && dangerBtnRe.MatchString(line) {
-			errs = append(errs, relSlash+":"+lineNo+": 禁止在 ConfirmDialog / ModalFooter 之外直接使用实心红危按钮（variant=\"danger\" / btnModalDanger），页面内危险操作请改用 variant=\"soft-danger\"")
-		}
-	}
-	return errs
-}
-
-// TestFrontendUIInvariants enforces site-wide UI consistency rules:
-// no rounded-xl on business cards, no top-16 floating overlays, unified
-// disabled:opacity-40, and solid danger buttons restricted to Modal/ConfirmDialog.
-func TestFrontendUIInvariants(t *testing.T) {
-	root := repoRoot(t)
-	srcDir := filepath.Join(root, "frontend", "src")
-
-	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || (!strings.HasSuffix(path, ".tsx") && !strings.HasSuffix(path, ".ts")) {
-			return nil
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(root, path)
-		for _, e := range checkFrontendUIGuardsContent(filepath.ToSlash(rel), string(content)) {
-			t.Error(e)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk frontend/src: %v", err)
-	}
-
-	t.Run("negative_ui_guards", func(t *testing.T) {
-		bad := `export function BadCard() {
-  return (
-    <div className="rounded-xl fixed top-16">
-      <button className="disabled:opacity-50 disabled:opacity-60">X</button>
-      <Button variant="danger">删除</Button>
-    </div>
-  );
-}`
-		got := checkFrontendUIGuardsContent("frontend/src/components/BadCard.tsx", bad)
-		if len(got) < 5 {
-			t.Fatalf("expected >=5 UI guard violations (rounded-xl, top-16, opacity-50, opacity-60, danger btn), got %d: %v", len(got), got)
-		}
-	})
-}
-
-var (
-	windowNativeDialogRe     = regexp.MustCompile(`\b(?:window|globalThis)\.(?:alert|confirm|prompt)\s*\(`)
-	standaloneNativeDialogRe = regexp.MustCompile(`(?:^|[^.\w$])(?:alert|confirm|prompt)\s*\(`)
-	dialogDeclPrefixRe       = regexp.MustCompile(`\b(?:function|async)\s+(?:alert|confirm|prompt)\s*\(`)
-)
-
-func checkFrontendNativeDialogsContent(relSlash, content string) []string {
-	var errs []string
-	lines := strings.Split(content, "\n")
-	for idx, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") {
-			continue
-		}
-		lineNo := strconv.Itoa(idx + 1)
-		if windowNativeDialogRe.MatchString(line) {
-			errs = append(errs, relSlash+":"+lineNo+": 禁止调用原生 window/globalThis.alert / confirm / prompt，请改用 ConfirmDialog 或通知台")
-			continue
-		}
-		if standaloneNativeDialogRe.MatchString(line) && !dialogDeclPrefixRe.MatchString(line) {
-			errs = append(errs, relSlash+":"+lineNo+": 禁止调用独立原生 alert() / confirm() / prompt()，请改用 ConfirmDialog 或通知台")
-		}
-	}
-	return errs
-}
-
-// TestFrontendNoNativeDialogs enforces that frontend/src/**/*.{ts,tsx} never
-// calls browser-native window.alert/confirm/prompt or standalone alert/confirm/prompt.
-func TestFrontendNoNativeDialogs(t *testing.T) {
-	root := repoRoot(t)
-	srcDir := filepath.Join(root, "frontend", "src")
-
-	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || (!strings.HasSuffix(path, ".tsx") && !strings.HasSuffix(path, ".ts")) {
-			return nil
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(root, path)
-		for _, e := range checkFrontendNativeDialogsContent(filepath.ToSlash(rel), string(content)) {
-			t.Error(e)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk frontend/src: %v", err)
-	}
-
-	t.Run("negative_native_dialogs", func(t *testing.T) {
-		bad := `export function BadDialogs() {
-  window.alert("a");
-  window.confirm("b");
-  window.prompt("c");
-  alert("d");
-  if (confirm("e")) {
-    const v = prompt("f");
-    return v;
-  }
-}`
-		got := checkFrontendNativeDialogsContent("frontend/src/BadDialogs.tsx", bad)
-		if len(got) != 6 {
-			t.Fatalf("expected 6 native dialog violations, got %d: %v", len(got), got)
-		}
-		good := `export function GoodDialogs(dialog: { confirm: (m: string) => void }) {
-  dialog.confirm("ok");
-  const onConfirm = () => {};
-  onConfirm();
-}`
-		if gotGood := checkFrontendNativeDialogsContent("frontend/src/GoodDialogs.tsx", good); len(gotGood) != 0 {
-			t.Fatalf("expected non-native method/helper calls to pass, got %v", gotGood)
-		}
-	})
-}
-
-var (
-	canonicalNavOrder = []string{
-		"instances",
-		"proxyconfig",
-		"bookmarks",
-		"sync",
-		"kernels",
-		"settings",
-	}
-	navItemsBlockRe = regexp.MustCompile(`(?s)export\s+const\s+NAV_ITEMS\b[^=]*=\s*\[(.*?)\];`)
-	navKeyRe        = regexp.MustCompile(`key\s*:\s*["']([a-z0-9_-]+)["']`)
-	pageKeyBlockRe  = regexp.MustCompile(`(?s)export\s+type\s+PageKey\s*=\s*([^;]+);`)
-	appPageCompRe   = regexp.MustCompile(`(?s)const\s+PAGE_COMPONENTS\b[^=]*=\s*\{(.*?)\};`)
-	appCompKeyRe    = regexp.MustCompile(`(?m)^\s*["']?([a-z0-9_-]+)["']?\s*:`)
-	appPagesBlockRe = regexp.MustCompile(`(?s)\(\s*\[([^\]]*)\]\s*as\s+const\s*\)\s*\.filter`)
-	quotedKeyRe     = regexp.MustCompile(`["']([a-z0-9_-]+)["']`)
-)
-
-func checkFrontendNavigationConsistency(root string) []string {
-	var errs []string
-	read := func(rel string) string {
-		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-		if err != nil {
-			errs = append(errs, "read "+rel+": "+err.Error())
-			return ""
-		}
-		return string(b)
-	}
-
-	// 1. Parse NAV_ITEMS in navItems.ts (strict 6 items + canonical sidebar order).
-	navSrc := read("frontend/src/components/layout/navItems.ts")
-	var navKeys []string
-	if navSrc != "" {
-		m := navItemsBlockRe.FindStringSubmatch(navSrc)
-		if m == nil {
-			errs = append(errs, "frontend/src/components/layout/navItems.ts: 未找到 NAV_ITEMS 定义")
-		} else {
-			for _, km := range navKeyRe.FindAllStringSubmatch(m[1], -1) {
-				navKeys = append(navKeys, km[1])
-			}
-			if len(navKeys) != len(canonicalNavOrder) {
-				errs = append(errs, "navItems.ts: 一级导航数量必须严格为 6 页，实际为 "+strconv.Itoa(len(navKeys))+": "+strings.Join(navKeys, ", "))
-			} else {
-				for i, want := range canonicalNavOrder {
-					if navKeys[i] != want {
-						errs = append(errs, "navItems.ts: 一级导航顺序漂移，索引 "+strconv.Itoa(i)+" 为 "+strconv.Quote(navKeys[i])+"，期望 "+strconv.Quote(want))
-					}
-				}
-			}
-		}
-	}
-
-	// 2. Parse PageKey union in useAppStore.ts.
-	storeSrc := read("frontend/src/stores/useAppStore.ts")
-	var storeKeys []string
-	if storeSrc != "" {
-		m := pageKeyBlockRe.FindStringSubmatch(storeSrc)
-		if m == nil {
-			errs = append(errs, "frontend/src/stores/useAppStore.ts: 未找到 export type PageKey 定义")
-		} else {
-			for _, km := range quotedKeyRe.FindAllStringSubmatch(m[1], -1) {
-				storeKeys = append(storeKeys, km[1])
-			}
-		}
-	}
-
-	// 3. Parse PAGE_COMPONENTS map (or rendered page array) in App.tsx.
-	appSrc := read("frontend/src/App.tsx")
-	var appKeys []string
-	if appSrc != "" {
-		if m := appPageCompRe.FindStringSubmatch(appSrc); m != nil {
-			for _, km := range appCompKeyRe.FindAllStringSubmatch(m[1], -1) {
-				appKeys = append(appKeys, km[1])
-			}
-		} else if m := appPagesBlockRe.FindStringSubmatch(appSrc); m != nil {
-			for _, km := range quotedKeyRe.FindAllStringSubmatch(m[1], -1) {
-				appKeys = append(appKeys, km[1])
-			}
-		} else {
-			errs = append(errs, "frontend/src/App.tsx: 未找到一级页面映射 PAGE_COMPONENTS 或渲染数组")
-		}
-	}
-
-	checkExactSet := func(source string, keys []string) {
-		if len(keys) == 0 {
-			return
-		}
-		seen := make(map[string]bool, len(keys))
-		for _, k := range keys {
-			if seen[k] {
-				errs = append(errs, source+": 存在重复页面 key "+strconv.Quote(k))
-			}
-			seen[k] = true
-		}
-		if len(seen) != len(canonicalNavOrder) {
-			errs = append(errs, source+": 一级页面集合大小必须为 6，实际为 "+strconv.Itoa(len(seen))+": "+strings.Join(keys, ", "))
-		}
-		wantSet := make(map[string]bool, len(canonicalNavOrder))
-		for _, w := range canonicalNavOrder {
-			wantSet[w] = true
-			if !seen[w] {
-				errs = append(errs, source+": 缺少一级页面 "+strconv.Quote(w))
-			}
-		}
-		for _, k := range keys {
-			if !wantSet[k] {
-				errs = append(errs, source+": 出现未在 6 页规范中的页面 "+strconv.Quote(k))
-			}
-		}
-	}
-
-	checkExactSet("useAppStore.ts(PageKey)", storeKeys)
-	checkExactSet("App.tsx(rendered pages)", appKeys)
-	return errs
-}
-
-// TestFrontendNavigationConsistency enforces that the 6 top-level pages stay
-// strictly aligned across navItems.ts (fixed 6-item sidebar order),
-// useAppStore.ts (PageKey union), and App.tsx (rendered page list).
-func TestFrontendNavigationConsistency(t *testing.T) {
-	root := repoRoot(t)
-	for _, e := range checkFrontendNavigationConsistency(root) {
-		t.Error(e)
-	}
-
-	t.Run("negative_navigation_drift", func(t *testing.T) {
-		tmp := t.TempDir()
-		write := func(rel, body string) {
-			full := filepath.Join(tmp, filepath.FromSlash(rel))
-			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-				t.Fatalf("mkdir: %v", err)
-			}
-			if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
-				t.Fatalf("write: %v", err)
-			}
-		}
-		// Reordered NAV_ITEMS (settings swapped with kernels)
-		write("frontend/src/components/layout/navItems.ts", `export const NAV_ITEMS = [
-  { key: "instances", label: "浏览器实例" },
-  { key: "proxyconfig", label: "代理配置" },
-  { key: "bookmarks", label: "书签管理" },
-  { key: "sync", label: "多开同步" },
-  { key: "settings", label: "系统设置" },
-  { key: "kernels", label: "浏览器内核" },
-];`)
-		// Extra page in PageKey
-		write("frontend/src/stores/useAppStore.ts", `export type PageKey = "instances" | "sync" | "bookmarks" | "proxyconfig" | "kernels" | "settings" | "logs";`)
-		// Missing settings in App.tsx
-		write("frontend/src/App.tsx", `const PAGE_COMPONENTS = {
-  instances: InstancesPage,
-  sync: SyncPage,
-  bookmarks: BookmarksPage,
-  proxyconfig: ProxyConfigPage,
-  kernels: KernelsPage,
-};`)
-
-		got := checkFrontendNavigationConsistency(tmp)
-		if len(got) < 4 {
-			t.Fatalf("expected >=4 navigation consistency violations (order drift + extra PageKey + missing App page), got %d: %v", len(got), got)
-		}
-	})
-}
-
-var (
-	// importantToastAllowlist documents the only files permitted to pass
-	// `important: true` to the notification center (high-priority failures,
-	// batch summaries, or explicit long-running sync/import results).
-	// Ordinary success/info toasts MUST NOT set `important: true`.
-	importantToastAllowlist = map[string]bool{
-		"frontend/src/lib/batchNotifications.ts":   true,
-		"frontend/src/lib/operations.ts":           true,
-		"frontend/src/pages/BookmarksPageSync.tsx": true,
-		"frontend/src/pages/InstancesPage.tsx":     true,
-		"frontend/src/pages/ProxyConfigPage.tsx":   true,
-	}
-	importantTrueRe = regexp.MustCompile(`\bimportant\s*:\s*true\b`)
-)
-
-func checkFrontendImportantToastContent(relSlash, content string) []string {
-	if importantToastAllowlist[relSlash] {
-		return nil
-	}
-	var errs []string
-	lines := strings.Split(content, "\n")
-	for idx, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") {
-			continue
-		}
-		if importantTrueRe.MatchString(line) {
-			errs = append(errs, relSlash+":"+strconv.Itoa(idx+1)+": 禁止在白名单之外使用 important: true（普通成功/常规提示请走默认内联反馈；确需强提醒的失败或批量结果需经评审加入 archcheck importantToastAllowlist）")
-		}
-	}
-	return errs
-}
-
-// TestFrontendImportantToastAllowlist prevents arbitrary abuse of
-// `important: true` notifications outside the explicitly reviewed allowlist.
-func TestFrontendImportantToastAllowlist(t *testing.T) {
-	root := repoRoot(t)
-	srcDir := filepath.Join(root, "frontend", "src")
-
-	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || (!strings.HasSuffix(path, ".tsx") && !strings.HasSuffix(path, ".ts")) {
-			return nil
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(root, path)
-		for _, e := range checkFrontendImportantToastContent(filepath.ToSlash(rel), string(content)) {
-			t.Error(e)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk frontend/src: %v", err)
-	}
-
-	t.Run("negative_important_toast_abuse", func(t *testing.T) {
-		bad := `notifySuccess("已保存设置", { important: true });`
-		got := checkFrontendImportantToastContent("frontend/src/pages/SettingsPage.tsx", bad)
-		if len(got) == 0 {
-			t.Fatal("expected important: true violation in non-allowlisted SettingsPage.tsx, got none")
-		}
-		if gotAllowed := checkFrontendImportantToastContent("frontend/src/lib/operations.ts", bad); len(gotAllowed) != 0 {
-			t.Fatalf("expected allowlisted operations.ts to pass, got %v", gotAllowed)
-		}
-	})
-}
-
-var h1TagRe = regexp.MustCompile(`<h1(?:\s|>)`)
-
-func checkFrontendHeadingStructure(root string) []string {
-	var errs []string
-	topBarRel := "frontend/src/components/layout/TopBar.tsx"
-	topBarBytes, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(topBarRel)))
-	if err != nil {
-		errs = append(errs, "read "+topBarRel+": "+err.Error())
-	} else {
-		noComments := lineCommentRe.ReplaceAllString(blockCommentRe.ReplaceAllString(string(topBarBytes), ""), "")
-		if !h1TagRe.MatchString(noComments) {
-			errs = append(errs, topBarRel+": 顶栏是页面主标题的唯一所有者，必须包含 <h1> 标题元素")
-		}
-	}
-
-	srcDir := filepath.Join(root, "frontend", "src")
-	err = filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(path, ".tsx") {
-			return nil
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		relSlash := filepath.ToSlash(rel)
-		if relSlash == topBarRel {
-			return nil
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		noComments := lineCommentRe.ReplaceAllString(blockCommentRe.ReplaceAllString(string(content), ""), "")
-		if h1TagRe.MatchString(noComments) {
-			errs = append(errs, relSlash+": 禁止在 TopBar.tsx 之外渲染 <h1>（顶栏是页面主标题唯一所有者，页面内分段标题请使用 <h2>/<h3>）")
-		}
-		return nil
-	})
-	if err != nil {
-		errs = append(errs, "walk frontend/src: "+err.Error())
-	}
-	return errs
-}
-
-// TestFrontendHeadingStructure enforces Single <h1> Ownership: TopBar.tsx
-// renders the sole page-level <h1>, and no page or other component duplicates <h1>.
-func TestFrontendHeadingStructure(t *testing.T) {
-	root := repoRoot(t)
-	for _, e := range checkFrontendHeadingStructure(root) {
-		t.Error(e)
-	}
-
-	t.Run("negative_heading_structure", func(t *testing.T) {
-		tmp := t.TempDir()
-		write := func(rel, body string) {
-			full := filepath.Join(tmp, filepath.FromSlash(rel))
-			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-				t.Fatalf("mkdir: %v", err)
-			}
-			if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
-				t.Fatalf("write: %v", err)
-			}
-		}
-		write("frontend/src/components/layout/TopBar.tsx", `export default function TopBar() { return <header><span>DeBrowser</span></header>; }`)
-		write("frontend/src/pages/DemoPage.tsx", `export default function DemoPage() { return <PageShell variant="standard"><h1>重复标题</h1></PageShell>; }`)
-
-		got := checkFrontendHeadingStructure(tmp)
-		if len(got) < 2 {
-			t.Fatalf("expected >=2 heading structure violations (missing h1 in TopBar + duplicate h1 in DemoPage), got %d: %v", len(got), got)
 		}
 	})
 }
@@ -1867,21 +1273,15 @@ func checkUIPrimitivesDocumented(root string) []string {
 		return []string{"read docs/ARCHITECTURE.md: " + err.Error()}
 	}
 	archText := string(archBytes)
-
 	var errs []string
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tsx") {
-			continue
-		}
-		if !strings.Contains(archText, e.Name()) {
-			errs = append(errs, "docs/ARCHITECTURE.md 缺少基础 UI 原语 "+e.Name()+" 的说明，请同步更新第 5.4 节原语清单")
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".tsx") && !strings.Contains(archText, e.Name()) {
+			errs = append(errs, "docs/ARCHITECTURE.md 缺少基础 UI 原语 "+e.Name()+" 的说明，请同步更新第 5.3 节原语清单")
 		}
 	}
 	return errs
 }
 
-// TestUIPrimitivesDocSync enforces that every component under
-// frontend/src/components/ui/*.tsx is documented in docs/ARCHITECTURE.md.
 func TestUIPrimitivesDocSync(t *testing.T) {
 	root := repoRoot(t)
 	for _, e := range checkUIPrimitivesDocumented(root) {
@@ -1890,27 +1290,25 @@ func TestUIPrimitivesDocSync(t *testing.T) {
 
 	t.Run("negative_undocumented_ui_primitive", func(t *testing.T) {
 		tmp := t.TempDir()
-		uiDir := filepath.Join(tmp, "frontend", "src", "components", "ui")
-		docsDir := filepath.Join(tmp, "docs")
-		if err := os.MkdirAll(uiDir, 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(tmp, "frontend", "src", "components", "ui"), 0o755); err != nil {
 			t.Fatalf("mkdir ui: %v", err)
 		}
-		if err := os.MkdirAll(docsDir, 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(tmp, "docs"), 0o755); err != nil {
 			t.Fatalf("mkdir docs: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(uiDir, "NewWidget.tsx"), []byte("export function NewWidget() { return null; }\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(tmp, "frontend", "src", "components", "ui", "NewWidget.tsx"), []byte("export function NewWidget() { return null; }\n"), 0o644); err != nil {
 			t.Fatalf("write ui: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(docsDir, "ARCHITECTURE.md"), []byte("# Arch\n- Button.tsx\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(tmp, "docs", "ARCHITECTURE.md"), []byte("# Arch\n- Button.tsx\n"), 0o644); err != nil {
 			t.Fatalf("write doc: %v", err)
 		}
 		if got := checkUIPrimitivesDocumented(tmp); len(got) == 0 {
-			t.Fatal("expected undocumented UI primitive violation for NewWidget.tsx, got none")
+			t.Fatal("expected undocumented UI primitive violation, got none")
 		}
 	})
 }
 
-var tightWallClockBoundRe = regexp.MustCompile(`(?:time\.Since\([^)]*\)|\belapsed\w*)\s*(?:>|>=|<|<=)\s*(\d+)\s*\*\s*time\.Millisecond\b`)
+var tightWallClockBoundRe = regexp.MustCompile(`(?:time\.Since\([^)]*\)|\belapsed\w*)\s*(?:>|>=|<|<=)\s*(?:(\d+)\s*\*\s*time\.Millisecond|time\.Millisecond\s*\*\s*(\d+))\b`)
 
 func checkTightWallClockBounds(relSlash, content string) []string {
 	var errs []string
@@ -1920,26 +1318,23 @@ func checkTightWallClockBounds(relSlash, content string) []string {
 			continue
 		}
 		for _, m := range tightWallClockBoundRe.FindAllStringSubmatch(line, -1) {
-			ms, err := strconv.Atoi(m[1])
-			if err == nil && ms < 500 {
-				errs = append(errs, relSlash+":"+strconv.Itoa(idx+1)+": 禁止在单测中使用小于 500ms 的墙钟耗时断言（"+m[0]+"），Windows -race CI 高负载下易抖动；请改用 channel/条件同步或 >= 500ms 的宽松边界")
+			numStr := m[1]
+			if numStr == "" {
+				numStr = m[2]
+			}
+			if ms, err := strconv.Atoi(numStr); err == nil && ms < 500 {
+				errs = append(errs, relSlash+":"+strconv.Itoa(idx+1)+": 禁止在单测中使用小于 500ms 的墙钟耗时断言（"+m[0]+"）")
 			}
 		}
 	}
 	return errs
 }
 
-// TestGoTestsNoTightWallClockBounds prevents introducing brittle sub-500ms
-// wall-clock elapsed assertions in Go unit tests that flake under Windows -race CI.
 func TestGoTestsNoTightWallClockBounds(t *testing.T) {
 	root := repoRoot(t)
-	internalDir := filepath.Join(root, "internal")
-	err := filepath.WalkDir(internalDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+	err := filepath.WalkDir(filepath.Join(root, "internal"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, "_test.go") {
 			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(path, "_test.go") {
-			return nil
 		}
 		rel, _ := filepath.Rel(root, path)
 		relSlash := filepath.ToSlash(rel)
@@ -1960,13 +1355,221 @@ func TestGoTestsNoTightWallClockBounds(t *testing.T) {
 	}
 
 	t.Run("negative_tight_wall_clock_bound", func(t *testing.T) {
-		bad := `if elapsed := time.Since(t0); elapsed > 200*time.Millisecond { t.Fatal("too slow") }`
-		if got := checkTightWallClockBounds("internal/foo/bar_test.go", bad); len(got) == 0 {
-			t.Fatal("expected tight wall-clock bound violation for 200*time.Millisecond, got none")
+		if got := checkTightWallClockBounds("internal/foo/bar_test.go", `if elapsed := time.Since(t0); elapsed > 200*time.Millisecond {}`); len(got) == 0 {
+			t.Fatal("expected tight wall-clock bound violation")
 		}
-		ok := `if elapsed := time.Since(t0); elapsed > 500*time.Millisecond { t.Fatal("too slow") }`
-		if got := checkTightWallClockBounds("internal/foo/bar_test.go", ok); len(got) != 0 {
+		if got := checkTightWallClockBounds("internal/foo/bar_test.go", `if elapsed := time.Since(t0); elapsed > 500*time.Millisecond {}`); len(got) != 0 {
 			t.Fatalf("expected >=500ms bound to pass, got %v", got)
 		}
 	})
+}
+
+func TestFrontendInstanceStatusMatchesBackendModel(t *testing.T) {
+	root := repoRoot(t)
+	modelBytes, err := os.ReadFile(filepath.Join(root, "internal", "model", "model.go"))
+	if err != nil {
+		t.Fatalf("read model.go: %v", err)
+	}
+	feBytes, err := os.ReadFile(filepath.Join(root, "frontend", "src", "pages", "instancesLogic.ts"))
+	if err != nil {
+		t.Fatalf("read instancesLogic.ts: %v", err)
+	}
+	tableBytes, err := os.ReadFile(filepath.Join(root, "frontend", "src", "components", "instances", "InstanceTable.tsx"))
+	if err != nil {
+		t.Fatalf("read InstanceTable.tsx: %v", err)
+	}
+	reStatus := regexp.MustCompile(`Status[A-Za-z0-9]+\s+InstanceStatus\s*=\s*"([a-z0-9_-]+)"`)
+	matches := reStatus.FindAllStringSubmatch(string(modelBytes), -1)
+	if len(matches) < 5 {
+		t.Fatalf("expected >= 5 InstanceStatus constants in model.go, found %d", len(matches))
+	}
+	backendStatuses := make(map[string]bool, len(matches))
+	for _, m := range matches {
+		backendStatuses[m[1]] = true
+	}
+	extractMapKeys := func(text, anchor, fileName string) map[string]bool {
+		idx := strings.Index(text, anchor)
+		if idx < 0 {
+			t.Fatalf("%s not found in %s", anchor, fileName)
+		}
+		block := text[idx:]
+		if open := strings.Index(block, "{"); open >= 0 {
+			block = block[open+1:]
+		}
+		if end := strings.Index(block, "};"); end >= 0 {
+			block = block[:end]
+		}
+		reKey := regexp.MustCompile(`(?m)^\s*"?([a-z0-9_-]+)"?\s*:`)
+		keys := make(map[string]bool)
+		for _, km := range reKey.FindAllStringSubmatch(block, -1) {
+			keys[km[1]] = true
+		}
+		return keys
+	}
+	checkBidirectional := func(feKeys map[string]bool, mapName, fileName string) {
+		for status := range backendStatuses {
+			if !feKeys[status] {
+				t.Errorf("backend InstanceStatus %q missing from frontend %s in %s", status, mapName, fileName)
+			}
+		}
+		for status := range feKeys {
+			if !backendStatuses[status] {
+				t.Errorf("frontend %s key %q in %s has no matching backend InstanceStatus in model.go", mapName, status, fileName)
+			}
+		}
+	}
+	checkBidirectional(extractMapKeys(string(feBytes), "export const STATUS_LABEL", "instancesLogic.ts"), "STATUS_LABEL", "instancesLogic.ts")
+	checkBidirectional(extractMapKeys(string(tableBytes), "const STATUS_TONE", "InstanceTable.tsx"), "STATUS_TONE", "InstanceTable.tsx")
+}
+
+func TestPortableOnlyNoNSISInstaller(t *testing.T) {
+	root := repoRoot(t)
+	if _, err := os.Stat(filepath.Join(root, "build", "windows", "nsis")); err == nil {
+		t.Errorf("build/windows/nsis must not exist (DeBrowser is portable-only)")
+	}
+	for _, rel := range []string{"Taskfile.yml", "build/Taskfile.yml", "build/windows/Taskfile.yml", ".github/workflows/ci.yml"} {
+		data, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		lower := strings.ToLower(string(data))
+		if strings.Contains(lower, "makensis") || strings.Contains(lower, "nsis") {
+			t.Errorf("%s must not define NSIS/makensis installer tasks (DeBrowser is portable-only)", rel)
+		}
+	}
+}
+
+func TestFrontendEventsMatchBackend(t *testing.T) {
+	root := repoRoot(t)
+	appBytes, err := os.ReadFile(filepath.Join(root, "internal", "app", "app.go"))
+	if err != nil {
+		t.Fatalf("read app.go: %v", err)
+	}
+	feBytes, err := os.ReadFile(filepath.Join(root, "frontend", "src", "lib", "events.ts"))
+	if err != nil {
+		t.Fatalf("read events.ts: %v", err)
+	}
+	backendEvents := make(map[string]bool)
+	for _, m := range regexp.MustCompile(`event[A-Za-z0-9]+\s*=\s*"([a-z0-9:_-]+)"`).FindAllStringSubmatch(string(appBytes), -1) {
+		backendEvents[m[1]] = true
+	}
+	for _, m := range regexp.MustCompile(`Event\.Emit\(\s*"([a-z0-9:_-]+)"`).FindAllStringSubmatch(string(appBytes), -1) {
+		backendEvents[m[1]] = true
+	}
+	if len(backendEvents) < 7 {
+		t.Fatalf("expected >= 7 backend custom events in app.go, found %d", len(backendEvents))
+	}
+	feText := string(feBytes)
+	idx := strings.Index(feText, "export const AppEvents")
+	if idx < 0 {
+		t.Fatal("export const AppEvents not found in frontend/src/lib/events.ts")
+	}
+	block := feText[idx:]
+	if end := strings.Index(block, "} as const;"); end >= 0 {
+		block = block[:end]
+	}
+	feEvents := make(map[string]bool)
+	for _, m := range regexp.MustCompile(`:\s*"([a-z0-9:_-]+)"`).FindAllStringSubmatch(block, -1) {
+		feEvents[m[1]] = true
+	}
+	for ev := range backendEvents {
+		if !feEvents[ev] {
+			t.Errorf("backend custom event %q missing from frontend AppEvents", ev)
+		}
+	}
+	for ev := range feEvents {
+		if !backendEvents[ev] {
+			t.Errorf("frontend AppEvents entry %q has no matching backend event", ev)
+		}
+	}
+
+	appSvcBytes, err := os.ReadFile(filepath.Join(root, "internal", "service", "app_service.go"))
+	if err != nil {
+		t.Fatalf("read app_service.go: %v", err)
+	}
+	mainBytes, err := os.ReadFile(filepath.Join(root, "main.go"))
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
+	}
+	bindingsEvBytes, err := os.ReadFile(filepath.Join(root, "frontend", "bindings", "events", "index.ts"))
+	if err != nil {
+		t.Fatalf("read frontend/bindings/events/index.ts: %v", err)
+	}
+	appTSXBytes, err := os.ReadFile(filepath.Join(root, "frontend", "src", "App.tsx"))
+	if err != nil {
+		t.Fatalf("read frontend/src/App.tsx: %v", err)
+	}
+	bindingExports := map[string]string{}
+	for _, m := range regexp.MustCompile(`export\s+const\s+([A-Za-z0-9_]+)\s*=\s*"([a-z0-9:_-]+)"`).FindAllStringSubmatch(string(bindingsEvBytes), -1) {
+		bindingExports[m[2]] = m[1]
+	}
+	svcMatches := regexp.MustCompile(`Event\.Emit\(\s*service\.([A-Za-z0-9]+)`).FindAllStringSubmatch(string(appBytes), -1)
+	if len(svcMatches) < 1 {
+		t.Fatalf("expected >= 1 typed service.* event emit in app.go")
+	}
+	emittedTypedEvents := map[string]bool{}
+	for _, m := range svcMatches {
+		constName := m[1]
+		cm := regexp.MustCompile(`\b` + regexp.QuoteMeta(constName) + `\s*=\s*"([a-z0-9:_-]+)"`).FindStringSubmatch(string(appSvcBytes))
+		if cm == nil {
+			t.Errorf("typed event service.%s not found in app_service.go", constName)
+			continue
+		}
+		evName := cm[1]
+		emittedTypedEvents[evName] = true
+		if !regexp.MustCompile(`RegisterEvent\[[^\]]+\]\(\s*service\.` + regexp.QuoteMeta(constName) + `\s*\)`).Match(mainBytes) {
+			t.Errorf("typed event service.%s (%q) missing application.RegisterEvent in main.go", constName, evName)
+		}
+		ident, ok := bindingExports[evName]
+		if !ok {
+			t.Errorf("typed event service.%s (%q) missing in frontend/bindings/events/index.ts", constName, evName)
+			continue
+		}
+		if !regexp.MustCompile(`(?:Events\.On|subscribeTypedEvent)\(\s*` + regexp.QuoteMeta(ident) + `\s*,`).Match(appTSXBytes) {
+			t.Errorf("typed event %s (%q) not subscribed in frontend/src/App.tsx", ident, evName)
+		}
+	}
+	for evName, ident := range bindingExports {
+		if !emittedTypedEvents[evName] {
+			t.Errorf("exported typed event %s (%q) has no matching Event.Emit(service.*) in app.go", ident, evName)
+		}
+	}
+}
+
+func TestFrontendLogCapacityBoundsMatchBackend(t *testing.T) {
+	root := repoRoot(t)
+	capBytes, err := os.ReadFile(filepath.Join(root, "internal", "logging", "capacity.go"))
+	if err != nil {
+		t.Fatalf("read internal/logging/capacity.go: %v", err)
+	}
+	settingsBytes, err := os.ReadFile(filepath.Join(root, "frontend", "src", "pages", "SettingsPage.tsx"))
+	if err != nil {
+		t.Fatalf("read frontend/src/pages/SettingsPage.tsx: %v", err)
+	}
+	minGoM := regexp.MustCompile(`const\s+MinCapacityBytes\s+int64\s*=\s*(\d+)\s*<<\s*20`).FindSubmatch(capBytes)
+	maxGoM := regexp.MustCompile(`const\s+MaxCapacityBytes\s+int64\s*=\s*(\d+)\s*<<\s*30`).FindSubmatch(capBytes)
+	if minGoM == nil || maxGoM == nil {
+		t.Fatalf("could not parse MinCapacityBytes/MaxCapacityBytes in capacity.go")
+	}
+	wantMinMB, _ := strconv.Atoi(string(minGoM[1]))
+	wantMaxGB, _ := strconv.Atoi(string(maxGoM[1]))
+	wantMaxMB := wantMaxGB * 1024
+
+	minFEM := regexp.MustCompile(`export\s+const\s+MIN_LOG_CAPACITY_MB\s*=\s*(\d+)`).FindSubmatch(settingsBytes)
+	maxFEM := regexp.MustCompile(`export\s+const\s+MAX_LOG_CAPACITY_MB\s*=\s*(\d+)(?:\s*\*\s*(\d+))?`).FindSubmatch(settingsBytes)
+	if minFEM == nil || maxFEM == nil {
+		t.Fatalf("SettingsPage.tsx must export MIN_LOG_CAPACITY_MB and MAX_LOG_CAPACITY_MB")
+	}
+	gotMinMB, _ := strconv.Atoi(string(minFEM[1]))
+	gotMaxMB, _ := strconv.Atoi(string(maxFEM[1]))
+	if len(maxFEM[2]) > 0 {
+		mul, _ := strconv.Atoi(string(maxFEM[2]))
+		gotMaxMB *= mul
+	}
+	if gotMinMB != wantMinMB {
+		t.Errorf("SettingsPage MIN_LOG_CAPACITY_MB = %d, backend MinCapacityBytes = %d MB", gotMinMB, wantMinMB)
+	}
+	if gotMaxMB != wantMaxMB {
+		t.Errorf("SettingsPage MAX_LOG_CAPACITY_MB = %d, backend MaxCapacityBytes = %d MB", gotMaxMB, wantMaxMB)
+	}
 }

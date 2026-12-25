@@ -1,22 +1,31 @@
 import { useCallback, useEffect, useId, useRef, type ReactNode } from "react";
 import { isImeComposing } from "../lib/ime";
-import { createLayerStack, type LayerStack } from "../lib/seqGuard";
+import { createLayerStack, type LayerKind, type LayerStack } from "../lib/seqGuard";
 import { Button } from "./ui/Button";
 
-export { createLayerStack, type LayerStack };
+export { createLayerStack, type LayerKind, type LayerStack };
 
 const layerStack = createLayerStack();
 
-export function useTopLayer(active: boolean): () => boolean {
+function useLayerPresence(active: boolean, kind: LayerKind = "dialog"): {
+  isTop: () => boolean;
+  isTopDialog: () => boolean;
+} {
   const entryRef = useRef<object | null>(null);
   if (entryRef.current === null) entryRef.current = {};
   useEffect(() => {
     if (!active) return;
     const entry = entryRef.current as object;
-    layerStack.push(entry);
+    layerStack.push(entry, kind);
     return () => layerStack.remove(entry);
-  }, [active]);
-  return useCallback(() => layerStack.isTop(entryRef.current as object), []);
+  }, [active, kind]);
+  const isTop = useCallback(() => layerStack.isTop(entryRef.current as object), []);
+  const isTopDialog = useCallback(() => layerStack.isTopOfKind(entryRef.current as object, "dialog"), []);
+  return { isTop, isTopDialog };
+}
+
+export function useTopLayer(active: boolean, kind: LayerKind = "dialog"): () => boolean {
+  return useLayerPresence(active, kind).isTop;
 }
 
 const FOCUSABLE_SEL =
@@ -27,12 +36,15 @@ export function useDialogBehavior(
   containerRef: { current: HTMLElement | null },
   onClose: () => void,
   onSubmit?: () => void,
-) {
+  busy = false,
+): () => boolean {
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   const submitRef = useRef(onSubmit);
   submitRef.current = onSubmit;
-  const isTopLayer = useTopLayer(open);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const { isTop, isTopDialog } = useLayerPresence(open, "dialog");
 
   useEffect(() => {
     if (!open) return;
@@ -46,7 +58,30 @@ export function useDialogBehavior(
     }
 
     const onKey = (e: KeyboardEvent) => {
-      if (!isTopLayer()) return;
+      if (e.key === "Tab") {
+        // Tab focus trapping stays bound to the topmost dialog even when a
+        // child popover (e.g. ProxyNodePicker) is open above it.
+        if (!isTopDialog()) return;
+        const list = focusables();
+        if (list.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const firstEl = list[0];
+        const lastEl = list[list.length - 1];
+        if (!panel.contains(document.activeElement)) {
+          e.preventDefault();
+          (e.shiftKey ? lastEl : firstEl).focus();
+        } else if (e.shiftKey && document.activeElement === firstEl) {
+          e.preventDefault();
+          lastEl.focus();
+        } else if (!e.shiftKey && document.activeElement === lastEl) {
+          e.preventDefault();
+          firstEl.focus();
+        }
+        return;
+      }
+      if (!isTop() || busyRef.current) return;
       if (e.key === "Escape") {
         if (isImeComposing(e)) return;
         e.preventDefault();
@@ -62,47 +97,37 @@ export function useDialogBehavior(
           e.preventDefault();
           submitRef.current();
         }
-        return;
-      }
-      if (e.key !== "Tab") return;
-      const list = focusables();
-      if (list.length === 0) return;
-      const firstEl = list[0];
-      const lastEl = list[list.length - 1];
-      if (!panel.contains(document.activeElement)) {
-        e.preventDefault();
-        (e.shiftKey ? lastEl : firstEl).focus();
-      } else if (e.shiftKey && document.activeElement === firstEl) {
-        e.preventDefault();
-        lastEl.focus();
-      } else if (!e.shiftKey && document.activeElement === lastEl) {
-        e.preventDefault();
-        firstEl.focus();
       }
     };
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
-      previous?.focus?.();
+      if (previous && previous.isConnected && !document.activeElement?.closest?.('[role="dialog"]')) {
+        previous.focus?.();
+      }
     };
-  }, [open, containerRef]);
+  }, [open, containerRef, isTop, isTopDialog]);
+
+  return isTop;
 }
 
 export function DialogLayer({
   open,
   onClose,
   onSubmit,
+  busy = false,
   zIndex = 10,
   children,
 }: {
   open: boolean;
   onClose: () => void;
   onSubmit?: () => void;
+  busy?: boolean;
   zIndex?: number;
   children: ReactNode;
 }) {
   const layerRef = useRef<HTMLDivElement | null>(null);
-  useDialogBehavior(open, layerRef, onClose, onSubmit);
+  const isTop = useDialogBehavior(open, layerRef, onClose, onSubmit, busy);
   if (!open) return null;
   return (
     <div
@@ -110,7 +135,7 @@ export function DialogLayer({
       style={{ zIndex }}
       className="fixed inset-0 flex items-center justify-center bg-(--overlay) px-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && isTop() && !busy) onClose();
       }}
     >
       {children}
@@ -127,6 +152,7 @@ export function Modal({
   labelledBy,
   hideTitle = false,
   onSubmit,
+  busy = false,
   zIndex,
 }: {
   open: boolean;
@@ -137,16 +163,18 @@ export function Modal({
   labelledBy?: string;
   hideTitle?: boolean;
   onSubmit?: () => void;
+  busy?: boolean;
   zIndex?: number;
 }) {
   const autoId = useId();
   const titleId = labelledBy ?? autoId;
   return (
-    <DialogLayer open={open} onClose={onClose} onSubmit={onSubmit} zIndex={zIndex}>
+    <DialogLayer open={open} onClose={onClose} onSubmit={onSubmit} busy={busy} zIndex={zIndex}>
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby={hideTitle ? undefined : titleId}
+        aria-label={hideTitle ? (title || undefined) : undefined}
         className="w-full max-w-md rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl"
       >
         {!hideTitle && <h3 id={titleId} className="text-base font-semibold">{title}</h3>}
@@ -225,8 +253,9 @@ export function ConfirmDialog({
     <Modal
       open={open}
       title={title}
+      busy={busy}
       zIndex={zIndex}
-      onClose={busy ? () => undefined : onCancel}
+      onClose={onCancel}
       footer={
         <ModalFooter
           cancelLabel={cancelLabel}
@@ -247,20 +276,3 @@ export function ConfirmDialog({
   );
 }
 
-export function Dialog({
-  open,
-  onClose,
-  onSubmit,
-  children,
-}: {
-  open: boolean;
-  onClose: () => void;
-  onSubmit?: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <Modal open={open} title="" hideTitle onClose={onClose} onSubmit={onSubmit}>
-      {children}
-    </Modal>
-  );
-}

@@ -3,7 +3,9 @@ package logging
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"log/slog"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -90,6 +92,34 @@ func FuzzGuardScrub(f *testing.F) {
 		}
 		if strings.Contains(out, bearer) {
 			t.Fatalf("guardHandler leaked bearer %q in output:\n%s", bearer, out)
+		}
+
+		// Encoded-secret assertion path so non-alphanumeric fuzz inputs are
+		// actively verified for redaction rather than only falling back to constants.
+		if len(rawSecret) >= 6 {
+			raw := rawSecret
+			if len(raw) > 24 {
+				raw = raw[:24]
+			}
+			b64Secret := base64.StdEncoding.EncodeToString([]byte(raw))
+			urlSecret := url.QueryEscape(raw)
+			if !strings.Contains(prefix, b64Secret) && !strings.Contains(suffix, b64Secret) &&
+				!strings.Contains(prefix, urlSecret) && !strings.Contains(suffix, urlSecret) {
+				var encBuf bytes.Buffer
+				eh := newGuardHandler(slog.NewJSONHandler(&encBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+				el := slog.New(eh)
+				el.InfoContext(context.Background(),
+					"Authorization: Basic "+b64Secret+" ?auth="+urlSecret,
+					slog.String("hdr", "Cookie: sessionid="+urlSecret+"; ok=1"),
+				)
+				encOut := encBuf.String()
+				if strings.Contains(encOut, b64Secret) {
+					t.Fatalf("guardHandler leaked base64 secret %q in output:\n%s", b64Secret, encOut)
+				}
+				if strings.Contains(encOut, urlSecret) {
+					t.Fatalf("guardHandler leaked url-encoded secret %q in output:\n%s", urlSecret, encOut)
+				}
+			}
 		}
 	})
 }

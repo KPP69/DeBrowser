@@ -10,15 +10,16 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/database"
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/mihomo"
+	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/paths"
 	"github.com/KPP69/DeBrowser/internal/store"
+	"github.com/KPP69/DeBrowser/internal/winfs"
 )
 
 const (
@@ -40,84 +41,139 @@ func proxyDBCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), proxyDBTimeout)
 }
 
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
-		return err
+func generateEphemeralSecret() (string, error) {
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", fmt.Errorf("生成代理核心控制密钥失败：%w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return hex.EncodeToString(buf[:]), nil
 }
+
+// Lock hierarchy for ProxyService's two-phase (coreEpoch, desiredGen, appliedGen)
+// state machine:
+//   - Level 2: InstanceService.fileLock (via withInstanceAtRest / withInstancesAtRest)
+//   - Level 7: ProxyService.reloadMu (single-flight config generation & HTTP reload)
+//   - Level 8: ProxyService.mu (in-memory state ONLY; never held across HTTP/process/instance I/O)
+//   - Level 10: SQLite
 
 // ProxyService manages the Mihomo proxy core, imported sources/nodes,
 // and per-instance proxy bindings.
 type ProxyService struct {
 	store            *store.Store
+	ownsStore        bool
 	layout           paths.Layout
 	log              *slog.Logger
 	Auditor          *logging.System
 	SourceFilePicker func() (string, error)
 	OnStateChange    func()
 
-	cancelMu    sync.Mutex
-	startCancel context.CancelFunc
-	startDone   chan struct{}
+	withInstanceAtRest  func(ctx context.Context, id, action string, fn func(model.Instance) error) error
+	withInstancesAtRest func(ctx context.Context, ids []string, action string, fn func([]model.Instance) error) error
 
-	mu          sync.Mutex
-	state       coreState
-	configGen   uint64
-	manager     *mihomo.Manager
-	secret      string
-	startCoreFn func(ctx context.Context) error
-	reloadFn    func(ctx context.Context) error
+	shutdownCtx    context.Context
+	shutdownCancel context.CancelFunc
+	bgWG           sync.WaitGroup
 
+	reloadMu sync.Mutex // Level 7: serializes config.yaml writes & HTTP reloads
+
+	mu           sync.Mutex // Level 8: short in-memory state lock only
+	shuttingDown bool
+	state        coreState
+	coreEpoch    uint64
+	desiredGen   uint64
+	appliedGen   uint64
+	manager      *mihomo.Manager
+	secret       string
+	httpClient   *mihomo.Client
+	startCancel  context.CancelFunc
+	startDone    chan struct{}
+
+	startCoreFn       func(ctx context.Context) error
+	reloadFn          func(ctx context.Context) error
 	fetchSubscription func(ctx context.Context, rawURL string) ([]byte, error)
 	delayNode         func(ctx context.Context, coreName string) (int, error)
 }
 
-// NewProxyService creates a ProxyService backed by db and the portable layout.
+// NewProxyService creates a ProxyService owning its own *store.Store (tests / standalone).
 func NewProxyService(db *database.DB, layout paths.Layout, log *slog.Logger) *ProxyService {
+	s := NewProxyServiceWithStore(store.New(db), layout, log)
+	s.ownsStore = true
+	return s
+}
+
+// NewProxyServiceWithStore creates a ProxyService backed by a shared *store.Store.
+func NewProxyServiceWithStore(st *store.Store, layout paths.Layout, log *slog.Logger) *ProxyService {
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &ProxyService{
-		store:             store.New(db),
+		store:             st,
 		layout:            layout,
 		log:               log,
+		shutdownCtx:       ctx,
+		shutdownCancel:    cancel,
 		fetchSubscription: fetchSubscriptionHTTP,
 	}
 	s.delayNode = func(ctx context.Context, coreName string) (int, error) {
-		return s.client().Delay(ctx, coreName, nodeTestURL, nodeTestTimeoutMs)
+		cl := s.currentClient()
+		if cl == nil {
+			return 0, fmt.Errorf("代理核心控制客户端未就绪")
+		}
+		return cl.Delay(ctx, coreName, nodeTestURL, nodeTestTimeoutMs)
 	}
 	return s
 }
 
-// cancelAndWaitStart cancels any in-flight StartCore via cancelMu (without
-// holding s.mu) and waits for it to exit so StopCore and ServiceShutdown never
-// race with a startup running mgr.Start outside s.mu.
-func (s *ProxyService) cancelAndWaitStart() {
-	s.cancelMu.Lock()
+func (s *ProxyService) currentClient() *mihomo.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.httpClient
+}
+
+// stopCoreInternal bumps coreEpoch under s.mu, cancels any in-flight StartCore,
+// closes idle client connections, and stops the managed core OUTSIDE s.mu.
+func (s *ProxyService) stopCoreInternal() error {
+	s.mu.Lock()
+	s.coreEpoch++
+	s.state = coreStopped
 	cancel, done := s.startCancel, s.startDone
-	s.cancelMu.Unlock()
+	s.startCancel, s.startDone = nil, nil
+	mgr := s.manager
+	cl := s.httpClient
+	s.httpClient = nil
+	s.secret = ""
+	s.mu.Unlock()
+
 	if cancel != nil {
 		cancel()
 	}
 	if done != nil {
 		<-done
 	}
+	if cl != nil {
+		cl.CloseIdleConnections()
+	}
+	if mgr != nil {
+		return mgr.Stop()
+	}
+	return nil
 }
 
-// ServiceShutdown cancels any pending core start and stops the managed Mihomo
-// core when DeBrowser exits. User-launched browsers are never touched.
-func (s *ProxyService) ServiceShutdown() error {
-	s.cancelAndWaitStart()
+// shutdown cancels background tests and any pending core start, drains bgWG,
+// and stops the managed Mihomo core when DeBrowser exits.
+func (s *ProxyService) shutdown() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.state = coreStopped
-	if s.manager == nil {
-		return nil
+	s.shuttingDown = true
+	s.mu.Unlock()
+	if s.shutdownCancel != nil {
+		s.shutdownCancel()
 	}
-	return s.manager.Stop()
+	s.bgWG.Wait()
+	firstErr := s.stopCoreInternal()
+	if s.ownsStore && s.store != nil {
+		if err := s.store.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // --- views ---
@@ -166,63 +222,84 @@ type NodeTestResultView struct {
 
 // --- core lifecycle ---
 
+// initCoreLocked ensures the mihomo directory and manager exist, and removes
+// any legacy static controller-secret.txt file (secrets are ephemeral per session).
 func (s *ProxyService) initCoreLocked() error {
 	if err := os.MkdirAll(s.layout.Mihomo, 0o750); err != nil {
 		return fmt.Errorf("创建代理核心目录失败：%w", err)
 	}
-	if s.secret == "" {
-		secretPath := filepath.Join(s.layout.Mihomo, "controller-secret.txt")
-		if data, err := os.ReadFile(secretPath); err == nil && len(strings.TrimSpace(string(data))) >= 16 {
-			s.secret = strings.TrimSpace(string(data))
-		} else {
-			buf := make([]byte, 24)
-			if _, err := rand.Read(buf); err != nil {
-				return err
-			}
-			s.secret = hex.EncodeToString(buf)
-			if err := os.WriteFile(secretPath, []byte(s.secret), 0o600); err != nil {
-				return fmt.Errorf("保存核心控制密钥失败：%w", err)
-			}
-		}
-	}
+	// Remove legacy on-disk static secret file if present from older releases.
+	_ = os.Remove(filepath.Join(s.layout.Mihomo, "controller-secret.txt"))
 	if s.manager == nil {
 		s.manager = mihomo.NewManager(s.layout.Mihomo)
 	}
 	return nil
 }
 
-func (s *ProxyService) client() *mihomo.Client {
-	return mihomo.NewClient(proxyControllerPort, s.secret)
+// rotateSecretLocked generates a fresh ephemeral 256-bit secret and pooled
+// *mihomo.Client for a new core session, returning any prior client to close
+// outside s.mu.
+func (s *ProxyService) rotateSecretLocked() (string, *mihomo.Client, *mihomo.Client, error) {
+	sec, err := generateEphemeralSecret()
+	if err != nil {
+		return "", nil, nil, err
+	}
+	old := s.httpClient
+	cl := mihomo.NewClient(proxyControllerPort, sec)
+	s.secret = sec
+	s.httpClient = cl
+	return sec, cl, old, nil
 }
 
-func (s *ProxyService) coreRunningLocked() bool {
-	if s.manager == nil || !s.manager.Running() {
+// probeCoreHealthy checks whether the managed core is alive and responsive
+// OUTSIDE s.mu.
+func (s *ProxyService) probeCoreHealthy(mgr *mihomo.Manager, cl *mihomo.Client, hasStartHook bool) bool {
+	if hasStartHook {
+		return true
+	}
+	if mgr == nil || !mgr.Running() || cl == nil {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return s.client().Version(ctx) == nil
+	return cl.Version(ctx) == nil
 }
 
 // GetCoreStatus returns the current Mihomo core status, probing the control API
 // when a managed process is running.
 func (s *ProxyService) GetCoreStatus() CoreStatusView {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.state == coreStarting {
+		s.mu.Unlock()
 		return CoreStatusView{Starting: true, Version: mihomo.CoreVersion, Message: "代理核心正在启动中"}
 	}
 	if err := s.initCoreLocked(); err != nil {
+		s.mu.Unlock()
 		return CoreStatusView{Message: err.Error()}
 	}
-	if s.coreRunningLocked() {
-		s.state = coreRunning
-		return CoreStatusView{Running: true, Version: mihomo.CoreVersion}
+	state, epoch, desired, applied := s.state, s.coreEpoch, s.desiredGen, s.appliedGen
+	mgr, cl, hasStartHook := s.manager, s.httpClient, s.startCoreFn != nil
+	s.mu.Unlock()
+
+	if state == coreRunning {
+		if s.probeCoreHealthy(mgr, cl, hasStartHook) {
+			msg := ""
+			if applied != desired {
+				msg = "代理配置待重载，请重启代理核心"
+			}
+			return CoreStatusView{Running: true, Version: mihomo.CoreVersion, Message: msg}
+		}
+		// Observed unhealthy process; transition to stopped if epoch unchanged.
+		s.mu.Lock()
+		if s.coreEpoch == epoch && s.state == coreRunning {
+			s.state = coreStopped
+		}
+		s.mu.Unlock()
 	}
-	s.state = coreStopped
-	if s.manager.Running() {
+
+	if mgr != nil && mgr.Running() {
 		msg := "代理核心进程在运行但没有响应"
-		if werr := s.manager.WaitErr(); werr != nil {
+		if werr := mgr.WaitErr(); werr != nil {
 			msg = fmt.Sprintf("代理核心已退出：%v", werr)
 		}
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: msg}
@@ -236,7 +313,14 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 // post-start reload (with partial-success warning if reload fails).
 func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_start", "proxy_core", "")
+
 	s.mu.Lock()
+	if s.shuttingDown {
+		s.mu.Unlock()
+		err := fmt.Errorf("应用正在关闭，无法启动代理核心")
+		finishOp(op, err)
+		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+	}
 	if s.state == coreStarting {
 		s.mu.Unlock()
 		err := fmt.Errorf("代理核心正在启动中，请稍候")
@@ -248,72 +332,163 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 		finishOp(op, err)
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
 	}
-	if s.coreRunningLocked() {
-		s.state = coreRunning
+	if s.state == coreRunning {
+		mgr, cl, hasHook := s.manager, s.httpClient, s.startCoreFn != nil
+		epoch, desired, applied := s.coreEpoch, s.desiredGen, s.appliedGen
 		s.mu.Unlock()
-		finishOp(op, nil)
-		return CoreStatusView{Running: true, Version: mihomo.CoreVersion}, nil
+		if s.probeCoreHealthy(mgr, cl, hasHook) {
+			if applied != desired {
+				rctx, rcancel := proxyDBCtx()
+				rerr := s.reconcileReload(rctx, epoch)
+				rcancel()
+				if rerr != nil {
+					finishOp(op, rerr)
+					return CoreStatusView{Running: true, Version: mihomo.CoreVersion, Message: rerr.Error()}, rerr
+				}
+			}
+			finishOp(op, nil)
+			return CoreStatusView{Running: true, Version: mihomo.CoreVersion}, nil
+		}
+		s.mu.Lock()
+		if s.coreEpoch == epoch && s.state == coreRunning {
+			s.state = coreStopped
+		}
 	}
-	dbCtx, dbCancel := proxyDBCtx()
-	regenErr := s.regenerateLocked(dbCtx)
-	dbCancel()
-	if regenErr != nil {
+	secret, cl, oldCl, err := s.rotateSecretLocked()
+	if err != nil {
 		s.mu.Unlock()
+		finishOp(op, err)
+		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+	}
+	s.coreEpoch++
+	myEpoch := s.coreEpoch
+	s.state = coreStarting
+	ctx, cancel := context.WithTimeout(s.shutdownCtx, 90*time.Second)
+	done := make(chan struct{})
+	s.startCancel = cancel
+	s.startDone = done
+	startFn, mgr := s.startCoreFn, s.manager
+	s.mu.Unlock()
+
+	if oldCl != nil {
+		oldCl.CloseIdleConnections()
+	}
+
+	// Write initial config.yaml under reloadMu (outside s.mu) and snapshot
+	// desiredGen right BEFORE querying DB so any concurrent mutation that
+	// commits during/after the read advances desiredGen > snapGen.
+	s.reloadMu.Lock()
+	s.mu.Lock()
+	snapGen := s.desiredGen
+	s.mu.Unlock()
+	dbCtx, dbCancel := proxyDBCtx()
+	regenErr := s.writeConfigFile(dbCtx, secret)
+	dbCancel()
+	s.reloadMu.Unlock()
+
+	if regenErr != nil {
+		var staleCl *mihomo.Client
+		s.mu.Lock()
+		if s.coreEpoch == myEpoch {
+			s.state = coreStopped
+			s.startCancel, s.startDone = nil, nil
+			s.secret = ""
+			staleCl = s.httpClient
+			s.httpClient = nil
+		}
+		s.mu.Unlock()
+		if staleCl != nil {
+			staleCl.CloseIdleConnections()
+		}
+		cancel()
+		close(done)
 		finishOp(op, regenErr)
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: regenErr.Error()}, regenErr
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	done := make(chan struct{})
-	s.state = coreStarting
-	gen, startFn, mgr, cl := s.configGen, s.startCoreFn, s.manager, s.client()
-	s.cancelMu.Lock()
-	s.startCancel, s.startDone = cancel, done
-	s.cancelMu.Unlock()
-	s.mu.Unlock()
 
-	var err error
 	if startFn != nil {
 		err = startFn(ctx)
 	} else {
 		err = mgr.Start(ctx, proxyControllerPort, cl)
 	}
 
+	var staleCl *mihomo.Client
+	stopOrphan := false
 	s.mu.Lock()
-	s.cancelMu.Lock()
-	s.startCancel, s.startDone = nil, nil
-	s.cancelMu.Unlock()
-	var postReloadMsg string
-	if err == nil && ctx.Err() == nil {
+	epochMatched := s.coreEpoch == myEpoch && ctx.Err() == nil
+	if s.coreEpoch == myEpoch {
+		s.startCancel, s.startDone = nil, nil
+	}
+	needReload := false
+	if err == nil && epochMatched {
 		s.state = coreRunning
-		// If sources or bindings changed while mgr.Start ran outside s.mu,
-		// configGen advanced and the core booted with an older config.yaml;
-		// push a reload now and report any reload failure honestly in Message.
-		if s.configGen != gen {
-			rctx, rcancel := proxyDBCtx()
-			rerr := s.reloadLocked(rctx)
-			rcancel()
-			if rerr != nil {
-				postReloadMsg = rerr.Error()
-				s.warnLog("proxy: post-start config reload failed", "error", rerr)
-			}
-		}
+		s.appliedGen = snapGen
+		needReload = s.desiredGen != s.appliedGen
 	} else {
-		if err == nil {
-			if mgr != nil {
+		if s.coreEpoch == myEpoch {
+			s.state = coreStopped
+			s.secret = ""
+			staleCl = s.httpClient
+			s.httpClient = nil
+		}
+		if err == nil && !epochMatched && s.state == coreStopped {
+			stopOrphan = true
+		}
+	}
+	s.mu.Unlock()
+
+	if staleCl != nil {
+		staleCl.CloseIdleConnections()
+	}
+	if err == nil && !epochMatched {
+		// StopCore/shutdown advanced coreEpoch while mgr.Start was finishing:
+		// stop the newly started child outside s.mu only if no newer session took over.
+		if stopOrphan && mgr != nil {
+			_ = mgr.Stop()
+		}
+		err = context.Canceled
+	}
+
+	// D4-P1-7: if mutations arrived during startup, reconcileReload must succeed;
+	// if post-start reload fails, roll back by stopping the core and returning error!
+	if err == nil && needReload {
+		rctx, rcancel := proxyDBCtx()
+		rerr := s.reconcileReload(rctx, myEpoch)
+		rcancel()
+		if rerr != nil {
+			s.warnLog("proxy: post-start config reload failed; rolling back core start", "error", rerr)
+			var rbCl *mihomo.Client
+			shouldStop := false
+			s.mu.Lock()
+			if s.coreEpoch == myEpoch {
+				s.coreEpoch++
+				s.state = coreStopped
+				s.secret = ""
+				rbCl = s.httpClient
+				s.httpClient = nil
+				shouldStop = true
+			}
+			s.mu.Unlock()
+			if rbCl != nil {
+				rbCl.CloseIdleConnections()
+			}
+			if shouldStop && mgr != nil {
 				_ = mgr.Stop()
 			}
-			err = ctx.Err()
+			err = rerr
 		}
+	}
+
+	if err != nil {
 		switch {
 		case errors.Is(err, context.Canceled):
 			err = fmt.Errorf("代理核心启动已取消")
 		case errors.Is(err, context.DeadlineExceeded):
 			err = fmt.Errorf("代理核心启动超时")
 		}
-		s.state = coreStopped
 	}
+
 	cancel()
-	s.mu.Unlock()
 	close(done)
 
 	finishOp(op, err)
@@ -321,7 +496,7 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	if err != nil {
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
 	}
-	return CoreStatusView{Running: true, Version: mihomo.CoreVersion, Message: postReloadMsg}, nil
+	return CoreStatusView{Running: true, Version: mihomo.CoreVersion}, nil
 }
 
 func (s *ProxyService) notifyStateChange() {
@@ -334,14 +509,7 @@ func (s *ProxyService) notifyStateChange() {
 func (s *ProxyService) StopCore(operationID string) (CoreStatusView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_stop", "proxy_core", "")
 	defer s.notifyStateChange()
-	s.cancelAndWaitStart()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.state = coreStopped
-	var err error
-	if s.manager != nil {
-		err = s.manager.Stop()
-	}
+	err := s.stopCoreInternal()
 	finishOp(op, err)
 	if err != nil {
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
@@ -349,18 +517,15 @@ func (s *ProxyService) StopCore(operationID string) (CoreStatusView, error) {
 	return CoreStatusView{Version: mihomo.CoreVersion}, nil
 }
 
-// --- configuration generation ---
+// --- configuration generation & single-flight reload ---
 
 func coreNodeName(nodeID string) string    { return "n-" + nodeID }
 func (s *ProxyService) configPath() string { return filepath.Join(s.layout.Mihomo, "config.yaml") }
 func (s *ProxyService) sourcesDir() string { return filepath.Join(s.layout.Mihomo, "sources") }
 
-// regenerateLocked rewrites config.yaml from SQLite and bumps configGen.
-// Callers must hold s.mu.
-func (s *ProxyService) regenerateLocked(ctx context.Context) error {
-	if err := s.initCoreLocked(); err != nil {
-		return err
-	}
+// writeConfigFile renders config.yaml from SQLite and writes it atomically with
+// user-only NTFS DACL permissions. Callers should hold s.reloadMu (never s.mu).
+func (s *ProxyService) writeConfigFile(ctx context.Context, secret string) error {
 	nodes, err := s.store.ListProxyNodes(ctx)
 	if err != nil {
 		return err
@@ -379,41 +544,125 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 	}
 	bdefs := make([]mihomo.BindingDef, 0, len(bindings))
 	for _, b := range bindings {
+		if b.NodeID == "" {
+			continue
+		}
 		bdefs = append(bdefs, mihomo.BindingDef{Port: b.ListenPort, NodeCoreName: coreNodeName(b.NodeID)})
 	}
-	content := mihomo.Generate(defs, bdefs, proxyControllerPort, s.secret)
+	content := mihomo.Generate(defs, bdefs, proxyControllerPort, secret)
 	if err := os.MkdirAll(s.layout.Mihomo, 0o750); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(s.configPath(), []byte(content), 0o640); err != nil {
+	if err := mihomo.EnsureRuleFiles(s.layout.Mihomo); err != nil {
 		return err
 	}
-	s.configGen++
-	return nil
+	return winfs.WritePrivateFileAtomic(s.configPath(), []byte(content))
 }
 
-// reloadLocked regenerates config.yaml and reloads the running core if up.
-// Callers must hold s.mu; a reload failure returns an explicit partial-success
-// message because the SQLite change has already committed.
-func (s *ProxyService) reloadLocked(ctx context.Context) error {
-	if err := s.regenerateLocked(ctx); err != nil {
+// regenerateLocked bumps desiredGen and rewrites config.yaml while holding s.mu.
+// Retained for internal test callers that simulate concurrent config edits.
+func (s *ProxyService) regenerateLocked(ctx context.Context) error {
+	if err := s.initCoreLocked(); err != nil {
 		return err
 	}
-	if s.reloadFn != nil {
-		if s.state != coreRunning && !s.coreRunningLocked() {
+	secret := s.secret
+	s.desiredGen++
+	return s.writeConfigFile(ctx, secret)
+}
+
+// markDesiredAndReload increments desiredGen under s.mu and reconciles
+// config.yaml + running Mihomo core outside s.mu via single-flight reloadMu.
+func (s *ProxyService) markDesiredAndReload(ctx context.Context) error {
+	s.mu.Lock()
+	s.desiredGen++
+	s.mu.Unlock()
+	return s.reconcileReload(ctx, 0)
+}
+
+// reconcileReload converges appliedGen -> desiredGen strictly outside s.mu
+// under single-flight s.reloadMu. If ReloadConfig fails, appliedGen stays
+// strictly behind desiredGen so proxyPortForInstance fails closed.
+func (s *ProxyService) reconcileReload(ctx context.Context, expectedEpoch uint64) error {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+
+	for range 4 {
+		s.mu.Lock()
+		if err := s.initCoreLocked(); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		shuttingDown := s.shuttingDown
+		state := s.state
+		epoch := s.coreEpoch
+		targetGen := s.desiredGen
+		applied := s.appliedGen
+		secret := s.secret
+		cl := s.httpClient
+		mgr := s.manager
+		reloadFn := s.reloadFn
+		hasStartHook := s.startCoreFn != nil
+		s.mu.Unlock()
+
+		if shuttingDown || (expectedEpoch != 0 && epoch != expectedEpoch) {
+			return context.Canceled
+		}
+		if state == coreStarting {
+			// StartCore checks desiredGen != appliedGen right after mgr.Start finishes.
 			return nil
 		}
-		rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		return s.reloadFn(rctx)
+		if state == coreStopped {
+			// Keep on-disk config.yaml fresh for stopped-state inspection/next start.
+			return s.writeConfigFile(ctx, secret)
+		}
+		if applied == targetGen {
+			return nil
+		}
+
+		prevConfig, prevErr := os.ReadFile(s.configPath())
+		hasPrev := prevErr == nil
+		if err := s.writeConfigFile(ctx, secret); err != nil {
+			return err
+		}
+		restorePrev := func() {
+			if hasPrev {
+				_ = winfs.WritePrivateFileAtomic(s.configPath(), prevConfig)
+			}
+		}
+
+		rctx, cancel := context.WithTimeout(s.shutdownCtx, 15*time.Second)
+		var rerr error
+		if reloadFn != nil {
+			rerr = reloadFn(rctx)
+		} else if !s.probeCoreHealthy(mgr, cl, hasStartHook) {
+			cancel()
+			s.mu.Lock()
+			if s.coreEpoch == epoch && s.state == coreRunning {
+				s.state = coreStopped
+			}
+			s.mu.Unlock()
+			return nil
+		} else {
+			rerr = cl.ReloadConfig(rctx, s.configPath())
+			if rerr != nil {
+				rerr = fmt.Errorf("核心重载配置失败（修改已保存，重启代理核心后生效）：%w", rerr)
+			}
+		}
+		cancel()
+		if rerr != nil {
+			restorePrev()
+			return rerr
+		}
+
+		s.mu.Lock()
+		if s.coreEpoch == epoch {
+			s.appliedGen = targetGen
+		}
+		converged := s.coreEpoch != epoch || s.appliedGen == s.desiredGen
+		s.mu.Unlock()
+		if converged {
+			return nil
+		}
 	}
-	if !s.coreRunningLocked() {
-		return nil
-	}
-	rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	if err := s.client().ReloadConfig(rctx, s.configPath()); err != nil {
-		return fmt.Errorf("核心重载配置失败（修改已保存，重启代理核心后生效）：%w", err)
-	}
-	return nil
+	return fmt.Errorf("代理配置变更过于频繁，未能完成热重载，请重启代理核心以应用最新配置")
 }

@@ -257,7 +257,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 			}
 			t.Cleanup(func() {
 				releaseAllLocks()
-				_ = svc.ServiceShutdown()
+				_ = svc.shutdown()
 			})
 
 			pickInst := func() *modelInst {
@@ -483,7 +483,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 						ProfileAction: profAction, ProfileName: profTarget,
 					})
 					shouldFail := (profAction != ProfileActionNone && (m.status == model.StatusRunning || curLocked)) ||
-						(newKernel != m.kernelID && m.status == model.StatusRunning)
+						(newKernel != m.kernelID && (m.status == model.StatusRunning || curLocked))
 					if profAction == ProfileActionSwap {
 						if _, tLocked := lockedHandles[profTarget]; tLocked {
 							shouldFail = true
@@ -578,7 +578,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 
 				case 7:
 					opName = "Reconcile"
-					if err := svc.ServiceShutdown(); err != nil {
+					if err := svc.shutdown(); err != nil {
 						t.Fatalf("step %d: ServiceShutdown: %v", step, err)
 					}
 					if m := pickInst(); m != nil && m.status == model.StatusRunning && m.proc != nil && rng.IntN(2) == 1 {

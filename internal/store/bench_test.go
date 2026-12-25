@@ -21,6 +21,13 @@ func BenchmarkStoreInstancesListAndGet(b *testing.B) {
 		b.Fatalf("Migrate: %v", err)
 	}
 	s := New(db)
+	if _, err := s.CreateExternalBrowser(ctx, model.ExternalBrowser{
+		ID:             "kernel-1",
+		Name:           "Chromium",
+		ExecutablePath: `C:\Browsers\chromium\chrome.exe`,
+	}); err != nil {
+		b.Fatalf("CreateExternalBrowser: %v", err)
+	}
 
 	var ids []string
 	for i := 0; i < 50; i++ {
