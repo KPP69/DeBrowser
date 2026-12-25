@@ -1430,3 +1430,187 @@ func serverPort(t *testing.T, srv *httptest.Server) int {
 	}
 	return p
 }
+
+// TestSyncWorker_NavigateAndReloadPreserveMappingAndClearInputs verifies that
+// in-place Page.navigate and Page.reload clear held input state on the follower
+// target WITHOUT dropping the master->follower tab mapping, so subsequent
+// clicks/keys/reloads keep syncing to the same tab.
+func TestSyncWorker_NavigateAndReloadPreserveMappingAndClearInputs(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		methods []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			var req struct {
+				ID     int64  `json:"id"`
+				Method string `json:"method"`
+			}
+			if err := wsjson.Read(r.Context(), conn, &req); err != nil {
+				return
+			}
+			mu.Lock()
+			methods = append(methods, req.Method)
+			mu.Unlock()
+			_ = wsjson.Write(r.Context(), conn, map[string]any{"id": req.ID, "result": map[string]any{}})
+		}
+	}))
+	defer srv.Close()
+
+	client, err := cdp.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	track := newPageTracker(client, false, nil, nil)
+	track.mu.Lock()
+	track.sessions["F1"] = "S1"
+	track.bySession["S1"] = "F1"
+	track.mu.Unlock()
+
+	w := &followerWorker{
+		id:      "f1",
+		client:  client,
+		track:   track,
+		queue:   newSyncQueue(16),
+		mapping: map[string]string{"M1": "F1"},
+		inputs: map[string]*targetInputs{
+			"F1": {
+				keys:    map[string]heldKey{"KeyA": {key: "a", code: "KeyA", vk: 65}},
+				buttons: 1,
+			},
+		},
+	}
+
+	ctx := context.Background()
+	w.dispatch(ctx, PageEvent{Kind: "navigate", Source: "M1", Text: "https://example.com"})
+	if ft, ok := w.mappedTarget("M1"); !ok || ft != "F1" {
+		t.Fatalf("after navigate: mapping[M1] = (%q, %v), want (F1, true)", ft, ok)
+	}
+	w.mu.Lock()
+	_, stillHeld := w.inputs["F1"]
+	w.mu.Unlock()
+	if stillHeld {
+		t.Fatal("after navigate: expected follower inputs to be cleared")
+	}
+
+	// Re-seed held input and verify reload also clears inputs while preserving mapping.
+	w.mu.Lock()
+	w.inputs["F1"] = &targetInputs{keys: map[string]heldKey{"KeyB": {key: "b", code: "KeyB", vk: 66}}}
+	w.mu.Unlock()
+
+	w.dispatch(ctx, PageEvent{Kind: "reload", Source: "M1"})
+	if ft, ok := w.mappedTarget("M1"); !ok || ft != "F1" {
+		t.Fatalf("after reload: mapping[M1] = (%q, %v), want (F1, true)", ft, ok)
+	}
+	w.mu.Lock()
+	_, stillHeld = w.inputs["F1"]
+	w.mu.Unlock()
+	if stillHeld {
+		t.Fatal("after reload: expected follower inputs to be cleared")
+	}
+
+	// Follow-up input must still dispatch to F1 after navigate + reload.
+	w.dispatch(ctx, PageEvent{Kind: "keydown", Source: "M1", Key: "x", Code: "KeyX"})
+	mu.Lock()
+	got := append([]string(nil), methods...)
+	mu.Unlock()
+	want := []string{"Page.navigate", "Page.reload", "Input.dispatchKeyEvent"}
+	if len(got) != len(want) {
+		t.Fatalf("CDP methods = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("CDP method[%d] = %q, want %q (all=%v)", i, got[i], want[i], got)
+		}
+	}
+}
+
+// TestSyncWorker_CodelessKeyReleaseDoesNotLeakSyntheticCode verifies that
+// releasing a held key stored under synthetic ledger key "key:<key>" passes
+// hk.code ("") rather than "key:<key>" to Input.dispatchKeyEvent.
+func TestSyncWorker_CodelessKeyReleaseDoesNotLeakSyntheticCode(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		params []keyEventParam
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			var req struct {
+				ID     int64           `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if err := wsjson.Read(r.Context(), conn, &req); err != nil {
+				return
+			}
+			if req.Method == "Input.dispatchKeyEvent" {
+				var p keyEventParam
+				if err := json.Unmarshal(req.Params, &p); err == nil {
+					mu.Lock()
+					params = append(params, p)
+					mu.Unlock()
+				}
+			}
+			_ = wsjson.Write(r.Context(), conn, map[string]any{"id": req.ID, "result": map[string]any{}})
+		}
+	}))
+	defer srv.Close()
+
+	client, err := cdp.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	track := newPageTracker(client, false, nil, nil)
+	track.mu.Lock()
+	track.sessions["F1"] = "S1"
+	track.bySession["S1"] = "F1"
+	track.mu.Unlock()
+
+	ledgerID := keyLedgerID("Enter", "")
+	w := &followerWorker{
+		id:      "f1",
+		client:  client,
+		track:   track,
+		queue:   newSyncQueue(16),
+		mapping: map[string]string{"M1": "F1"},
+		inputs: map[string]*targetInputs{
+			"F1": {
+				keys: map[string]heldKey{
+					ledgerID: {key: "Enter", code: "", vk: 13},
+				},
+			},
+		},
+	}
+
+	w.releaseTargetInputs(context.Background(), "F1")
+
+	mu.Lock()
+	got := append([]keyEventParam(nil), params...)
+	mu.Unlock()
+	if len(got) != 1 {
+		t.Fatalf("dispatched keyUp count = %d, want 1 (%+v)", len(got), got)
+	}
+	if got[0].Code != "" || got[0].Key != "Enter" || got[0].WindowsVirtualKeyCode != 13 {
+		t.Fatalf("dispatched keyUp = %+v, want Key=Enter Code="" VK=13", got[0])
+	}
+	w.mu.Lock()
+	_, remaining := w.inputs["F1"]
+	w.mu.Unlock()
+	if remaining {
+		t.Fatal("expected w.inputs[F1] to be pruned after release")
+	}
+}

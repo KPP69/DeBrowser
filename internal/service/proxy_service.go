@@ -592,6 +592,7 @@ func (s *ProxyService) reconcileReload(ctx context.Context, expectedEpoch uint64
 			s.mu.Unlock()
 			return err
 		}
+		shuttingDown := s.shuttingDown
 		state := s.state
 		epoch := s.coreEpoch
 		targetGen := s.desiredGen
@@ -603,7 +604,7 @@ func (s *ProxyService) reconcileReload(ctx context.Context, expectedEpoch uint64
 		hasStartHook := s.startCoreFn != nil
 		s.mu.Unlock()
 
-		if expectedEpoch != 0 && epoch != expectedEpoch {
+		if shuttingDown || (expectedEpoch != 0 && epoch != expectedEpoch) {
 			return context.Canceled
 		}
 		if state == coreStarting {

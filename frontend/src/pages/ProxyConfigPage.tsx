@@ -133,12 +133,12 @@ export default function ProxyConfigPage() {
 
   const hasCoreBusy = () => coreStartingRef.current || coreStoppingRef.current || coreInFlightRef.current > 0;
 
-  const run = async (key: string, act: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string, important?: boolean) => {
+  const run = async (key: string, act: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string, important?: boolean): Promise<boolean> => {
     if (hasCoreBusy()) {
       notifyWarning("代理核心正在切换状态，请稍后再试", { important: true });
-      return;
+      return false;
     }
-    await action.run(
+    return await action.run(
       key,
       {
         module: "代理",
@@ -342,7 +342,7 @@ export default function ProxyConfigPage() {
             `代理配置「${src.name}」已删除`,
             async (opId) => { await ProxyService.DeleteSource(opId, src.id); },
             `删除代理配置「${src.name}」失败：`,
-          ).finally(() => setConfirmDeleteSource(null));
+          ).then((ok) => { if (ok) setConfirmDeleteSource(null); });
         }}
       />
     </PageShell>

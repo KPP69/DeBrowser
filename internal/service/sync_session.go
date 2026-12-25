@@ -394,9 +394,13 @@ func (sess *syncSession) refreshActive() {
 		}
 		sess.systemPauses["target"] = true
 		nowPaused := sess.pausedLocked()
+		var epoch uint64
+		if !wasPaused && nowPaused {
+			epoch = sess.bumpEpochLocked()
+		}
 		sess.mu.Unlock()
 		if !wasPaused && nowPaused {
-			sess.forEachFollower(func(w *followerWorker) { w.requestPurgeAndRelease() })
+			sess.forEachFollower(func(w *followerWorker) { w.advanceEpochAndPurge(epoch) })
 		}
 		sess.dispatchMu.Unlock()
 		if wasPaused != nowPaused {

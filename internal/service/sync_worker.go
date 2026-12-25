@@ -382,6 +382,14 @@ func (w *followerWorker) forgetFollowerTarget(ft string) {
 	w.mu.Unlock()
 }
 
+// clearFollowerInputs clears tracked held keys and buttons for ft without
+// dropping the master->follower tab mapping (used on in-place navigate/reload).
+func (w *followerWorker) clearFollowerInputs(ft string) {
+	w.mu.Lock()
+	delete(w.inputs, ft)
+	w.mu.Unlock()
+}
+
 // closeTargetBestEffort uses an independent short-lived context so cleanup of
 // half-created targets still completes even when the caller's ctx is canceled.
 func (w *followerWorker) closeTargetBestEffort(targetID string, forget bool) {
@@ -566,12 +574,12 @@ func (w *followerWorker) dispatch(ctx context.Context, ev PageEvent) {
 		}
 	case "navigate":
 		if ft, sid, ok := w.sessionFor(ev.Source); ok {
-			w.forgetFollowerTarget(ft)
+			w.clearFollowerInputs(ft)
 			_, _ = w.client.Call(cctx, sid, "Page.navigate", urlParam{URL: ev.Text})
 		}
 	case "reload":
 		if ft, sid, ok := w.sessionFor(ev.Source); ok {
-			w.forgetFollowerTarget(ft)
+			w.clearFollowerInputs(ft)
 			_, _ = w.client.Call(cctx, sid, "Page.reload", nil)
 		}
 	case "release":
@@ -992,24 +1000,24 @@ func (w *followerWorker) releaseTargetInputs(ctx context.Context, ft string) {
 		w.mu.Unlock()
 		return
 	}
-	for code, hk := range keys {
+	for ledgerKey, hk := range keys {
 		if cctx.Err() != nil {
 			break
 		}
 		vk := hk.vk
 		if vk == 0 {
-			vk = vkForCode(code)
+			vk = vkForCode(hk.code)
 		}
 		_, err := w.client.Call(cctx, sid, "Input.dispatchKeyEvent", keyEventParam{
 			Type:                  "keyUp",
 			Key:                   hk.key,
-			Code:                  code,
+			Code:                  hk.code,
 			WindowsVirtualKeyCode: vk,
 		})
 		if err == nil {
 			w.mu.Lock()
 			if cur := w.inputs[ft]; cur != nil {
-				delete(cur.keys, code)
+				delete(cur.keys, ledgerKey)
 				w.pruneEmptyInputsLocked(ft)
 			}
 			w.mu.Unlock()

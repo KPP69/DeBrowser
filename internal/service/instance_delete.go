@@ -107,7 +107,7 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 		return err
 	}
 	quarantinePath := filepath.Join(s.layout.Profiles, ".debrowser-quarantine-"+qid)
-	if err := os.Rename(target, quarantinePath); err != nil {
+	if err := winfs.RenameWithRetry(target, quarantinePath); err != nil {
 		op.Step("移动 Profile 到隔离区", logging.StatusFailed, nil)
 		return fmt.Errorf("隔离 Profile 目录失败：%w", err)
 	}
@@ -115,7 +115,7 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 
 	if err := s.deleteRecord(c, id); err != nil {
 		op.Step("删除数据库记录", logging.StatusFailed, nil)
-		if rerr := os.Rename(quarantinePath, target); rerr != nil {
+		if rerr := winfs.RenameWithRetry(quarantinePath, target); rerr != nil {
 			return fmt.Errorf("删除实例记录失败，且 Profile 目录恢复失败（数据保留在隔离目录 %s）：%w", quarantinePath, err)
 		}
 		if errors.Is(err, store.ErrNotFound) {
