@@ -14,6 +14,7 @@ import (
 	"github.com/KPP69/DeBrowser/internal/chromebookmarks"
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/database"
+	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/store"
 	"github.com/KPP69/DeBrowser/internal/winmgr"
@@ -448,7 +449,12 @@ func TestProp_Family8_CapacityFloorAndClientEventAllowlist(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = appSvc.shutdown() })
-	dataSvc := NewDataServiceWithStore(db, shared, nil, appSvc)
+	logs, err := logging.NewSystem(cfg)
+	if err != nil {
+		t.Fatalf("logging.NewSystem: %v", err)
+	}
+	t.Cleanup(func() { _ = logs.Close() })
+	dataSvc := NewDataServiceWithStore(db, shared, logs, appSvc)
 
 	rng := rand.New(rand.NewPCG(20261225, 8008))
 	badEventTypes := []string{"", "runtime", "system", "admin", "error", "client_exec", "CUSTOM"}
@@ -462,6 +468,20 @@ func TestProp_Family8_CapacityFloorAndClientEventAllowlist(t *testing.T) {
 			EventType: et, Module: "test", Action: "probe",
 		}); err == nil {
 			t.Fatalf("trial=%d RecordClientEvent(%q) bypassed allowlist", trial, et)
+		}
+	}
+	// Verify valid capacity update & allowlisted client events succeed against the real logging system.
+	if err := dataSvc.SetLogCapacity("", 2<<20); err != nil {
+		t.Fatalf("valid SetLogCapacity(2MB) failed: %v", err)
+	}
+	if got := logs.CapacityLimit(); got != 2<<20 {
+		t.Fatalf("logs.CapacityLimit() = %d, want %d", got, 2<<20)
+	}
+	for _, okType := range []string{"client_error", "ui_action", "operation_feedback"} {
+		if err := dataSvc.RecordClientEvent(ClientEventInput{
+			EventType: okType, Module: "test", Action: "probe", Message: "ok",
+		}); err != nil {
+			t.Fatalf("valid RecordClientEvent(%q) failed: %v", okType, err)
 		}
 	}
 }

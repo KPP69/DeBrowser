@@ -5,7 +5,7 @@ import { useAppStore } from "../stores/useAppStore";
 import { useInstancesData } from "../hooks/useInstancesData";
 import { useKeyedAction } from "../hooks/useAsyncAction";
 import { useProfilePicker } from "../hooks/useProfilePicker";
-import { notifyError, notifySuccess } from "../stores/useNotificationStore";
+import { notifyError, notifySuccess, notifyWarning } from "../stores/useNotificationStore";
 import { notifyBatchResult } from "../lib/batchNotifications";
 import { newOperationId, recordOperationFeedback } from "../lib/operations";
 import { errText } from "../lib/errors";
@@ -140,8 +140,8 @@ export default function InstancesPage() {
             recordOperationFeedback(opId, true, `实例已创建：${created.name}`, "浏览器实例", action);
             savedId = created.id;
           }
-          const currentNodeID = proxyBindings.find((b) => b.instanceId === savedId)?.nodeId ?? "";
-          if (savedId && values.proxyNodeId !== currentNodeID) {
+          const initialNodeID = values.id ? formInitial.proxyNodeId : "";
+          if (savedId && values.proxyNodeId !== initialNodeID) {
             const bindOpId = newOperationId();
             try {
               if (values.proxyNodeId === "") await ProxyService.ClearBinding(bindOpId, savedId);
@@ -162,7 +162,7 @@ export default function InstancesPage() {
           recordOperationFeedback(opId, false, `保存实例失败：${message}`, "浏览器实例", action);
         }
       },
-      { conflictRowId: values.id },
+      { conflictRowId: values.id, onConflict: () => notifyWarning("该实例正在执行操作，请稍后再试", { important: true }) },
     );
   };
 
@@ -215,7 +215,7 @@ export default function InstancesPage() {
           recordOperationFeedback(opId, false, message, "浏览器实例", action);
         }
       },
-      { conflictRowId: instance.id },
+      { conflictRowId: instance.id, onConflict: () => notifyWarning("该实例正在执行操作，请稍后再试", { important: true }) },
     );
   };
 

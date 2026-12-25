@@ -63,7 +63,10 @@ export function useDialogBehavior(
         // child popover (e.g. ProxyNodePicker) is open above it.
         if (!isTopDialog()) return;
         const list = focusables();
-        if (list.length === 0) return;
+        if (list.length === 0) {
+          e.preventDefault();
+          return;
+        }
         const firstEl = list[0];
         const lastEl = list[list.length - 1];
         if (!panel.contains(document.activeElement)) {

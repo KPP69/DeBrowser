@@ -139,7 +139,7 @@ export interface KeyedActionState {
   runPageLock: <T>(
     key: PageLockKey,
     fn: () => Promise<T>,
-    options?: { conflictRowId?: string },
+    options?: { conflictRowId?: string; onConflict?: () => void },
   ) => Promise<T | undefined>;
   runRowAction: (
     rowId: string,
@@ -174,10 +174,14 @@ export function useKeyedAction(): KeyedActionState {
     async <T,>(
       key: PageLockKey,
       fn: () => Promise<T>,
-      options?: { conflictRowId?: string },
+      options?: { conflictRowId?: string; onConflict?: () => void },
     ): Promise<T | undefined> => {
-      if (pageLockRef.current !== null) return undefined;
+      if (pageLockRef.current !== null) {
+        options?.onConflict?.();
+        return undefined;
+      }
       if (options?.conflictRowId && actingRef.current.has(options.conflictRowId)) {
+        options?.onConflict?.();
         return undefined;
       }
       pageLockRef.current = key;

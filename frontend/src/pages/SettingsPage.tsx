@@ -227,6 +227,8 @@ export default function SettingsPage() {
                   共 <span className="font-mono tabular-nums">{view.instanceCount}</span> 个实例 ·{" "}
                   <span className="font-mono tabular-nums">{formatBytes(view.profilesBytes)}</span>
                 </>
+              ) : loadError ? (
+                "—"
               ) : (
                 "加载中…"
               )}
@@ -249,6 +251,8 @@ export default function SettingsPage() {
                 <>
                   数据库 <span className="font-mono tabular-nums">{formatBytes(view.databaseBytes)}</span>
                 </>
+              ) : loadError ? (
+                "—"
               ) : (
                 "加载中…"
               )}
@@ -273,6 +277,8 @@ export default function SettingsPage() {
                     <span className="font-mono tabular-nums">{formatBytes(view.logUsedBytes)}</span> /{" "}
                     <span className="font-mono tabular-nums">{formatCapacity(view.logCapacityLimitBytes)}</span>
                   </>
+                ) : loadError ? (
+                  "—"
                 ) : (
                   "加载中…"
                 )}
@@ -306,7 +312,7 @@ export default function SettingsPage() {
             <span className="w-40 shrink-0 text-(--text-main)">程序目录</span>
             <span className="min-w-0 flex-1 text-(--text-dim)">
               {appName}{" "}
-              {appVersion ? <span className="font-mono tabular-nums">v{appVersion}</span> : "加载中…"}
+              {appVersion ? <span className="font-mono tabular-nums">v{appVersion}</span> : loadError ? "—" : "加载中…"}
             </span>
             <Button
               variant="secondary"

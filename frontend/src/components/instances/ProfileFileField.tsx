@@ -85,7 +85,7 @@ export default function ProfileFileField({
           {editingActive && (
             <p className="mt-2 text-xs text-(--text-faint)">
               {editing.status === "unknown"
-                ? "实例运行状态无法确认时，不能更换实例文件；实例名称与内核可以修改。"
+                ? "实例运行状态无法确认时，不能更换内核或实例文件；仅可修改实例名称。"
                 : "实例运行中，不能更换内核或实例文件。"}
             </p>
           )}

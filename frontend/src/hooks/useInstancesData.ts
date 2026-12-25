@@ -46,7 +46,8 @@ export function useInstancesData(): InstancesData {
   const [loading, setLoading] = useState(true);
   const [proxyNodes, setProxyNodes] = useState<NodeView[]>([]);
   const [proxyBindings, setProxyBindings] = useState<BindingView[]>([]);
-  const [proxyError, setProxyError] = useState<string | null>(null);
+  const [nodesError, setNodesError] = useState<string | null>(null);
+  const [bindingsError, setBindingsError] = useState<string | null>(null);
   // Independent per-domain sequence guards: background polling (instances/bindings)
   // must never cancel or starve full-load-only fetches (browsers/proxyNodes), and
   // any latest instances request clearing loading prevents stuck loading state.
@@ -146,12 +147,12 @@ export function useInstancesData(): InstancesData {
 
     const loadProxy = (async () => {
       const [ndsRes, bdsRes] = await Promise.allSettled([ProxyService.ListNodes(), ProxyService.ListBindings()]);
-      const errs: string[] = [];
       if (nodesGuard.isCurrent(nSeq)) {
         if (ndsRes.status === "fulfilled") {
           setProxyNodes(ndsRes.value ?? []);
+          setNodesError(null);
         } else {
-          errs.push(`代理节点加载失败：${errText(ndsRes.reason)}`);
+          setNodesError(`代理节点加载失败：${errText(ndsRes.reason)}`);
         }
       }
       if (bindingsGuard.isCurrent(bdSeq)) {
@@ -159,12 +160,10 @@ export function useInstancesData(): InstancesData {
           const nextBindings = bdsRes.value ?? [];
           lastBindingsJSON.current = JSON.stringify(nextBindings);
           setProxyBindings(nextBindings);
+          setBindingsError(null);
         } else {
-          errs.push(`代理绑定加载失败：${errText(bdsRes.reason)}`);
+          setBindingsError(`代理绑定加载失败：${errText(bdsRes.reason)}`);
         }
-      }
-      if (nodesGuard.isCurrent(nSeq) || bindingsGuard.isCurrent(bdSeq)) {
-        setProxyError(errs.length > 0 ? errs.join("；") : null);
       }
     })();
 
@@ -179,6 +178,10 @@ export function useInstancesData(): InstancesData {
     void refreshInstances();
   }, [refreshInstances]);
 
+  const proxyError = useMemo(() => {
+    const errs = [nodesError, bindingsError].filter((e): e is string => e !== null);
+    return errs.length > 0 ? errs.join("；") : null;
+  }, [nodesError, bindingsError]);
   const displayInstances = useMemo(() => sortInstancesByName(instances), [instances]);
   const kernelLabels = useMemo(() => kernelOptionLabels(browsers), [browsers]);
   const appPage = useAppStore((state) => state.page);

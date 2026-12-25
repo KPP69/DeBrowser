@@ -10,7 +10,7 @@ import {
   type SourceView,
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { Instance } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
-import { notifyError } from "../stores/useNotificationStore";
+import { notifyError, notifyWarning } from "../stores/useNotificationStore";
 import { runOperation } from "../lib/operations";
 import { useAppStore } from "../stores/useAppStore";
 import { AppEvents, subscribeEvent } from "../lib/events";
@@ -52,7 +52,7 @@ export default function ProxyConfigPage() {
   const testGuard = useRef(createSeqGuard()).current;
   const nodesRef = useRef<NodeView[]>([]);
   const testing = action.busyKey === "test";
-  const busy: string | null = coreStarting || coreStopping ? "core" : (testing ? null : action.busyKey);
+  const busy: string | null = coreStarting || coreStopping ? "core" : action.busyKey;
 
   const reload = useCallback(async (): Promise<string | null> => {
     const seq = reloadGuard.next();
@@ -103,7 +103,7 @@ export default function ProxyConfigPage() {
     void reload().then((msg) => { if (msg) notifyError(`加载代理配置失败：${msg}`); });
   }, [reload]);
 
-  usePageRefresh("proxyconfig", reload);
+  usePageRefresh("proxyconfig", reloadWithNotify);
   useEffect(() => { reloadWithNotify(); }, [reloadWithNotify]);
   useEffect(() => () => { reloadGuard.invalidate(); statusGuard.invalidate(); testGuard.invalidate(); }, [reloadGuard, statusGuard, testGuard]);
 
@@ -134,7 +134,10 @@ export default function ProxyConfigPage() {
   const hasCoreBusy = () => coreStartingRef.current || coreStoppingRef.current || coreInFlightRef.current > 0;
 
   const run = async (key: string, act: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string, important?: boolean) => {
-    if (hasCoreBusy()) return;
+    if (hasCoreBusy()) {
+      notifyWarning("代理核心正在切换状态，请稍后再试", { important: true });
+      return;
+    }
     await action.run(
       key,
       {
@@ -262,7 +265,7 @@ export default function ProxyConfigPage() {
 
   const startingNow = isCoreStarting(status, coreStarting);
   const coreMeta = coreToggleMeta(status, coreStarting);
-  const coreToggleDisabled = isCoreToggleDisabled(busy, status, coreStarting, coreStopping) || testing;
+  const coreToggleDisabled = isCoreToggleDisabled(busy, status, coreStarting, coreStopping);
   const coreLoading = busy === "core" && (!startingNow || coreStopping);
   const statusDisplay = describeCoreStatus(status, coreStarting);
 
@@ -279,7 +282,7 @@ export default function ProxyConfigPage() {
           {!coreLoading && (coreMeta.isStop ? <Square size={14} /> : <Play size={14} />)}
           {coreMeta.buttonLabel}
         </Button>
-        <Button variant="secondary" size="md" disabled={busy !== null || testing} onClick={() => setAddOpen(true)}>
+        <Button variant="secondary" size="md" disabled={busy !== null} onClick={() => setAddOpen(true)}>
           <Plus size={14} /> 添加
         </Button>
         <StatusBadge
@@ -310,12 +313,12 @@ export default function ProxyConfigPage() {
         />
       ) : (
         <>
-          <SourceCard sources={sources} disabled={busy !== null || testing} onRefresh={updateSource} onRequestDelete={setConfirmDeleteSource} />
+          <SourceCard sources={sources} disabled={busy !== null} onRefresh={updateSource} onRequestDelete={setConfirmDeleteSource} />
           <BindingCard
             nodes={nodes}
             testResults={testResults}
             testing={testing}
-            disabled={busy !== null || testing}
+            disabled={busy !== null}
             onTest={() => void runTest()}
             instances={instances}
             bindingByInstance={bindingByInstance}
@@ -325,22 +328,21 @@ export default function ProxyConfigPage() {
       )}
 
       {addOpen && (
-        <AddSourceDialog open busy={busy !== null || testing} submitting={busy === "add"} onClose={() => setAddOpen(false)} onSubmit={submitAdd} />
+        <AddSourceDialog open busy={busy !== null} submitting={busy === "add"} onClose={() => setAddOpen(false)} onSubmit={submitAdd} />
       )}
 
       <DeleteSourceDialog
         source={confirmDeleteSource}
-        busy={busy !== null || testing}
-        onCancel={() => setConfirmDeleteSource(null)}
+        busy={busy !== null}
+        onCancel={() => { if (busy === null) setConfirmDeleteSource(null); }}
         onConfirm={(src) => {
-          setConfirmDeleteSource(null);
           void run(
             `delete-${src.id}`,
             "proxy.source_delete",
             `代理配置「${src.name}」已删除`,
             async (opId) => { await ProxyService.DeleteSource(opId, src.id); },
             `删除代理配置「${src.name}」失败：`,
-          );
+          ).finally(() => setConfirmDeleteSource(null));
         }}
       />
     </PageShell>

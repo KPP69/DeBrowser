@@ -4,7 +4,7 @@ import { Modal, ModalFooter } from "../Modal";
 import ProxyNodePicker from "../ProxyNodePicker";
 import { inputCls, labelCls } from "../../lib/uiStyles";
 import ProfileFileField from "./ProfileFileField";
-import { kernelOptionLabels } from "../../pages/instancesLogic";
+import { ACTIVE_STATUSES, kernelOptionLabels } from "../../pages/instancesLogic";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import type { BindingView, BrowserView, NodeView } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 
@@ -81,7 +81,7 @@ export default function InstanceFormDialog({
   }, [appliedProfileName]);
 
   const kernelLabels = useMemo(() => kernelOptionLabels(browsers), [browsers]);
-  const editingRunning = editing ? ["running", "starting", "stopping"].includes(editing.status) : false;
+  const editingRunning = editing ? ACTIVE_STATUSES.has(editing.status) : false;
 
   const submit = async () => {
     if (busy) return;

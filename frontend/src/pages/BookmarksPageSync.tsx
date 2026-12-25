@@ -141,6 +141,7 @@ function SyncBookmarksTab(props: {
   const { onCheckingChange } = props;
   useEffect(() => {
     onCheckingChange(gateAction.busy);
+    return () => onCheckingChange(false);
   }, [gateAction.busy, onCheckingChange]);
 
   useEffect(() => {
