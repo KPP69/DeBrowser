@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createExclusiveGuard } from "../src/lib/seqGuard.ts";
+import { createExclusiveGuard, createLayerStack } from "../src/lib/seqGuard.ts";
 
 test("createExclusiveGuard: rejected concurrent tryBegin never invalidates active seq", () => {
   const g = createExclusiveGuard();
@@ -38,4 +38,35 @@ test("createExclusiveGuard: invalidate cancels active seq and stale end cannot u
   assert.equal(g.isCurrent(seq2), true);
   g.end(seq2);
   assert.equal(g.isBusy(), false);
+});
+
+test("createLayerStack: typed dialog vs popover distinguishes isTop from isTopOfKind", () => {
+  const stack = createLayerStack();
+  const modalA = {};
+  const popover = {};
+  const modalB = {};
+
+  stack.push(modalA, "dialog");
+  assert.equal(stack.isTop(modalA), true);
+  assert.equal(stack.isTopOfKind(modalA, "dialog"), true);
+
+  // Pushing a popover leaves modalA as top dialog while popover is overall top.
+  stack.push(popover, "popover");
+  assert.equal(stack.isTop(popover), true);
+  assert.equal(stack.isTop(modalA), false);
+  assert.equal(stack.isTopOfKind(modalA, "dialog"), true);
+  assert.equal(stack.isTopOfKind(popover, "popover"), true);
+
+  // Pushing a second dialog makes modalB both overall top and top dialog.
+  stack.push(modalB, "dialog");
+  assert.equal(stack.isTop(modalB), true);
+  assert.equal(stack.isTopOfKind(modalB, "dialog"), true);
+  assert.equal(stack.isTopOfKind(modalA, "dialog"), false);
+
+  stack.remove(modalB);
+  stack.remove(popover);
+  assert.equal(stack.isTop(modalA), true);
+  assert.equal(stack.isTopOfKind(modalA, "dialog"), true);
+  stack.remove(modalA);
+  assert.equal(stack.size(), 0);
 });

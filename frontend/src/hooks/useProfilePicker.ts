@@ -36,6 +36,8 @@ export function useProfilePicker(formOpen: boolean): ProfilePicker {
       reqGuard.invalidate();
       setProfilePicker(null);
       setPickerBusy(false);
+      setAppliedProfileName(null);
+      setProfileNote(null);
     }
   }, [formOpen, reqGuard]);
   useEffect(() => () => reqGuard.invalidate(), [reqGuard]);

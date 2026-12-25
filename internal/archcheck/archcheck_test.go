@@ -2662,14 +2662,58 @@ func TestFrontendEventsMatchBackend(t *testing.T) {
 			t.Errorf("backend typed event service.%s (%q) missing export const in frontend/bindings/events/index.ts", constName, evName)
 			continue
 		}
-		reAppSub := regexp.MustCompile(`Events\.On\(\s*` + regexp.QuoteMeta(ident) + `\s*,`)
+		reAppSub := regexp.MustCompile(`(?:Events\.On|subscribeTypedEvent)\(\s*` + regexp.QuoteMeta(ident) + `\s*,`)
 		if !reAppSub.Match(appTSXBytes) {
-			t.Errorf("typed event %s (%q) from frontend/bindings/events/index.ts not subscribed via Events.On in frontend/src/App.tsx", ident, evName)
+			t.Errorf("typed event %s (%q) from frontend/bindings/events/index.ts not subscribed via Events.On or subscribeTypedEvent in frontend/src/App.tsx", ident, evName)
 		}
 	}
 	for evName, ident := range bindingExports {
 		if !emittedTypedEvents[evName] {
 			t.Errorf("exported typed event %s (%q) in frontend/bindings/events/index.ts has no matching Event.Emit(service.*) in internal/app/app.go", ident, evName)
 		}
+	}
+}
+
+// TestFrontendLogCapacityBoundsMatchBackend locks the custom log capacity min/max
+// constants in frontend/src/pages/SettingsPage.tsx to internal/logging/capacity.go.
+func TestFrontendLogCapacityBoundsMatchBackend(t *testing.T) {
+	root := repoRoot(t)
+	capBytes, err := os.ReadFile(filepath.Join(root, "internal", "logging", "capacity.go"))
+	if err != nil {
+		t.Fatalf("read internal/logging/capacity.go: %v", err)
+	}
+	settingsBytes, err := os.ReadFile(filepath.Join(root, "frontend", "src", "pages", "SettingsPage.tsx"))
+	if err != nil {
+		t.Fatalf("read frontend/src/pages/SettingsPage.tsx: %v", err)
+	}
+	reMinGo := regexp.MustCompile(`const\s+MinCapacityBytes\s+int64\s*=\s*(\d+)\s*<<\s*20`)
+	reMaxGo := regexp.MustCompile(`const\s+MaxCapacityBytes\s+int64\s*=\s*(\d+)\s*<<\s*30`)
+	minGoM := reMinGo.FindSubmatch(capBytes)
+	maxGoM := reMaxGo.FindSubmatch(capBytes)
+	if minGoM == nil || maxGoM == nil {
+		t.Fatalf("could not parse MinCapacityBytes/MaxCapacityBytes in internal/logging/capacity.go")
+	}
+	wantMinMB, _ := strconv.Atoi(string(minGoM[1]))
+	wantMaxGB, _ := strconv.Atoi(string(maxGoM[1]))
+	wantMaxMB := wantMaxGB * 1024
+
+	reMinFE := regexp.MustCompile(`export\s+const\s+MIN_LOG_CAPACITY_MB\s*=\s*(\d+)`)
+	reMaxFE := regexp.MustCompile(`export\s+const\s+MAX_LOG_CAPACITY_MB\s*=\s*(\d+)(?:\s*\*\s*(\d+))?`)
+	minFEM := reMinFE.FindSubmatch(settingsBytes)
+	maxFEM := reMaxFE.FindSubmatch(settingsBytes)
+	if minFEM == nil || maxFEM == nil {
+		t.Fatalf("frontend/src/pages/SettingsPage.tsx must export MIN_LOG_CAPACITY_MB and MAX_LOG_CAPACITY_MB")
+	}
+	gotMinMB, _ := strconv.Atoi(string(minFEM[1]))
+	gotMaxMB, _ := strconv.Atoi(string(maxFEM[1]))
+	if len(maxFEM[2]) > 0 {
+		mul, _ := strconv.Atoi(string(maxFEM[2]))
+		gotMaxMB *= mul
+	}
+	if gotMinMB != wantMinMB {
+		t.Errorf("SettingsPage MIN_LOG_CAPACITY_MB = %d, backend MinCapacityBytes = %d MB", gotMinMB, wantMinMB)
+	}
+	if gotMaxMB != wantMaxMB {
+		t.Errorf("SettingsPage MAX_LOG_CAPACITY_MB = %d, backend MaxCapacityBytes = %d MB (%d GB)", gotMaxMB, wantMaxMB, wantMaxGB)
 	}
 }

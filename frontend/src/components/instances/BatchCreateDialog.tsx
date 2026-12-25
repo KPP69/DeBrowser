@@ -44,6 +44,7 @@ export default function BatchCreateDialog({
   return (
     <Modal
       open
+      busy={busy}
       title="批量创建实例"
       onClose={onClose}
       onSubmit={onSubmit}

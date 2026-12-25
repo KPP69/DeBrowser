@@ -28,6 +28,7 @@ export interface InstancesData {
   browsersError: string | null;
   proxyNodes: NodeView[];
   proxyBindings: BindingView[];
+  proxyError: string | null;
   loading: boolean;
   pollPaused: boolean;
   load: () => void;
@@ -45,6 +46,7 @@ export function useInstancesData(): InstancesData {
   const [loading, setLoading] = useState(true);
   const [proxyNodes, setProxyNodes] = useState<NodeView[]>([]);
   const [proxyBindings, setProxyBindings] = useState<BindingView[]>([]);
+  const [proxyError, setProxyError] = useState<string | null>(null);
   // Independent per-domain sequence guards: background polling (instances/bindings)
   // must never cancel or starve full-load-only fetches (browsers/proxyNodes), and
   // any latest instances request clearing loading prevents stuck loading state.
@@ -60,6 +62,7 @@ export function useInstancesData(): InstancesData {
 
   const refreshInstances = useCallback(async () => {
     const seq = listGuard.next();
+    let instancesOk = false;
     try {
       const list = (await InstanceService.ListInstances()) ?? [];
       if (!listGuard.isCurrent(seq)) return;
@@ -71,14 +74,17 @@ export function useInstancesData(): InstancesData {
       setInstancesError(null);
       pollFails.current = 0;
       setPollPaused(false);
+      instancesOk = true;
     } catch {
       if (!listGuard.isCurrent(seq)) return;
       // Pause background polling after 3 consecutive failures while keeping the last known list.
       pollFails.current += 1;
       if (pollFails.current >= 3) setPollPaused(true);
+      return;
     } finally {
       if (listGuard.isCurrent(seq)) setLoading(false);
     }
+    if (!instancesOk) return;
     const bdSeq = bindingsGuard.next();
     try {
       const bds = (await ProxyService.ListBindings()) ?? [];
@@ -110,6 +116,8 @@ export function useInstancesData(): InstancesData {
           lastListJSON.current = JSON.stringify(nextList);
           setInstances(nextList);
           setInstancesError(null);
+          pollFails.current = 0;
+          setPollPaused(false);
         }
       } catch (err) {
         if (listGuard.isCurrent(seq)) {
@@ -131,19 +139,32 @@ export function useInstancesData(): InstancesData {
         setBrowsersLoaded(true);
       } catch (err) {
         if (!browsersGuard.isCurrent(bSeq)) return;
+        setBrowsersLoaded(false);
         setBrowsersError(errText(err));
       }
     })();
 
     const loadProxy = (async () => {
       const [ndsRes, bdsRes] = await Promise.allSettled([ProxyService.ListNodes(), ProxyService.ListBindings()]);
-      if (ndsRes.status === "fulfilled" && nodesGuard.isCurrent(nSeq)) {
-        setProxyNodes(ndsRes.value ?? []);
+      const errs: string[] = [];
+      if (nodesGuard.isCurrent(nSeq)) {
+        if (ndsRes.status === "fulfilled") {
+          setProxyNodes(ndsRes.value ?? []);
+        } else {
+          errs.push(`代理节点加载失败：${errText(ndsRes.reason)}`);
+        }
       }
-      if (bdsRes.status === "fulfilled" && bindingsGuard.isCurrent(bdSeq)) {
-        const nextBindings = bdsRes.value ?? [];
-        lastBindingsJSON.current = JSON.stringify(nextBindings);
-        setProxyBindings(nextBindings);
+      if (bindingsGuard.isCurrent(bdSeq)) {
+        if (bdsRes.status === "fulfilled") {
+          const nextBindings = bdsRes.value ?? [];
+          lastBindingsJSON.current = JSON.stringify(nextBindings);
+          setProxyBindings(nextBindings);
+        } else {
+          errs.push(`代理绑定加载失败：${errText(bdsRes.reason)}`);
+        }
+      }
+      if (nodesGuard.isCurrent(nSeq) || bindingsGuard.isCurrent(bdSeq)) {
+        setProxyError(errs.length > 0 ? errs.join("；") : null);
       }
     })();
 
@@ -187,6 +208,7 @@ export function useInstancesData(): InstancesData {
     browsersError,
     proxyNodes,
     proxyBindings,
+    proxyError,
     loading,
     pollPaused,
     load,

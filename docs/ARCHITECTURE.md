@@ -126,6 +126,7 @@ DeBrowser 采用模块化单体：单个 Go 二进制内嵌 React 前端，通�
 
 全站通用控件收口于 `frontend/src/components/ui/`（原语清单与本文档由 `internal/archcheck` 保持同步）：
 
+- `AlertBanner.tsx`：统一的告警横幅原语（危险/警告语义、图标与可选右侧重试动作）。
 - `Button.tsx`：统一按钮尺寸、禁用态与语义变体（常规、柔和高亮、柔和危险、图标按钮及弹窗专用实心主/危按钮）。
 - `PageShell.tsx`：双变体（`workspace` / `standard`，含 `scrollable`）一级页面外壳与 `SurfaceCard` 卡片容器。
 - `SegmentedControl.tsx`：分段切换控件。

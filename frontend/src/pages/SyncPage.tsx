@@ -115,7 +115,7 @@ export default function SyncPage() {
         const list = ms ?? [];
         setMonitors(list);
         setMonitorsError(null);
-        setMonitorId((cur) => (list.some((m) => m.id === cur) ? cur : (list.find((m) => m.primary)?.id ?? cur)));
+        setMonitorId((cur) => (list.some((m) => m.id === cur) ? cur : (list.find((m) => m.primary)?.id ?? list[0]?.id ?? 0)));
       })
       .catch((err: unknown) => {
         if (!monitorsGuard.isCurrent(seq)) return;
@@ -180,6 +180,7 @@ export default function SyncPage() {
   };
 
   const arrangeIds = [...(selection.masterId ? [selection.masterId] : []), ...selection.followerIds];
+  const hasValidMonitor = monitors.length > 0 && monitors.some((m) => m.id === monitorId);
 
   return (
     <PageShell variant="standard">
@@ -229,7 +230,7 @@ export default function SyncPage() {
           <Button
             variant="secondary"
             size="md"
-            disabled={busy || arrangeIds.length === 0}
+            disabled={busy || arrangeIds.length === 0 || !hasValidMonitor}
             onClick={() => void run("arrange", (op) => SyncService.ArrangeSyncWindows(op, arrangeIds, monitorId), "窗口已排列")}
           >
             <AppWindow size={14} /> 排列窗口

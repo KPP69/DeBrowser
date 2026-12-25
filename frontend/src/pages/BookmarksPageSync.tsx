@@ -7,10 +7,11 @@ import {
   type BookmarkSearchResult,
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { BookmarkNode, Instance } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
-import { newOperationId, runOperation, type OperationOutcome } from "../lib/operations";
+import { newOperationId, type OperationOutcome } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { isImeComposing } from "../lib/ime";
-import { createExclusiveGuard, createSeqGuard, toggleSet } from "../lib/seqGuard";
+import { createSeqGuard, toggleSet } from "../lib/seqGuard";
+import { useExclusiveAction } from "../hooks/useAsyncAction";
 import { inputCls } from "../lib/uiStyles";
 import { ConfirmDialog, DialogLayer } from "../components/Modal";
 import { Button, ErrorState, SegmentedControl, type SegmentedOption } from "../components/ui";
@@ -43,8 +44,9 @@ const SYNC_SUMMARY: Record<string, string> = {
 // 同步弹窗：书签分发 + 跨实例聚合编辑/删除（只查已确认停止且可读的实例，不暴露实例明细）。
 export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; onClose: () => void }) {
   const [tab, setTab] = useState<SyncTab>("bookmarks");
-  const [busy, setBusy] = useState(false);
+  const action = useExclusiveAction();
   const [checking, setChecking] = useState(false);
+  const busy = action.busy;
   const effectiveBusy = busy || checking;
   const [instances, setInstances] = useState<Instance[]>([]);
   const [instancesLoading, setInstancesLoading] = useState(true);
@@ -72,23 +74,11 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
     return () => loadGuard.invalidate();
   }, [loadInstances, loadGuard]);
 
-  const runGuard = useRef(createExclusiveGuard()).current;
-  useEffect(() => () => runGuard.invalidate(), [runGuard]);
-  const run: RunFn = async (action, fn) => {
-    const seq = runGuard.tryBegin();
-    if (seq === null) return false;
-    try {
-      return await runOperation(
-        { module: "书签管理", action, recordVoid: true, onStart: () => setBusy(true), onFinally: () => setBusy(false) },
-        fn,
-      );
-    } finally {
-      runGuard.end(seq);
-    }
-  };
+  const run: RunFn = (act, fn) =>
+    action.run(act, { module: "书签管理", action: act, recordVoid: true }, fn);
 
   return (
-    <DialogLayer open onClose={() => { if (!effectiveBusy) onClose(); }}>
+    <DialogLayer open busy={effectiveBusy} onClose={onClose}>
       <div role="dialog" aria-modal="true" aria-label="同步" className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl">
         <div className="flex items-center gap-2">
           <h3 className="text-base font-semibold">同步</h3>
@@ -147,11 +137,11 @@ function SyncBookmarksTab(props: {
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const [syncGate, setSyncGate] = useState<{ stage: "confirm" | "closing"; running: InstanceStatusLike[] } | null>(null);
-  const closingRef = useRef(false);
-  const checkingRef = useRef(false);
-  const checkGuard = useRef(createSeqGuard()).current;
-
-  useEffect(() => () => checkGuard.invalidate(), [checkGuard]);
+  const gateAction = useExclusiveAction<"check" | "close">();
+  const { onCheckingChange } = props;
+  useEffect(() => {
+    onCheckingChange(gateAction.busy);
+  }, [gateAction.busy, onCheckingChange]);
 
   useEffect(() => {
     const validIds = new Set(props.nodes.map((n) => n.id));
@@ -204,84 +194,84 @@ function SyncBookmarksTab(props: {
   };
 
   const handleStartSync = async () => {
-    if (checkingRef.current || props.busy || props.checking) return;
-    checkingRef.current = true;
-    const seq = checkGuard.next();
-    props.onCheckingChange(true);
-    try {
-      const fresh = (await InstanceService.ListInstances()) ?? [];
-      if (!checkGuard.isCurrent(seq)) return;
-      props.onInstancesUpdated(fresh);
-      const freshIds = new Set(fresh.map((i) => i.id));
-      const prunedInstSelected = new Set([...instSelected].filter((id) => freshIds.has(id)));
-      if (prunedInstSelected.size !== instSelected.size) {
-        setInstSelected(prunedInstSelected);
-      }
-      if (prunedInstSelected.size === 0) {
-        notifyError("所选实例已不存在，请重新选择后再同步。", { important: true });
-        return;
-      }
-      const check = checkSelectedSyncInstances(fresh, prunedInstSelected);
-      if (check.kind === "blocked") {
-        notifyError(`以下所选实例状态无法确认停止：${check.unknown.map((i) => i.name).join("、")}，请先在「浏览器实例」页面处理后再试。`, { important: true });
-        return;
-      }
-      if (check.kind === "confirm") {
-        setSyncGate({ stage: "confirm", running: check.running });
-        return;
-      }
-      await executeSync(prunedInstSelected);
-    } catch (err) {
-      if (!checkGuard.isCurrent(seq)) return;
-      notifyError("检查所选实例状态失败：" + errText(err), { important: true });
-    } finally {
-      checkingRef.current = false;
-      if (checkGuard.isCurrent(seq)) props.onCheckingChange(false);
-    }
+    if (props.busy || props.checking) return;
+    await gateAction.runCustom(
+      "check",
+      async (isCurrent) => {
+        try {
+          const fresh = (await InstanceService.ListInstances()) ?? [];
+          if (!isCurrent()) return;
+          props.onInstancesUpdated(fresh);
+          const freshIds = new Set(fresh.map((i) => i.id));
+          const prunedInstSelected = new Set([...instSelected].filter((id) => freshIds.has(id)));
+          if (prunedInstSelected.size !== instSelected.size) {
+            setInstSelected(prunedInstSelected);
+          }
+          if (prunedInstSelected.size === 0) {
+            notifyError("所选实例已不存在，请重新选择后再同步。", { important: true });
+            return;
+          }
+          const check = checkSelectedSyncInstances(fresh, prunedInstSelected);
+          if (check.kind === "blocked") {
+            notifyError(`以下所选实例状态无法确认停止：${check.unknown.map((i) => i.name).join("、")}，请先在「浏览器实例」页面处理后再试。`, { important: true });
+            return;
+          }
+          if (check.kind === "confirm") {
+            setSyncGate({ stage: "confirm", running: check.running });
+            return;
+          }
+          await executeSync(prunedInstSelected);
+        } catch (err) {
+          if (!isCurrent()) return;
+          notifyError("检查所选实例状态失败：" + errText(err), { important: true });
+        }
+      },
+      undefined,
+    );
   };
 
   const closeSelectedThenSync = async () => {
-    if (!syncGate || closingRef.current) return;
-    closingRef.current = true;
-    const seq = checkGuard.next();
-    props.onCheckingChange(true);
+    if (!syncGate) return;
     const targets = syncGate.running;
-    setSyncGate({ stage: "closing", running: targets });
-    try {
-      const opId = newOperationId();
-      await Promise.allSettled(targets.map((inst) => InstanceService.StopInstance(opId, inst.id)));
-      if (!checkGuard.isCurrent(seq)) return;
-      const fresh = (await InstanceService.ListInstances()) ?? [];
-      if (!checkGuard.isCurrent(seq)) return;
-      props.onInstancesUpdated(fresh);
-      const freshIds = new Set(fresh.map((i) => i.id));
-      const prunedInstSelected = new Set([...instSelected].filter((id) => freshIds.has(id)));
-      if (prunedInstSelected.size !== instSelected.size) {
-        setInstSelected(prunedInstSelected);
-      }
-      setSyncGate(null);
-      if (prunedInstSelected.size === 0) {
-        notifyError("所选实例已不存在，书签同步已取消。", { important: true });
-        return;
-      }
-      const recheck = checkSelectedSyncInstances(fresh, prunedInstSelected);
-      if (recheck.kind === "blocked") {
-        notifyError(`以下所选实例状态仍无法确认停止：${recheck.unknown.map((i) => i.name).join("、")}，书签同步已取消。`, { important: true });
-        return;
-      }
-      if (recheck.kind === "confirm") {
-        notifyError(`以下所选实例未能关闭：${recheck.running.map((i) => i.name).join("、")}，书签同步已取消。`, { important: true });
-        return;
-      }
-      await executeSync(prunedInstSelected);
-    } catch (err) {
-      if (!checkGuard.isCurrent(seq)) return;
-      setSyncGate(null);
-      notifyError("关闭所选实例失败：" + errText(err), { important: true });
-    } finally {
-      closingRef.current = false;
-      if (checkGuard.isCurrent(seq)) props.onCheckingChange(false);
-    }
+    await gateAction.runCustom(
+      "close",
+      async (isCurrent) => {
+        setSyncGate({ stage: "closing", running: targets });
+        try {
+          const opId = newOperationId();
+          await Promise.allSettled(targets.map((inst) => InstanceService.StopInstance(opId, inst.id)));
+          if (!isCurrent()) return;
+          const fresh = (await InstanceService.ListInstances()) ?? [];
+          if (!isCurrent()) return;
+          props.onInstancesUpdated(fresh);
+          const freshIds = new Set(fresh.map((i) => i.id));
+          const prunedInstSelected = new Set([...instSelected].filter((id) => freshIds.has(id)));
+          if (prunedInstSelected.size !== instSelected.size) {
+            setInstSelected(prunedInstSelected);
+          }
+          setSyncGate(null);
+          if (prunedInstSelected.size === 0) {
+            notifyError("所选实例已不存在，书签同步已取消。", { important: true });
+            return;
+          }
+          const recheck = checkSelectedSyncInstances(fresh, prunedInstSelected);
+          if (recheck.kind === "blocked") {
+            notifyError(`以下所选实例状态仍无法确认停止：${recheck.unknown.map((i) => i.name).join("、")}，书签同步已取消。`, { important: true });
+            return;
+          }
+          if (recheck.kind === "confirm") {
+            notifyError(`以下所选实例未能关闭：${recheck.running.map((i) => i.name).join("、")}，书签同步已取消。`, { important: true });
+            return;
+          }
+          await executeSync(prunedInstSelected);
+        } catch (err) {
+          if (!isCurrent()) return;
+          setSyncGate(null);
+          notifyError("关闭所选实例失败：" + errText(err), { important: true });
+        }
+      },
+      undefined,
+    );
   };
 
   return (
@@ -421,6 +411,11 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
 
   const applyAndRefresh = async (opId: string, apply: () => Promise<ApplySearchResult>): Promise<OperationOutcome | void> => {
     const res = await apply();
+    // 后端一次性搜索令牌在 apply() 中已消耗；无论后续结果分类或刷新是否失败，
+    // 立即清空旧搜索快照与勾选，杜绝复用已过期令牌。
+    setSearch(null);
+    setPicked(new Set());
+    setArmDelete(false);
     const verb = mode === "delete" ? "删除" : "修改";
     const resultKind = classifyApplyResult(res);
     if (resultKind === null) return { ok: true, message: "未执行任何项目", notified: true };
@@ -432,8 +427,6 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
           : `${verb}完成：处理 ${res.updatedInstances} 个实例 · 失败 ${res.failedInstances} · 跳过 ${res.skippedInstances}`;
     const detail = `处理 ${res.affectedNodes} 项 · 失败 ${res.failedNodes} 项`;
     notify(resultKind, summary, { detail, operationId: opId, important: true });
-    setPicked(new Set());
-    setArmDelete(false);
     const refreshSeq = searchGuard.next();
     try {
       const fresh = await BookmarkService.SearchInstanceBookmarks(newOperationId(), lastQueryRef.current, lastKindRef.current);
@@ -464,6 +457,8 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
             setSearch(null);
             setPicked(new Set());
             setArmDelete(false);
+            setNewName("");
+            setNewUrl("");
           }}
         />
         <label className="flex flex-1 items-center gap-1.5 rounded-md border border-(--border) bg-(--input-bg) px-2.5 py-1.5">

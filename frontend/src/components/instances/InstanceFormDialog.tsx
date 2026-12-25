@@ -117,6 +117,7 @@ export default function InstanceFormDialog({
   return (
     <Modal
       open
+      busy={busy}
       title={editing ? "编辑实例" : "新建实例"}
       onClose={onClose}
       onSubmit={() => { if (!busy) void submit(); }}

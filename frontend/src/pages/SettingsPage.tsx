@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, FolderOpen } from "lucide-react";
+import { FolderOpen } from "lucide-react";
 import {
   AppService,
   DataService,
   type DataView,
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { Modal, ModalFooter } from "../components/Modal";
-import { Button, ErrorState, PageShell, SegmentedControl, SurfaceCard } from "../components/ui";
+import { AlertBanner, Button, ErrorState, PageShell, SegmentedControl, SurfaceCard } from "../components/ui";
 import { useAppStore } from "../stores/useAppStore";
+import { useExclusiveAction } from "../hooks/useAsyncAction";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { notifyError } from "../stores/useNotificationStore";
-import { runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
 import { THEMES, type Theme } from "../lib/theme";
@@ -20,6 +20,10 @@ type DirectoryTarget = "root" | "data" | "profiles" | "logs";
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
+
+// 与后端 internal/logging/capacity.go 的 MinCapacityBytes / MaxCapacityBytes 保持严格一致。
+export const MIN_LOG_CAPACITY_MB = 1;
+export const MAX_LOG_CAPACITY_MB = 1024 * 1024; // 1024 GB
 
 const CAPACITY_PRESETS = [
   { label: "30 MB", bytes: 30 * MB },
@@ -50,17 +54,17 @@ export default function SettingsPage() {
   const status = useAppStore((state) => state.status);
   const theme = useAppStore((state) => state.theme);
   const setTheme = useAppStore((state) => state.setTheme);
-  const [savingTheme, setSavingTheme] = useState(false);
+  const themeAction = useExclusiveAction<"theme">();
+  const dirAction = useExclusiveAction<DirectoryTarget>();
+  const capAction = useExclusiveAction<"capacity">();
 
   const [view, setView] = useState<DataView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [openingDir, setOpeningDir] = useState<DirectoryTarget | null>(null);
 
   const [capacityDialog, setCapacityDialog] = useState(false);
   const [capChoice, setCapChoice] = useState<number | "custom">(100 * MB);
   const [capCustomMB, setCapCustomMB] = useState("");
   const [capError, setCapError] = useState<string | null>(null);
-  const [capSaving, setCapSaving] = useState(false);
 
   const refreshGuard = useRef(createSeqGuard()).current;
 
@@ -86,52 +90,40 @@ export default function SettingsPage() {
   }, [refresh]);
   useEffect(() => () => refreshGuard.invalidate(), [refreshGuard]);
 
-  const savingThemeRef = useRef(false);
-  const openingDirRef = useRef(false);
-  const capSavingRef = useRef(false);
-
   const changeTheme = async (next: Theme) => {
-    if (next === theme || savingThemeRef.current || savingTheme) return;
-    savingThemeRef.current = true;
+    if (next === theme || themeAction.isBusy()) return;
     const prev = theme;
-    try {
-      const ok = await runOperation(
-        {
-          module: "系统设置",
-          action: "settings.update_theme",
-          errorPrefix: "保存主题失败：",
-          recordVoid: true,
-          onStart: () => {
-            setSavingTheme(true);
-            setTheme(next);
-          },
-          onFinally: () => setSavingTheme(false),
-        },
-        async (opId) => {
-          await AppService.SaveTheme(opId, next);
-        },
-      );
-      if (!ok) setTheme(prev);
-    } finally {
-      savingThemeRef.current = false;
-    }
+    const ok = await themeAction.run(
+      "theme",
+      {
+        module: "系统设置",
+        action: "settings.update_theme",
+        errorPrefix: "保存主题失败：",
+        recordVoid: true,
+        onStart: () => setTheme(next),
+      },
+      async (opId) => {
+        await AppService.SaveTheme(opId, next);
+      },
+    );
+    if (!ok) setTheme(prev);
   };
 
   const openDirectory = useCallback(
     async (target: DirectoryTarget) => {
-      if (openingDirRef.current) return;
-      openingDirRef.current = true;
-      setOpeningDir(target);
-      try {
-        await DataService.OpenDirectory(target);
-      } catch (err: unknown) {
-        notifyError(`打开目录失败：${errText(err)}`);
-      } finally {
-        openingDirRef.current = false;
-        setOpeningDir(null);
-      }
+      await dirAction.runCustom(
+        target,
+        async () => {
+          try {
+            await DataService.OpenDirectory(target);
+          } catch (err: unknown) {
+            notifyError(`打开目录失败：${errText(err)}`);
+          }
+        },
+        undefined,
+      );
     },
-    [],
+    [dirAction],
   );
 
   const openCapacityDialog = useCallback(() => {
@@ -144,35 +136,33 @@ export default function SettingsPage() {
   }, [view]);
 
   const confirmCapacity = useCallback(() => {
-    if (capSavingRef.current || capSaving) return;
+    if (capAction.isBusy()) return;
     let bytes: number;
     if (capChoice === "custom") {
-      const mb = Number(capCustomMB);
-      if (!Number.isFinite(mb) || mb < 1) {
-        setCapError("自定义容量至少为 1 MB。");
+      const trimmed = capCustomMB.trim();
+      const mb = trimmed === "" ? Number.NaN : Number(trimmed);
+      if (!Number.isFinite(mb) || mb < MIN_LOG_CAPACITY_MB || mb > MAX_LOG_CAPACITY_MB) {
+        setCapError(`自定义容量必须在 ${MIN_LOG_CAPACITY_MB} MB 到 ${MAX_LOG_CAPACITY_MB / 1024} GB 之间。`);
         return;
       }
       bytes = Math.round(mb * MB);
+      if (!Number.isSafeInteger(bytes) || bytes < MIN_LOG_CAPACITY_MB * MB || bytes > MAX_LOG_CAPACITY_MB * MB) {
+        setCapError(`自定义容量必须在 ${MIN_LOG_CAPACITY_MB} MB 到 ${MAX_LOG_CAPACITY_MB / 1024} GB 之间。`);
+        return;
+      }
     } else {
       bytes = capChoice;
     }
-    capSavingRef.current = true;
-    void runOperation(
+    void capAction.run(
+      "capacity",
       {
         module: "系统设置",
         action: "logs.set_capacity",
         errorPrefix: "设置失败：",
-        onStart: () => {
-          setCapSaving(true);
-          setCapError(null);
-        },
+        onStart: () => setCapError(null),
         onSuccess: () => {
           setCapacityDialog(false);
           refresh();
-        },
-        onFinally: () => {
-          capSavingRef.current = false;
-          setCapSaving(false);
         },
       },
       async (opId) => {
@@ -180,11 +170,14 @@ export default function SettingsPage() {
         return `日志容量已设置为 ${formatCapacity(bytes)}。`;
       },
     );
-  }, [capChoice, capCustomMB, capSaving, refresh]);
+  }, [capAction, capChoice, capCustomMB, refresh]);
 
+  const savingTheme = themeAction.busy;
+  const openingDir = dirAction.busyKey;
+  const capSaving = capAction.busy;
   const hasCleanupErrors = view?.logHasCleanupErrors ?? false;
   const closeCapacity = () => {
-    if (!capSavingRef.current && !capSaving) setCapacityDialog(false);
+    if (!capAction.isBusy()) setCapacityDialog(false);
   };
   const usedPct =
     view && view.logCapacityLimitBytes > 0
@@ -196,13 +189,9 @@ export default function SettingsPage() {
   return (
     <PageShell variant="standard" scrollable>
       {view && view.databaseStatus !== "ok" && (
-        <div
-          role="alert"
-          className="flex items-center gap-2.5 rounded-lg border border-(--danger)/30 bg-(--danger)/10 px-4 py-3 text-sm text-(--danger)"
-        >
-          <AlertCircle size={16} className="shrink-0" />
-          <span>本地数据库状态异常（{view.databaseStatus}），请先检查数据目录读写权限或重启应用。</span>
-        </div>
+        <AlertBanner icon="circle" className="gap-2.5 px-4 py-3">
+          本地数据库状态异常（{view.databaseStatus}），请先检查数据目录读写权限或重启应用。
+        </AlertBanner>
       )}
 
       {view === null && loadError && (
@@ -335,6 +324,7 @@ export default function SettingsPage() {
       {capacityDialog && view && (
         <Modal
           open
+          busy={capSaving}
           title="日志存储容量"
           onClose={closeCapacity}
           onSubmit={confirmCapacity}
