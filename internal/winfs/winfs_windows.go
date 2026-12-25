@@ -220,7 +220,15 @@ func ProfileLocked(profileDir string) bool {
 // RenameWithRetry renames src over dst, retrying transient Windows sharing,
 // lock, and access-denied errors with bounded backoff.
 func RenameWithRetry(src, dst string) error {
-	return renameWithRetry(src, dst, os.Rename, isTransientRenameErr, defaultRenameBackoff)
+	srcExt, err := toExtendedPath(src)
+	if err != nil {
+		return err
+	}
+	dstExt, err := toExtendedPath(dst)
+	if err != nil {
+		return err
+	}
+	return renameWithRetry(srcExt, dstExt, os.Rename, isTransientRenameErr, defaultRenameBackoff)
 }
 
 // WritePrivateFileAtomic writes data to a temporary file in path's directory,
@@ -230,7 +238,10 @@ func WritePrivateFileAtomic(path string, data []byte) error {
 	if strings.TrimSpace(path) == "" {
 		return ErrInvalidPath
 	}
-	dir := filepath.Dir(path)
+	dir, err := toExtendedPath(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(dir, ".winfs-*.tmp")
 	if err != nil {
 		return fmt.Errorf("winfs: create temp file: %w", err)

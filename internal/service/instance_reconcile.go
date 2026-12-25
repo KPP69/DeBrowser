@@ -147,7 +147,7 @@ func (s *InstanceService) verifyRecordedProcess(rt model.InstanceRuntime) (verif
 	if rt.ExecutablePath == "" || info.ExecutablePath == "" {
 		return verifyUnknown, nil, 0
 	}
-	if !strings.EqualFold(filepath.Clean(info.ExecutablePath), filepath.Clean(rt.ExecutablePath)) {
+	if !sameExecutablePath(info.ExecutablePath, rt.ExecutablePath) {
 		return verifyNotOurs, nil, 0
 	}
 	if !info.HasCommandLine {
@@ -177,7 +177,25 @@ func (s *InstanceService) verifyRecordedProcess(rt model.InstanceRuntime) (verif
 // (never substring matching, so P-10 never matches P-1).
 func commandLineUsesDir(commandLine, absDir string) bool {
 	value, ok := runner.UserDataDirArg(commandLine)
-	return ok && strings.EqualFold(filepath.Clean(value), filepath.Clean(absDir))
+	return ok && winfs.SamePath(value, absDir)
+}
+
+func sameExecutablePath(a, b string) bool {
+	if winfs.SamePath(a, b) {
+		return true
+	}
+	ra, errA := winfs.ResolveFinalPath(a)
+	rb, errB := winfs.ResolveFinalPath(b)
+	if errA == nil && errB == nil {
+		return winfs.SamePath(ra, rb)
+	}
+	if errA == nil && winfs.SamePath(ra, b) {
+		return true
+	}
+	if errB == nil && winfs.SamePath(a, rb) {
+		return true
+	}
+	return false
 }
 
 func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRuntime) {

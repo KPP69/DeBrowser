@@ -98,7 +98,7 @@ func run() error {
 	// (in addition to the slog record at each call site) and
 	// returns the error unchanged.
 	failStart := func(action string, err error) error {
-		logSystem.RecordError("应用", action, err, "startup_failed", "startup", err.Error())
+		logSystem.RecordError("应用", action, err, "startup_failed", "startup", logging.ScrubErrorText(err.Error()))
 		return err
 	}
 

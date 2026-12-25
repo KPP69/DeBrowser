@@ -25,6 +25,7 @@ vars:
     ./internal/settings
     ./internal/store
     ./internal/version
+    ./internal/winfs
 
 includes:
   common: ./build/Taskfile.yml

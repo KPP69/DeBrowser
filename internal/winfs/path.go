@@ -71,9 +71,6 @@ func VerifyDirNoReparseUnder(rootDir, targetDir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("winfs: resolve target path: %w", err)
 	}
-	if !WithinDir(absRoot, absTarget) {
-		return "", fmt.Errorf("%w: %s outside %s", ErrPathEscape, absTarget, absRoot)
-	}
 
 	isReparse, err := IsReparsePoint(absRoot)
 	if err != nil {
@@ -98,16 +95,26 @@ func VerifyDirNoReparseUnder(rootDir, targetDir string) (string, error) {
 		return "", fmt.Errorf("winfs: resolve root %s: %w", absRoot, err)
 	}
 
-	if SamePath(absRoot, absTarget) {
+	matchedBase := ""
+	switch {
+	case WithinDir(resolvedRoot, absTarget):
+		matchedBase = resolvedRoot
+	case WithinDir(absRoot, absTarget):
+		matchedBase = absRoot
+	default:
+		return "", fmt.Errorf("%w: %s outside %s", ErrPathEscape, absTarget, resolvedRoot)
+	}
+
+	if SamePath(matchedBase, absTarget) {
 		return resolvedRoot, nil
 	}
-	rel, ok := relativeSubpath(absRoot, absTarget)
+	rel, ok := relativeSubpath(matchedBase, absTarget)
 	if !ok {
-		return "", fmt.Errorf("%w: %s outside %s", ErrPathEscape, absTarget, absRoot)
+		return "", fmt.Errorf("%w: %s outside %s", ErrPathEscape, absTarget, matchedBase)
 	}
 
 	parts := strings.Split(rel, string(filepath.Separator))
-	cur := absRoot
+	cur := resolvedRoot
 	deepestResolved := resolvedRoot
 	var remaining []string
 	missing := false

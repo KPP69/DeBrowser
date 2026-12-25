@@ -159,8 +159,12 @@ func TestOpenDirectoryWhitelist(t *testing.T) {
 		if err := f.svc.OpenDirectory(tc.target); err != nil {
 			t.Fatalf("OpenDirectory(%q) unexpected error: %v", tc.target, err)
 		}
-		if got := opened[len(opened)-1]; !winfs.SamePath(got, tc.want) {
-			t.Fatalf("OpenDirectory(%q) opened %q, want %q", tc.target, got, tc.want)
+		want := tc.want
+		if resolved, rerr := winfs.ResolveFinalPath(tc.want); rerr == nil {
+			want = resolved
+		}
+		if got := opened[len(opened)-1]; !winfs.SamePath(got, want) {
+			t.Fatalf("OpenDirectory(%q) opened %q, want %q", tc.target, got, want)
 		}
 	}
 	if fi, err := os.Stat(f.layout.Profiles); err != nil || !fi.IsDir() {

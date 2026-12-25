@@ -244,7 +244,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	if info.ExecutablePath == "" {
 		return abort(fmt.Errorf("无法确认浏览器进程的可执行文件，已拒绝认定启动成功"))
 	}
-	if !strings.EqualFold(filepath.Clean(info.ExecutablePath), filepath.Clean(exe)) {
+	if !sameExecutablePath(info.ExecutablePath, exe) {
 		return abort(fmt.Errorf("启动的进程与所选浏览器内核不一致"))
 	}
 	if !info.HasCommandLine {
@@ -260,7 +260,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		PID:              proc.PID(),
 		ProcessCreatedAt: proc.CreatedAt(),
 		Platform:         runtime.GOOS,
-		ExecutablePath:   exe,
+		ExecutablePath:   info.ExecutablePath,
 		UserDataDir:      inst.UserDataDir,
 		StartedAt:        time.Now().Format(time.RFC3339),
 	}

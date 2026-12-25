@@ -155,7 +155,13 @@ func (s *BrowserService) UpdateBrowserPath(operationID string, id string) (out B
 			} else if oerr != nil && !errors.Is(oerr, store.ErrNotFound) {
 				return oerr
 			}
-			return tx.UpdateExternalBrowserPath(ctx, id, name, path)
+			if err := tx.UpdateExternalBrowserPath(ctx, id, name, path); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return fmt.Errorf("浏览器内核记录不存在或已被移除")
+				}
+				return err
+			}
+			return nil
 		})
 	}
 	if s.kernelGuard != nil {
