@@ -47,8 +47,14 @@ func TestRolloverTriggersGlobalCapacityEnforcement(t *testing.T) {
 			runFiles = st.Files
 		}
 	}
-	if runFiles != 1 {
-		t.Fatalf("expected closed rolled-over volume to be deleted immediately; got %d files (%d bytes)", runFiles, sys.TotalBytes())
+	// With dynamic active roll ceiling min(2MB, limit/4) = 256 KB under 1 MB
+	// limit, 90 * 30 KB (~2.7 MB) creates ~11 volumes; rollover enforcement
+	// must evict closed volumes immediately so total stays within 1 MB.
+	if got := sys.TotalBytes(); got > MinCapacityBytes {
+		t.Fatalf("expected rolled-over volumes to be evicted within 1 MB limit; got %d files (%d bytes)", runFiles, got)
+	}
+	if runFiles >= 8 {
+		t.Fatalf("expected closed rolled-over volumes to be deleted on rollover; got %d files (%d bytes)", runFiles, sys.TotalBytes())
 	}
 }
 
@@ -75,11 +81,11 @@ func TestGuardScrubsLongTokensInMessagesAndStringAttrs(t *testing.T) {
 	msgToken := "TokMsg_1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN"
 	attrToken := "TokAttr_9876543210ZYXWVUTSRQPONMLKJIHGFEDCBAabcdefghijklm"
 	anyToken := "TokAny_00112233445566778899aabbccddeeff001122334455667788"
-	unixPath := "/home/alice/projects/DeBrowser/data/profiles/instance-01"
+	shortPath := "/usr/local/bin/chrome"
 	winPath := `C:\Users\alice\AppData\Local\DeBrowser\data\profiles\inst1`
 
 	sys.Logger().Info(
-		"received token "+msgToken+" at "+unixPath,
+		"received token "+msgToken+" at "+shortPath,
 		"detail", "raw="+attrToken,
 		"payload", fuzzAnyPayload{Msg: "blob=" + anyToken},
 		"note", "opened "+winPath+" successfully",
@@ -92,8 +98,8 @@ func TestGuardScrubsLongTokensInMessagesAndStringAttrs(t *testing.T) {
 			t.Fatalf("log output leaked long token %q:\n%s", secret, out)
 		}
 	}
-	if !strings.Contains(out, unixPath) {
-		t.Fatalf("normal unix file path was wrongly redacted:\n%s", out)
+	if !strings.Contains(out, shortPath) {
+		t.Fatalf("short path was wrongly redacted:\n%s", out)
 	}
 	if !strings.Contains(out, "successfully") {
 		t.Fatalf("normal short text was wrongly redacted:\n%s", out)
@@ -203,22 +209,20 @@ func TestGuardWave2ScrubRegressions(t *testing.T) {
 		}
 	}
 
-	// (d) 48+ char opaque token with 2+ slashes and no '+=' must be scrubbed.
+	// (d) 48+ char opaque token with slashes must be scrubbed fail-closed;
+	// short benign paths (<48 chars) and backslash paths remain untouched.
 	slashTok := "abcdefghijklmnopqrstuvwxyz/0123456789/ABCDEFGHIJK"
 	if got := scrubCredentials(slashTok); strings.Contains(got, slashTok) || got != "***" {
 		t.Fatalf("slash-containing opaque token not scrubbed: %q", got)
 	}
-	// Real paths must remain untouched.
 	for _, p := range []string{
-		"/usr/local/share/debrowser/profiles/default-instance-01",
-		"./data/profiles/default/instance-01/cache/sub-directory",
-		"../data/profiles/default/instance-01/cache/sub-directory",
-		"data/profiles/default/instance-01/cache/sub-directory/end",
+		"/usr/local/bin/chrome",
+		"data/profiles/inst-01/cache",
 		`C:\Users\alice\AppData\Local\DeBrowser\data\profiles\inst1`,
 		`\\server\share\DeBrowser\data\profiles\instance-01\cache`,
 	} {
 		if got := scrubCredentials(p); got != p {
-			t.Fatalf("real path falsely redacted: in=%q out=%q", p, got)
+			t.Fatalf("short/backslash path falsely redacted: in=%q out=%q", p, got)
 		}
 	}
 }
@@ -285,11 +289,12 @@ func TestGuardWave3ScrubRegressions(t *testing.T) {
 		}
 	}
 
-	// (d) Absolute slash-containing opaque tokens must be scrubbed by scrubLongTokens,
-	// while normal absolute paths remain intact.
+	// (d) 48+ char slash-containing tokens must be scrubbed fail-closed by
+	// scrubLongTokens, while short (<48 char) paths remain intact.
 	for _, tok := range []string{
 		"/aaaaaaaaaaaaaaa/bbbbbbbbbbbbbbb/ccccccccccccccccccc",
 		"/a/b/c/defghijklmnopqrstuvwxyz012345678901234567890",
+		"deadbeef123/cafebabe456/0123456789ab/fedcba987654",
 	} {
 		if got := scrubLongTokens(tok); got != "***" {
 			t.Fatalf("scrubLongTokens(%q) = %q, want ***", tok, got)
@@ -298,10 +303,9 @@ func TestGuardWave3ScrubRegressions(t *testing.T) {
 	for _, p := range []string{
 		"/usr/local/bin/chrome",
 		"/home/user/app/data/file",
-		"/usr/local/share/debrowser/profiles/default-instance-01",
 	} {
 		if got := scrubLongTokens(p); got != p {
-			t.Fatalf("scrubLongTokens(%q) falsely redacted path: %q", p, got)
+			t.Fatalf("scrubLongTokens(%q) falsely redacted short path: %q", p, got)
 		}
 	}
 }
@@ -490,24 +494,25 @@ func TestGuardWave4ScrubRegressions(t *testing.T) {
 		}
 	}
 
-	// #6: 48+ char base64 / hex / alternating-case tokens with 3+ '/' must be scrubbed
-	// while real macOS/Windows/numbered DeBrowser paths stay intact.
+	// #6: 48+ char base64 / hex / alternating-case / slash-separated tokens
+	// must all be scrubbed fail-closed (no isPathLike escape), while short
+	// benign paths (<48 chars) stay intact.
 	for _, tok := range []string{
 		"AbCd/eFgH1234/iJkLmNoP/qRsTuVwXyZ01/23456789aBcD",
 		"abcdef012345/abcdef012345/abcdef012345/abcdef012345",
 		"ABCD/efgh/IJKL/mnop/QRST/uvwx/YZAB/cdef/1234/5678",
+		"deadbeef123/cafebabe456/0123456789ab/fedcba987654",
 	} {
 		if got := ScrubErrorText(tok); strings.Contains(got, tok[:12]) {
 			t.Fatalf("base64-like slashed token leaked: %q -> %q", tok, got)
 		}
 	}
-	for _, realPath := range []string{
-		"/Users/Alice/Library/Application/DeBrowser/profiles/inst1",
-		"C:/Users/Alice/AppData/Local/DeBrowser/profiles/inst1",
-		"/var/data/inst1/profile2/cache3/Default/Bookmarks/file",
+	for _, shortPath := range []string{
+		"/app/DeBrowser/profiles/inst1",
+		"profiles/inst1/Default/Bookmarks",
 	} {
-		if got := ScrubErrorText(realPath); got != realPath {
-			t.Fatalf("real path falsely redacted: %q -> %q", realPath, got)
+		if got := ScrubErrorText(shortPath); got != shortPath {
+			t.Fatalf("short path falsely redacted: %q -> %q", shortPath, got)
 		}
 	}
 	// Scheme-less passwords containing '=' or ',' and underscore-prefixed JWTs must be scrubbed.

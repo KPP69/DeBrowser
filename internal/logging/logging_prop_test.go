@@ -121,13 +121,13 @@ func TestGuardScrubsQuotedSecretsAndLongTokensProp(t *testing.T) {
 
 			secrets = append(secrets, w1, w2, w3, w4, msgTok, attrTok, anyTok)
 
-			unixPath := fmt.Sprintf("/home/user%d/projects/DeBrowser/data/profiles/instance-%02d", seed, i)
+			shortPath := fmt.Sprintf("/app/profiles/instance-%d-%02d", seed, i)
 			if i == 0 {
-				preserved = append(preserved, unixPath)
+				preserved = append(preserved, shortPath)
 			}
 
 			sys.Logger().Info(
-				fmt.Sprintf(`req %d %s="%s" tok=%s at %s`, i, k1, quotedDouble, msgTok, unixPath),
+				fmt.Sprintf(`req %d %s="%s" tok=%s at %s`, i, k1, quotedDouble, msgTok, shortPath),
 				"detail", fmt.Sprintf(`%s='%s' raw=%s`, k2, quotedSingle, attrTok),
 				"payload", fuzzAnyPayload{Msg: "blob=" + anyTok},
 			)

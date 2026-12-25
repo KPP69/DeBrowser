@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,9 +19,13 @@ type Policy struct {
 	RetentionDays int
 }
 
-// maxFileBytes is the per-file volume limit: when the current file
-// would grow past it, the writer rolls over to the next volume.
+// maxFileBytes is the default per-file volume limit: when the current file
+// would grow past it, the writer rolls over to the next volume. Under smaller
+// global capacity limits, System dynamically caps each writer's roll ceiling
+// via setMaxFileBytes (see capacity.go).
 const maxFileBytes = 2 << 20 // 2 MB
+
+var readLogDir = os.ReadDir
 
 // fileEntry describes one log file of a category.
 type fileEntry struct {
@@ -40,11 +45,12 @@ type fileEntry struct {
 // open file, and never anything outside the logs directory. All
 // methods are safe for concurrent use.
 type categoryWriter struct {
-	dir     string
-	prefix  string
-	policy  Policy
-	now     func() time.Time // injectable for tests
-	pattern *regexp.Regexp
+	dir      string
+	prefix   string
+	policy   Policy
+	now      func() time.Time // injectable for tests
+	pattern  *regexp.Regexp
+	maxBytes int64 // atomic: active volume roll ceiling; defaults to maxFileBytes
 
 	mu          sync.Mutex
 	file        *os.File
@@ -69,11 +75,12 @@ func newCategoryWriter(dir, prefix string, policy Policy) (*categoryWriter, erro
 
 func newCategoryWriterAt(dir, prefix string, policy Policy, now func() time.Time) (*categoryWriter, error) {
 	w := &categoryWriter{
-		dir:     dir,
-		prefix:  prefix,
-		policy:  policy,
-		now:     now,
-		pattern: regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-(\d{4}-\d{2}-\d{2})(?:\.(\d{3,}))?\.log$`),
+		dir:      dir,
+		prefix:   prefix,
+		policy:   policy,
+		now:      now,
+		pattern:  regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-(\d{4}-\d{2}-\d{2})(?:\.(\d{3,}))?\.log$`),
+		maxBytes: maxFileBytes,
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("logging: create log directory: %w", err)
@@ -89,8 +96,22 @@ func newCategoryWriterAt(dir, prefix string, policy Policy, now func() time.Time
 	return w, nil
 }
 
+func (w *categoryWriter) setMaxFileBytes(n int64) {
+	if n <= 0 || n > maxFileBytes {
+		n = maxFileBytes
+	}
+	atomic.StoreInt64(&w.maxBytes, n)
+}
+
+func (w *categoryWriter) rollLimit() int64 {
+	if n := atomic.LoadInt64(&w.maxBytes); n > 0 {
+		return n
+	}
+	return maxFileBytes
+}
+
 func (w *categoryWriter) scanLocked() []fileEntry {
-	entries, err := os.ReadDir(w.dir)
+	entries, err := readLogDir(w.dir)
 	if err != nil {
 		return nil
 	}
@@ -218,7 +239,7 @@ func (w *categoryWriter) writeInternal(p []byte) (int, error, func()) {
 		}
 	}
 	today := dayOf(w.now())
-	needRoll := !w.curDate.Equal(today) || (w.curSize > 0 && w.curSize+int64(len(p)) > maxFileBytes)
+	needRoll := !w.curDate.Equal(today) || (w.curSize > 0 && w.curSize+int64(len(p)) > w.rollLimit())
 	if needRoll {
 		if err := w.rollLocked(); err != nil {
 			return 0, err, nil
@@ -289,6 +310,30 @@ func (w *categoryWriter) stats() (files []fileEntry, cleanupErrN int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.scanLocked(), w.cleanupErrN
+}
+
+// snapshotFiles returns this category's sorted files and active file name in a
+// single locked scan.
+func (w *categoryWriter) snapshotFiles() ([]fileEntry, string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.scanLocked(), w.curName
+}
+
+// rollIfExceeds rolls the active file when its current size exceeds limit,
+// returning the newly closed file's name and size so capacity enforcement can
+// evict it immediately.
+func (w *categoryWriter) rollIfExceeds(limit int64) (string, int64, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.file == nil || w.curSize <= limit {
+		return "", 0, false
+	}
+	prevName, prevSize := w.curName, w.curSize
+	if err := w.rollLocked(); err != nil {
+		return "", 0, false
+	}
+	return prevName, prevSize, true
 }
 
 // Close flushes and closes the current file.
