@@ -33,17 +33,17 @@ var deniedExactKeys = map[string]bool{
 	"database": true,
 }
 
-// knownAuthSchemes maps standard non-secret HTTP Authorization scheme labels to
-// whether their credential is a single token (true) vs multi-param (false).
-// Any other Authorization scheme or raw value is redacted fail-closed in full.
-var knownAuthSchemes = map[string]bool{
-	"basic":            true,
-	"bearer":           true,
-	"token":            true,
-	"ntlm":             true,
-	"negotiate":        true,
-	"digest":           false,
-	"aws4-hmac-sha256": false,
+// knownAuthSchemes maps standard non-secret HTTP Authorization scheme labels
+// whose prefix is safe to preserve while redacting the entire credential payload
+// to header/line/delimiter boundary. Any other scheme is redacted in full.
+var knownAuthSchemes = map[string]struct{}{
+	"basic":            {},
+	"bearer":           {},
+	"token":            {},
+	"ntlm":             {},
+	"negotiate":        {},
+	"digest":           {},
+	"aws4-hmac-sha256": {},
 }
 
 var (
@@ -223,7 +223,7 @@ func scrubAuthHeaders(s string) string {
 			continue
 		}
 		tokEnd := scanAuthToken(s, valStart)
-		if singleToken, known := knownAuthSchemes[toLowerASCII(s[valStart:tokEnd])]; known &&
+		if _, known := knownAuthSchemes[toLowerASCII(s[valStart:tokEnd])]; known &&
 			tokEnd < len(s) && (s[tokEnd] == ' ' || s[tokEnd] == '\t') {
 			credStart := tokEnd
 			for credStart < len(s) && (s[credStart] == ' ' || s[credStart] == '\t') {
@@ -231,9 +231,6 @@ func scrubAuthHeaders(s string) string {
 			}
 			if credStart < len(s) && !strings.ContainsRune("\r\n\"'}]", rune(s[credStart])) {
 				credEnd := scanAuthValueToBoundary(s, credStart)
-				if singleToken {
-					credEnd = scanAuthToken(s, credStart)
-				}
 				if credEnd > credStart {
 					b.WriteString(s[valStart:credStart])
 					b.WriteString("***")
