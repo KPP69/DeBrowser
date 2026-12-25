@@ -56,11 +56,20 @@ func NewAppService(cfg config.Config, db *database.DB, log *slog.Logger) (*AppSe
 
 // GetStatus returns a snapshot of the running application's real state.
 func (s *AppService) GetStatus() Status {
+	// Project database errors to a safe user-facing summary so raw SQLite
+	// paths or driver internals never leak to the UI or event stream.
 	dbStatus := "ok"
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := s.db.Health(ctx); err != nil {
-		dbStatus = err.Error()
+	if s == nil || s.db == nil {
+		dbStatus = "数据库未初始化"
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := s.db.Health(ctx); err != nil {
+			if s.log != nil {
+				s.log.Warn("database health check failed", "error", logging.ScrubErrorText(err.Error()))
+			}
+			dbStatus = "数据库连接异常"
+		}
 	}
 	return Status{
 		Name:     version.Name,
