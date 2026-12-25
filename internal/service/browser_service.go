@@ -22,12 +22,23 @@ var browserCtxTimeout = 10 * time.Second
 // BrowserService manages manual browser executable path registrations.
 // Pure path registration: no auto-detection, no file probing/signature checks, no launching.
 type BrowserService struct {
-	store *store.Store
+	store     *store.Store
+	ownsStore bool
 	// Auditor, when set, receives structured operation records for mutations.
 	Auditor *logging.System
 	// ExecutablePicker opens the native file picker; injected by app assembly so
 	// the service layer stays GUI-free. Nil means manual picking is unavailable.
 	ExecutablePicker func() (string, error)
+	kernelGuard      func(kernelID string, fn func() error) error
+}
+
+// BindBrowserKernelGuard coordinates BrowserService kernel path updates with
+// InstanceService in-memory lifecycle states and serializes them against StartInstance.
+func BindBrowserKernelGuard(bs *BrowserService, is *InstanceService) {
+	if bs == nil || is == nil {
+		return
+	}
+	bs.kernelGuard = is.withKernelIdleLock
 }
 
 // BrowserView is the presentation record for one manually registered browser.
@@ -38,9 +49,16 @@ type BrowserView struct {
 	Source         string `json:"source"` // always "manual"
 }
 
-// NewBrowserService builds the service.
-func NewBrowserService(db *database.DB, _ paths.Layout, _ *slog.Logger) *BrowserService {
-	return &BrowserService{store: store.New(db)}
+// NewBrowserService builds the service owning its own *store.Store.
+func NewBrowserService(db *database.DB, layout paths.Layout, log *slog.Logger) *BrowserService {
+	s := NewBrowserServiceWithStore(store.New(db), layout, log)
+	s.ownsStore = true
+	return s
+}
+
+// NewBrowserServiceWithStore builds the service backed by a shared *store.Store.
+func NewBrowserServiceWithStore(st *store.Store, _ paths.Layout, _ *slog.Logger) *BrowserService {
+	return &BrowserService{store: st}
 }
 
 func manualBrowserView(b model.ExternalBrowser) BrowserView {
@@ -85,21 +103,15 @@ func (s *BrowserService) AddBrowserManually(operationID string) (out BrowserView
 	ctx, cancel := context.WithTimeout(context.Background(), browserCtxTimeout)
 	defer cancel()
 	op.Step("用户选择文件", logging.StatusSuccess, nil)
-	if existing, gerr := s.store.GetExternalBrowserByPath(ctx, path); gerr == nil {
-		op.Step("路径已登记，返回现有记录", logging.StatusSuccess, nil)
-		return manualBrowserView(existing), nil
-	} else if !errors.Is(gerr, store.ErrNotFound) {
-		return BrowserView{}, gerr
-	}
 	op.Step("保存路径登记", logging.StatusInfo, nil)
-	created, err := s.store.CreateExternalBrowser(ctx, model.ExternalBrowser{
+	reg, err := s.store.EnsureExternalBrowserByPath(ctx, model.ExternalBrowser{
 		Name:           displayNameForPath(path),
 		ExecutablePath: path,
 	})
 	if err != nil {
 		return BrowserView{}, err
 	}
-	return manualBrowserView(created), nil
+	return manualBrowserView(reg), nil
 }
 
 // UpdateBrowserPath re-points one manual registration at a newly picked path,
@@ -122,24 +134,79 @@ func (s *BrowserService) UpdateBrowserPath(operationID string, id string) (out B
 		}
 		return BrowserView{}, gerr
 	}
+	if err := s.ensureKernelIdle(id); err != nil {
+		return BrowserView{}, err
+	}
 	path, err := s.pickExecutable()
 	if err != nil {
 		return BrowserView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), browserCtxTimeout)
-	defer cancel()
-	if other, oerr := s.store.GetExternalBrowserByPath(ctx, path); oerr == nil && other.ID != id {
-		return BrowserView{}, fmt.Errorf("该路径已登记为其他浏览器")
-	} else if oerr != nil && !errors.Is(oerr, store.ErrNotFound) {
-		return BrowserView{}, oerr
-	}
 	op.Step("用户重新选择文件", logging.StatusSuccess, nil)
 	name := displayNameForPath(path)
-	if err := s.store.UpdateExternalBrowserPath(ctx, id, name, path); err != nil {
+	updateFn := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), browserCtxTimeout)
+		defer cancel()
+		return s.store.WithTx(ctx, func(tx *store.Store) error {
+			if err := ensureKernelIdleDBTx(ctx, tx, id); err != nil {
+				return err
+			}
+			if other, oerr := tx.GetExternalBrowserByPath(ctx, path); oerr == nil && other.ID != id {
+				return fmt.Errorf("该路径已登记为其他浏览器")
+			} else if oerr != nil && !errors.Is(oerr, store.ErrNotFound) {
+				return oerr
+			}
+			if err := tx.UpdateExternalBrowserPath(ctx, id, name, path); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return fmt.Errorf("浏览器内核记录不存在或已被移除")
+				}
+				return err
+			}
+			return nil
+		})
+	}
+	if s.kernelGuard != nil {
+		if err := s.kernelGuard(id, updateFn); err != nil {
+			return BrowserView{}, err
+		}
+	} else if err := updateFn(); err != nil {
 		return BrowserView{}, err
 	}
 	b.Name, b.ExecutablePath = name, path
 	return manualBrowserView(b), nil
+}
+
+func (s *BrowserService) ensureKernelIdle(kernelID string) error {
+	if s.kernelGuard != nil {
+		return s.kernelGuard(kernelID, nil)
+	}
+	return s.ensureKernelIdleDB(kernelID)
+}
+
+func (s *BrowserService) ensureKernelIdleDB(kernelID string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), browserCtxTimeout)
+	defer cancel()
+	return ensureKernelIdleDBTx(ctx, s.store, kernelID)
+}
+
+func ensureKernelIdleDBTx(ctx context.Context, st *store.Store, kernelID string) error {
+	instances, err := st.ListInstances(ctx)
+	if err != nil {
+		return err
+	}
+	for _, inst := range instances {
+		if inst.KernelID != kernelID {
+			continue
+		}
+		if inst.Status != model.StatusStopped && inst.Status != model.StatusError {
+			return fmt.Errorf("关联实例 %q 未处于已停止状态，无法修改内核路径", inst.Name)
+		}
+		if _, rerr := st.GetInstanceRuntime(ctx, inst.ID); rerr == nil {
+			return fmt.Errorf("关联实例 %q 仍存在未确认的运行记录，无法修改内核路径", inst.Name)
+		} else if !errors.Is(rerr, store.ErrNotFound) {
+			return rerr
+		}
+	}
+	return nil
 }
 
 // RemoveBrowserRegistration deletes only the database record (never the
@@ -150,18 +217,20 @@ func (s *BrowserService) RemoveBrowserRegistration(operationID string, id string
 
 	ctx, cancel := context.WithTimeout(context.Background(), browserCtxTimeout)
 	defer cancel()
-	if n, cerr := s.store.CountInstancesByKernelID(ctx, id); cerr != nil {
-		return cerr
-	} else if n > 0 {
-		return fmt.Errorf("该内核正被 %d 个浏览器实例使用，无法移除登记。请先在这些实例中取消内核关联。", n)
-	}
-	if derr := s.store.DeleteExternalBrowser(ctx, id); derr != nil {
-		if errors.Is(derr, store.ErrNotFound) {
-			return fmt.Errorf("未找到该浏览器登记")
+	return s.store.WithTx(ctx, func(tx *store.Store) error {
+		if n, cerr := tx.CountInstancesByKernelID(ctx, id); cerr != nil {
+			return cerr
+		} else if n > 0 {
+			return fmt.Errorf("该内核正被 %d 个浏览器实例使用，无法移除登记。请先在这些实例中取消内核关联。", n)
 		}
-		return derr
-	}
-	return nil
+		if derr := tx.DeleteExternalBrowser(ctx, id); derr != nil {
+			if errors.Is(derr, store.ErrNotFound) {
+				return fmt.Errorf("未找到该浏览器登记")
+			}
+			return derr
+		}
+		return nil
+	})
 }
 
 // ListBrowsers returns all persisted manual registrations.
@@ -177,4 +246,12 @@ func (s *BrowserService) ListBrowsers() ([]BrowserView, error) {
 		out = append(out, manualBrowserView(b))
 	}
 	return out, nil
+}
+
+// shutdown releases cached SQLite prepared statements held by BrowserService.
+func (s *BrowserService) shutdown() error {
+	if s.ownsStore && s.store != nil {
+		return s.store.Close()
+	}
+	return nil
 }

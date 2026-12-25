@@ -430,3 +430,68 @@ func (s *InstanceService) getInstance(id string) (model.Instance, error) {
 	}
 	return model.Instance{}, store.ErrNotFound
 }
+
+func TestUpdateInstanceRejectsKernelChangeWhenNotAtRest(t *testing.T) {
+	svc, cfg := testInstanceService(t)
+	k1 := testBrowserID(t, cfg)
+
+	db, err := database.Open(cfg.Layout.DatabaseFile)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	st := store.New(db)
+	k2, err := st.CreateExternalBrowser(t.Context(), model.ExternalBrowser{
+		Name:           "Kernel2",
+		ExecutablePath: filepath.Join(cfg.Layout.Root, "kernel2.exe"),
+	})
+	if err != nil {
+		t.Fatalf("create second kernel: %v", err)
+	}
+
+	running, err := st.CreateInstance(t.Context(), model.Instance{
+		Name:        "busy-running",
+		KernelID:    k1,
+		UserDataDir: "profiles/busy-running",
+		Status:      model.StatusRunning,
+	})
+	if err != nil {
+		t.Fatalf("seed running instance: %v", err)
+	}
+	if _, err := svc.UpdateInstance("", UpdateInstanceInput{
+		ID:        running.ID,
+		Name:      running.Name,
+		BrowserID: k2.ID,
+	}); err == nil {
+		t.Fatal("UpdateInstance kernel change succeeded for running instance, want refusal")
+	}
+	// Renaming without changing kernel remains allowed.
+	if _, err := svc.UpdateInstance("", UpdateInstanceInput{
+		ID:        running.ID,
+		Name:      running.Name + "-renamed",
+		BrowserID: k1,
+	}); err != nil {
+		t.Fatalf("UpdateInstance same-kernel rename for running instance failed: %v", err)
+	}
+	// requireInstanceAtRest fails closed on StatusUnknown for profile mutations.
+	if err := svc.requireInstanceAtRest(t.Context(), model.Instance{ID: running.ID, Status: model.StatusUnknown}, "删除实例"); err == nil {
+		t.Fatal("requireInstanceAtRest accepted StatusUnknown, want fail-closed refusal")
+	}
+
+	// Stopped instance can switch kernels cleanly.
+	stopped, err := svc.CreateInstance("", CreateInstanceInput{Name: "idle-inst", BrowserID: k1})
+	if err != nil {
+		t.Fatalf("create stopped instance: %v", err)
+	}
+	updated, err := svc.UpdateInstance("", UpdateInstanceInput{
+		ID:        stopped.ID,
+		Name:      stopped.Name,
+		BrowserID: k2.ID,
+	})
+	if err != nil {
+		t.Fatalf("stopped instance kernel switch failed: %v", err)
+	}
+	if updated.KernelID != k2.ID {
+		t.Fatalf("updated BrowserID = %q, want %q", updated.KernelID, k2.ID)
+	}
+}

@@ -208,7 +208,7 @@ func TestProp_Sync_CompositionDedupAndButtonBounds(t *testing.T) {
 			} else {
 				badBtn = 5 + rng.IntN(200)
 			}
-			w.recordButton("FT-1", badBtn, true)
+			w.recordButton("FT-1", badBtn, true, 0, 0)
 			w.mu.Lock()
 			st := w.inputs["FT-1"]
 			w.mu.Unlock()

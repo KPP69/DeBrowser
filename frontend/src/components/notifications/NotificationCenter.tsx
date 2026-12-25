@@ -1,13 +1,12 @@
-import { useEffect, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Trash2, X } from "lucide-react";
 import {
   formatNotificationTime,
   type AppNotification,
   type NotificationItem,
 } from "../../lib/notifications";
-import { isImeComposing } from "../../lib/ime";
 import { useNotificationStore } from "../../stores/useNotificationStore";
-import { useTopLayer } from "../Modal";
+import { useDialogBehavior } from "../Modal";
 import { Button } from "../ui";
 import { NotificationKindIcon } from "./NotificationToasts";
 
@@ -60,26 +59,27 @@ export default function NotificationCenter() {
   const setCenterOpen = useNotificationStore((s) => s.setCenterOpen);
   const notifications = useNotificationStore((s) => s.notifications);
   const clearAll = useNotificationStore((s) => s.clearAll);
-  const isTopLayer = useTopLayer(open);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || isImeComposing(e) || !isTopLayer()) return;
-      e.preventDefault();
-      setCenterOpen(false);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, isTopLayer, setCenterOpen]);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const isTopLayer = useDialogBehavior(open, drawerRef, () => setCenterOpen(false));
+  const ordered = useMemo(() => [...notifications].reverse(), [notifications]);
 
   if (!open) return null;
-  const ordered = [...notifications].reverse();
 
   return (
     <div className="fixed inset-0 z-50">
-      <div className="absolute inset-0 bg-(--overlay)" onClick={() => setCenterOpen(false)} />
-      <aside className="notification-drawer absolute right-0 top-0 flex h-full w-[380px] max-w-[92vw] flex-col border-l border-(--border) bg-(--panel-bg) shadow-xl">
+      <div
+        className="absolute inset-0 bg-(--overlay)"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget && isTopLayer()) setCenterOpen(false);
+        }}
+      />
+      <aside
+        ref={drawerRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="通知台"
+        className="notification-drawer absolute right-0 top-0 flex h-full w-[380px] max-w-[92vw] flex-col border-l border-(--border) bg-(--panel-bg) shadow-xl"
+      >
         <div className="grid shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-(--border) px-4 py-3">
           <Button
             variant="ghost-icon"

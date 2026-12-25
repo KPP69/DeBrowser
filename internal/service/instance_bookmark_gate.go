@@ -38,24 +38,15 @@ func (s *InstanceService) instanceBookmarkAccess(id string) (model.Instance, str
 		return model.Instance{}, "", BookmarkGateUnknown, err
 	}
 	dir := filepath.Join(s.layout.Data, filepath.FromSlash(inst.UserDataDir))
-	switch s.effectiveStatus(inst) {
-	case model.StatusStopped:
-		if profileLocked(dir) {
-			// Untracked browser still owns the profile (self
-			// restart/update): treat it as unconfirmable.
-			return inst, dir, BookmarkGateUnknown, nil
-		}
-		return inst, dir, BookmarkGateStopped, nil
-	case model.StatusRunning, model.StatusStarting, model.StatusStopping:
-		return inst, dir, BookmarkGateRunning, nil
-	case model.StatusError:
-		if _, rerr := s.store.GetInstanceRuntime(c, id); errors.Is(rerr, store.ErrNotFound) {
-			if profileLocked(dir) {
-				return inst, dir, BookmarkGateUnknown, nil
-			}
-			return inst, dir, BookmarkGateStopped, nil
-		}
+	state, aerr := s.checkInstanceAtRest(c, inst)
+	if aerr != nil {
 		return inst, dir, BookmarkGateUnknown, nil
+	}
+	switch state {
+	case atRestOK:
+		return inst, dir, BookmarkGateStopped, nil
+	case atRestRunning:
+		return inst, dir, BookmarkGateRunning, nil
 	default:
 		return inst, dir, BookmarkGateUnknown, nil
 	}

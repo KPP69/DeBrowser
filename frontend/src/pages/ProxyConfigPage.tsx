@@ -10,10 +10,11 @@ import {
   type SourceView,
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { Instance } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
-import { notifyError, notifySuccess } from "../stores/useNotificationStore";
-import { newOperationId, recordOperationFeedback, runOperation } from "../lib/operations";
+import { notifyError, notifyWarning } from "../stores/useNotificationStore";
+import { runOperation } from "../lib/operations";
 import { useAppStore } from "../stores/useAppStore";
 import { AppEvents, subscribeEvent } from "../lib/events";
+import { useExclusiveAction } from "../hooks/useAsyncAction";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import AddSourceDialog, { type AddSourceTab } from "../components/proxy/AddSourceDialog";
 import SourceCard from "../components/proxy/SourceCard";
@@ -35,18 +36,23 @@ export default function ProxyConfigPage() {
   const [instances, setInstances] = useState<Instance[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const action = useExclusiveAction();
   const [coreStarting, setCoreStarting] = useState(false);
   const [coreStopping, setCoreStopping] = useState(false);
   const coreInFlightRef = useRef(0);
+  const coreStartingRef = useRef(false);
+  const coreStoppingRef = useRef(false);
   const [addOpen, setAddOpen] = useState(false);
   const [confirmDeleteSource, setConfirmDeleteSource] = useState<SourceView | null>(null);
-  const [testing, setTesting] = useState(false);
   const [testResults, setTestResults] = useState<Record<string, NodeTestResultView>>({});
   const loadedRef = useRef(false);
   const lastStatusRef = useRef("");
   const reloadGuard = useRef(createSeqGuard()).current;
   const statusGuard = useRef(createSeqGuard()).current;
+  const testGuard = useRef(createSeqGuard()).current;
+  const nodesRef = useRef<NodeView[]>([]);
+  const testing = action.busyKey === "test";
+  const busy: string | null = coreStarting || coreStopping ? "core" : action.busyKey;
 
   const reload = useCallback(async (): Promise<string | null> => {
     const seq = reloadGuard.next();
@@ -64,8 +70,20 @@ export default function ProxyConfigPage() {
         lastStatusRef.current = JSON.stringify(st);
         setStatus(st);
       }
+      const nextNodes = nds ?? [];
+      const liveIds = new Set(nextNodes.map((n) => n.id));
+      nodesRef.current = nextNodes;
       setSources(srcs ?? []);
-      setNodes(nds ?? []);
+      setNodes(nextNodes);
+      setTestResults((prev) => {
+        const filtered: Record<string, NodeTestResultView> = {};
+        let changed = false;
+        for (const [id, r] of Object.entries(prev)) {
+          if (liveIds.has(id)) filtered[id] = r;
+          else changed = true;
+        }
+        return changed ? filtered : prev;
+      });
       setBindings(bds ?? []);
       setInstances(insts ?? []);
       loadedRef.current = true;
@@ -85,8 +103,9 @@ export default function ProxyConfigPage() {
     void reload().then((msg) => { if (msg) notifyError(`加载代理配置失败：${msg}`); });
   }, [reload]);
 
-  usePageRefresh("proxyconfig", reload);
+  usePageRefresh("proxyconfig", reloadWithNotify);
   useEffect(() => { reloadWithNotify(); }, [reloadWithNotify]);
+  useEffect(() => () => { reloadGuard.invalidate(); statusGuard.invalidate(); testGuard.invalidate(); }, [reloadGuard, statusGuard, testGuard]);
 
   const reloadStatus = useCallback(async () => {
     const seq = statusGuard.next();
@@ -105,25 +124,32 @@ export default function ProxyConfigPage() {
 
   useEffect(() => {
     if (appPage !== "proxyconfig") return;
-    const unsub = subscribeEvent(AppEvents.ProxyChanged, () => void reloadStatus());
+    const unsub = subscribeEvent(AppEvents.ProxyChanged, () => void reload());
     const timer = setInterval(() => void reloadStatus(), 15000);
     return () => { unsub(); clearInterval(timer); };
-  }, [reloadStatus, appPage]);
+  }, [reload, reloadStatus, appPage]);
 
   const bindingByInstance = useMemo(() => new Map(bindings.map((b) => [b.instanceId, b])), [bindings]);
 
-  const run = async (key: string, action: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string, important?: boolean) => {
-    if (busy) return;
-    await runOperation(
+  const hasCoreBusy = () => coreStartingRef.current || coreStoppingRef.current || coreInFlightRef.current > 0;
+
+  const run = async (key: string, act: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string, important?: boolean): Promise<boolean> => {
+    if (hasCoreBusy()) {
+      notifyWarning("代理核心正在切换状态，请稍后再试", { important: true });
+      return false;
+    }
+    return await action.run(
+      key,
       {
         module: "代理",
-        action,
+        action: act,
         successMessage: label,
         errorPrefix: errorPrefix ?? `${label}失败：`,
         ignoreError,
         important,
-        onStart: () => setBusy(key),
-        onFinally: async () => { await reload(); setBusy(null); },
+        onFinally: async () => {
+          await reload();
+        },
       },
       fn,
     );
@@ -131,12 +157,17 @@ export default function ProxyConfigPage() {
 
   const runTest = async () => {
     const nodeIds = nodes.map((n) => n.id);
-    if (testing || nodeIds.length === 0) return;
-    await runOperation(
-      { module: "代理", action: "proxy.node_test", errorPrefix: "测速失败：", important: true, onStart: () => setTesting(true), onFinally: () => setTesting(false) },
+    if (hasCoreBusy() || nodeIds.length === 0) return;
+    const seq = testGuard.next();
+    await action.run(
+      "test",
+      { module: "代理", action: "proxy.node_test", errorPrefix: "测速失败：", important: true },
       async (opId) => {
         const results = (await ProxyService.TestNodes(opId, nodeIds)) ?? [];
-        setTestResults((prev) => ({ ...prev, ...Object.fromEntries(results.map((r) => [r.nodeId, r])) }));
+        if (!testGuard.isCurrent(seq)) return;
+        const liveIds = new Set(nodesRef.current.map((n) => n.id));
+        const validEntries = results.filter((r) => liveIds.has(r.nodeId)).map((r) => [r.nodeId, r] as const);
+        setTestResults((prev) => ({ ...prev, ...Object.fromEntries(validEntries) }));
         return `测速完成：${results.filter((r) => r.ok).length}/${nodeIds.length} 个节点可用`;
       },
     );
@@ -151,8 +182,18 @@ export default function ProxyConfigPage() {
   };
 
   const toggleCore = () => {
-    if (isCoreToggleDisabled(busy, status, coreStarting, coreStopping)) return;
-    const meta = coreToggleMeta(status, coreStarting);
+    if (action.isBusy()) return;
+    const isStarting = coreStarting || coreStartingRef.current;
+    const isStopping = coreStopping || coreStoppingRef.current;
+    if (isCoreToggleDisabled(busy, status, isStarting, isStopping)) return;
+    const meta = coreToggleMeta(status, isStarting);
+    if (meta.isStop) {
+      if (coreStoppingRef.current) return;
+      coreStoppingRef.current = true;
+    } else {
+      if (coreStartingRef.current || coreInFlightRef.current > 0) return;
+      coreStartingRef.current = true;
+    }
     void runOperation(
       {
         module: "代理",
@@ -161,16 +202,19 @@ export default function ProxyConfigPage() {
         errorPrefix: meta.errorPrefix,
         onStart: () => {
           coreInFlightRef.current += 1;
-          setBusy("core");
           if (meta.isStop) setCoreStopping(true);
           else setCoreStarting(true);
         },
         onFinally: async () => {
           coreInFlightRef.current = Math.max(0, coreInFlightRef.current - 1);
-          if (meta.isStop) setCoreStopping(false);
-          else setCoreStarting(false);
+          if (meta.isStop) {
+            coreStoppingRef.current = false;
+            setCoreStopping(false);
+          } else {
+            coreStartingRef.current = false;
+            setCoreStarting(false);
+          }
           await reload();
-          if (coreInFlightRef.current === 0) setBusy(null);
         },
       },
       async (opId) => {
@@ -181,24 +225,28 @@ export default function ProxyConfigPage() {
   };
 
   const submitAdd = async (tab: AddSourceTab, name: string, url: string) => {
-    setBusy("add");
-    const opId = newOperationId();
-    try {
-      const kind = tab === "subscription" ? "订阅" : "配置文件";
-      const view = tab === "subscription" ? await ProxyService.AddSubscriptionSource(opId, name, url) : await ProxyService.AddFileSource(opId, name);
-      notifySuccess(`${kind}已添加：${view.name}（${view.nodeCount} 个节点）`, { operationId: opId, important: true });
-      recordOperationFeedback(opId, true, `${kind}已添加：${view.name}`, "代理", tab === "subscription" ? "proxy.source_add_subscription" : "proxy.source_add_file");
-      setAddOpen(false);
-    } catch (e) {
-      const message = errText(e);
-      if (message !== PICKER_CANCELLED) {
-        recordOperationFeedback(opId, false, `添加配置失败：${message}`, "代理", "proxy.source_add");
-        throw new Error(message);
-      }
-    } finally {
-      await reload();
-      setBusy(null);
-    }
+    if (hasCoreBusy()) return;
+    const kind = tab === "subscription" ? "订阅" : "配置文件";
+    await action.runModal(
+      "add",
+      {
+        module: "代理",
+        action: tab === "subscription" ? "proxy.source_add_subscription" : "proxy.source_add_file",
+        errorPrefix: "添加配置失败：",
+        ignoreError: PICKER_CANCELLED,
+        important: true,
+        onFinally: async () => {
+          await reload();
+        },
+      },
+      async (opId) => {
+        const view = tab === "subscription"
+          ? await ProxyService.AddSubscriptionSource(opId, name, url)
+          : await ProxyService.AddFileSource(opId, name);
+        setAddOpen(false);
+        return `${kind}已添加：${view.name}（${view.nodeCount} 个节点）`;
+      },
+    );
   };
 
   const changeBinding = (instance: Instance, nodeID: string) => {
@@ -286,16 +334,15 @@ export default function ProxyConfigPage() {
       <DeleteSourceDialog
         source={confirmDeleteSource}
         busy={busy !== null}
-        onCancel={() => setConfirmDeleteSource(null)}
+        onCancel={() => { if (busy === null) setConfirmDeleteSource(null); }}
         onConfirm={(src) => {
-          setConfirmDeleteSource(null);
           void run(
             `delete-${src.id}`,
             "proxy.source_delete",
             `代理配置「${src.name}」已删除`,
             async (opId) => { await ProxyService.DeleteSource(opId, src.id); },
             `删除代理配置「${src.name}」失败：`,
-          );
+          ).then((ok) => { if (ok) setConfirmDeleteSource(null); });
         }}
       />
     </PageShell>

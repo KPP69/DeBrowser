@@ -153,3 +153,24 @@ func TestEnsureAllManagedDirsProp(t *testing.T) {
 		t.Fatalf("managed directories property failed: %v", err)
 	}
 }
+
+func TestResolveRejectsEmptyWhitespaceAndRelativePaths(t *testing.T) {
+	cases := []string{"", "   ", "\t\n", ".", "./DeBrowser", "relative/path", "../outside"}
+	if runtime.GOOS == "windows" {
+		cases = append(cases, `.\DeBrowser`, `\drive-relative`, `C:relative`)
+	}
+	for _, input := range cases {
+		if _, err := Resolve(input); err == nil {
+			t.Errorf("Resolve(%q) succeeded, want error", input)
+		}
+	}
+
+	absRoot := filepath.Join(t.TempDir(), "DeBrowser")
+	got, err := Resolve("  " + absRoot + "  ")
+	if err != nil {
+		t.Fatalf("Resolve padded absolute path: %v", err)
+	}
+	if got.Root != filepath.Clean(absRoot) {
+		t.Fatalf("Root = %q, want %q", got.Root, filepath.Clean(absRoot))
+	}
+}

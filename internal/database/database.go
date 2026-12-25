@@ -6,9 +6,13 @@ package database
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"embed"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -149,11 +153,16 @@ type migration struct {
 }
 
 func loadMigrations() ([]migration, error) {
-	entries, err := migrationsFS.ReadDir("migrations")
+	return loadMigrationsFromFS(migrationsFS, "migrations")
+}
+
+func loadMigrationsFromFS(fsys fs.FS, dir string) ([]migration, error) {
+	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
 		return nil, fmt.Errorf("database: read migrations: %w", err)
 	}
 	var migrations []migration
+	seen := make(map[int]string, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
 			continue
@@ -166,7 +175,14 @@ func loadMigrations() ([]migration, error) {
 		if err != nil {
 			return nil, fmt.Errorf("database: migration %q has an invalid version prefix: %w", entry.Name(), err)
 		}
-		body, err := migrationsFS.ReadFile("migrations/" + entry.Name())
+		if version <= 0 {
+			return nil, fmt.Errorf("database: migration %q has non-positive version %d", entry.Name(), version)
+		}
+		if prev, dup := seen[version]; dup {
+			return nil, fmt.Errorf("database: duplicate migration version %d (%q and %q)", version, prev, entry.Name())
+		}
+		seen[version] = entry.Name()
+		body, err := fs.ReadFile(fsys, dir+"/"+entry.Name())
 		if err != nil {
 			return nil, fmt.Errorf("database: read migration %q: %w", entry.Name(), err)
 		}
@@ -184,13 +200,19 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if err != nil {
 		return fmt.Errorf("database: begin transaction: %w", err)
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("database: commit transaction: %w", err)
 	}
+	committed = true
 	return nil
 }
 
@@ -233,7 +255,7 @@ func (db *DB) pendingMigrations(ctx context.Context, migrations []migration) ([]
 	return pending, applied, nil
 }
 
-func (db *DB) applyMigrations(ctx context.Context, migrations []migration) error {
+func (db *DB) applyMigrations(ctx context.Context, migrations []migration) (retErr error) {
 	if _, err := db.sql.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version    INTEGER PRIMARY KEY,
 		name       TEXT NOT NULL,
@@ -255,14 +277,37 @@ func (db *DB) applyMigrations(ctx context.Context, migrations []migration) error
 			return err
 		}
 	}
+	// Apply pending migrations using SQLite's documented schema-change procedure:
+	// disable foreign_keys on a pinned connection outside the transaction so
+	// table-rebuild migrations can drop/rename parent tables cleanly, run
+	// PRAGMA foreign_key_check before committing, and always restore foreign_keys=ON.
+	conn, err := db.sql.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("database: acquire migration connection: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return fmt.Errorf("database: disable foreign_keys for migration: %w", err)
+	}
+	defer func() {
+		if _, err := conn.ExecContext(context.Background(), `PRAGMA foreign_keys = ON`); err != nil && retErr == nil {
+			retErr = fmt.Errorf("database: restore foreign_keys after migration: %w", err)
+		}
+	}()
+
 	for _, m := range pending {
-		tx, err := db.sql.BeginTx(ctx, nil)
+		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("database: begin migration %d: %w", m.version, err)
 		}
 		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("database: apply migration %d (%s): %w", m.version, m.name, err)
+		}
+		if err := checkForeignKeysTx(ctx, tx, m); err != nil {
+			_ = tx.Rollback()
+			return err
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO schema_migrations (version, name) VALUES (?, ?)`, m.version, m.name); err != nil {
@@ -274,6 +319,23 @@ func (db *DB) applyMigrations(ctx context.Context, migrations []migration) error
 		}
 	}
 	return nil
+}
+
+func checkForeignKeysTx(ctx context.Context, tx *sql.Tx, m migration) error {
+	rows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("database: foreign_key_check after migration %d (%s): %w", m.version, m.name, err)
+	}
+	defer func() { _ = rows.Close() }()
+	if rows.Next() {
+		var tbl, parent string
+		var rowID, fkid sql.NullInt64
+		if err := rows.Scan(&tbl, &rowID, &parent, &fkid); err != nil {
+			return fmt.Errorf("database: scan foreign_key_check row after migration %d (%s): %w", m.version, m.name, err)
+		}
+		return fmt.Errorf("database: foreign_key_check failed after migration %d (%s): table=%s parent=%s", m.version, m.name, tbl, parent)
+	}
+	return rows.Err()
 }
 
 // AppliedVersion returns the highest applied migration version, or 0
@@ -304,8 +366,13 @@ func (db *DB) backupBeforeMigration(ctx context.Context, toVersion int) error {
 	if err != nil {
 		return err
 	}
-	stamp := time.Now().UTC().Format("20060102-150405")
-	name := fmt.Sprintf("debrowser-pre-migration-%s-from-v%d-to-v%d.db", stamp, current, toVersion)
+	stamp := time.Now().UTC().Format("20060102-150405.000")
+	var randBuf [4]byte
+	if _, err := rand.Read(randBuf[:]); err != nil {
+		return fmt.Errorf("database: generate backup suffix: %w", err)
+	}
+	suffix := hex.EncodeToString(randBuf[:])
+	name := fmt.Sprintf("debrowser-pre-migration-%s-%s-from-v%d-to-v%d.db", stamp, suffix, current, toVersion)
 	target := filepath.Join(db.backupDir, name)
 	if err := db.snapshotTo(ctx, target); err != nil {
 		return fmt.Errorf("database: pre-migration backup to %s failed, migration aborted: %w", target, err)
@@ -321,9 +388,10 @@ func (db *DB) backupBeforeMigration(ctx context.Context, toVersion int) error {
 func (db *DB) snapshotTo(ctx context.Context, target string) error {
 	if _, err := os.Stat(target); err == nil {
 		return fmt.Errorf("database: backup target already exists: %s", target)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("database: stat backup target %s: %w", target, err)
 	}
-	escaped := strings.ReplaceAll(filepath.ToSlash(target), "'", "''")
-	if _, err := db.sql.ExecContext(ctx, "VACUUM INTO '"+escaped+"'"); err != nil {
+	if _, err := db.sql.ExecContext(ctx, `VACUUM INTO ?`, filepath.ToSlash(target)); err != nil {
 		_ = os.Remove(target)
 		return fmt.Errorf("database: snapshot: %w", err)
 	}

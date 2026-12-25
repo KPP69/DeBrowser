@@ -7,10 +7,11 @@ import {
   type BookmarkSearchResult,
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { BookmarkNode, Instance } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
-import { newOperationId, runOperation, type OperationOutcome } from "../lib/operations";
+import { newOperationId, type OperationOutcome } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { isImeComposing } from "../lib/ime";
 import { createSeqGuard, toggleSet } from "../lib/seqGuard";
+import { useExclusiveAction } from "../hooks/useAsyncAction";
 import { inputCls } from "../lib/uiStyles";
 import { ConfirmDialog, DialogLayer } from "../components/Modal";
 import { Button, ErrorState, SegmentedControl, type SegmentedOption } from "../components/ui";
@@ -43,7 +44,10 @@ const SYNC_SUMMARY: Record<string, string> = {
 // 同步弹窗：书签分发 + 跨实例聚合编辑/删除（只查已确认停止且可读的实例，不暴露实例明细）。
 export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; onClose: () => void }) {
   const [tab, setTab] = useState<SyncTab>("bookmarks");
-  const [busy, setBusy] = useState(false);
+  const action = useExclusiveAction();
+  const [checking, setChecking] = useState(false);
+  const busy = action.busy;
+  const effectiveBusy = busy || checking;
   const [instances, setInstances] = useState<Instance[]>([]);
   const [instancesLoading, setInstancesLoading] = useState(true);
   const [instancesError, setInstancesError] = useState<string | null>(null);
@@ -70,14 +74,11 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
     return () => loadGuard.invalidate();
   }, [loadInstances, loadGuard]);
 
-  const run: RunFn = (action, fn) =>
-    runOperation(
-      { module: "书签管理", action, recordVoid: true, onStart: () => setBusy(true), onFinally: () => setBusy(false) },
-      fn,
-    );
+  const run: RunFn = (act, fn) =>
+    action.run(act, { module: "书签管理", action: act, recordVoid: true }, fn);
 
   return (
-    <DialogLayer open onClose={onClose}>
+    <DialogLayer open busy={effectiveBusy} onClose={onClose}>
       <div role="dialog" aria-modal="true" aria-label="同步" className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl">
         <div className="flex items-center gap-2">
           <h3 className="text-base font-semibold">同步</h3>
@@ -86,8 +87,9 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
             options={SYNC_TABS}
             value={tab}
             onChange={setTab}
+            disabled={effectiveBusy}
           />
-          <Button variant="ghost-icon" size="icon" className="ml-auto" aria-label="关闭同步窗口" onClick={onClose}>
+          <Button variant="ghost-icon" size="icon" className="ml-auto" aria-label="关闭同步窗口" disabled={effectiveBusy} onClick={onClose}>
             <X size={16} />
           </Button>
         </div>
@@ -101,10 +103,12 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
               onReloadInstances={() => void loadInstances()}
               onInstancesUpdated={setInstances}
               busy={busy}
+              checking={checking}
+              onCheckingChange={setChecking}
               run={run}
             />
           ) : (
-            <SearchTab mode={tab} busy={busy} run={run} />
+            <SearchTab key={tab} mode={tab} busy={busy} run={run} />
           )}
         </div>
       </div>
@@ -120,15 +124,41 @@ function SyncBookmarksTab(props: {
   onReloadInstances: () => void;
   onInstancesUpdated: (next: Instance[]) => void;
   busy: boolean;
+  checking: boolean;
+  onCheckingChange: (checking: boolean) => void;
   run: RunFn;
 }) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [instSelected, setInstSelected] = useState<ReadonlySet<string>>(new Set());
   const [instQuery, setInstQuery] = useState("");
-  const [checking, setChecking] = useState(false);
+  const nodesRef = useRef(props.nodes);
+  nodesRef.current = props.nodes;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
   const [syncGate, setSyncGate] = useState<{ stage: "confirm" | "closing"; running: InstanceStatusLike[] } | null>(null);
-  const closingRef = useRef(false);
+  const gateAction = useExclusiveAction<"check" | "close">();
+  const { onCheckingChange } = props;
+  useEffect(() => {
+    onCheckingChange(gateAction.busy);
+    return () => onCheckingChange(false);
+  }, [gateAction.busy, onCheckingChange]);
+
+  useEffect(() => {
+    const validIds = new Set(props.nodes.map((n) => n.id));
+    setSelected((prev) => {
+      const next = [...prev].filter((id) => validIds.has(id));
+      return next.length === prev.size ? prev : new Set(next);
+    });
+  }, [props.nodes]);
+
+  useEffect(() => {
+    const validIds = new Set(props.instances.map((i) => i.id));
+    setInstSelected((prev) => {
+      const next = [...prev].filter((id) => validIds.has(id));
+      return next.length === prev.size ? prev : new Set(next);
+    });
+  }, [props.instances]);
 
   const tree = useMemo(() => buildTree(props.nodes), [props.nodes]);
   const rows = useMemo(() => visibleRows(tree, collapsed), [tree, collapsed]);
@@ -137,15 +167,24 @@ function SyncBookmarksTab(props: {
     return q ? props.instances.filter((i) => i.name.toLowerCase().includes(q)) : props.instances;
   }, [props.instances, instQuery]);
 
-  const executeSync = () =>
-    props.run("同步书签", async (opId) => {
-      const res = await BookmarkService.SyncBookmarks(opId, [...selected], [...instSelected]);
+  const executeSync = (targetInstances: ReadonlySet<string> = instSelected) => {
+    const liveNodeIds = new Set(nodesRef.current.map((n) => n.id));
+    const liveSelected = [...selectedRef.current].filter((id) => liveNodeIds.has(id));
+    if (liveSelected.length === 0) {
+      notifyError("所选书签已不存在，请重新选择后再同步。", { important: true });
+      return Promise.resolve(false);
+    }
+    return props.run("同步书签", async (opId) => {
+      const res = await BookmarkService.SyncBookmarks(opId, liveSelected, [...targetInstances]);
       const items: NotificationItem[] = (res.instances ?? []).map((i) => ({
         name: i.instanceName,
         status: i.status === "success" ? "success" : i.status === "skipped" ? "skipped" : "failed",
         reason: i.reason || undefined,
       }));
       const kind = classifySyncResult(res);
+      if (kind === null) {
+        return { ok: true, message: "书签同步未执行任何项目", notified: true };
+      }
       const summary = SYNC_SUMMARY[kind] ?? SYNC_SUMMARY.info;
       const detail =
         `成功 ${res.successInstances} 个实例 · 失败 ${res.failedInstances} · 跳过 ${res.skippedInstances}；` +
@@ -153,57 +192,87 @@ function SyncBookmarksTab(props: {
       notify(kind, summary, { detail, items, operationId: opId, important: true });
       return { ok: res.failedInstances + res.failedBookmarks === 0, message: `${summary}：${detail}`, notified: true };
     });
+  };
 
   const handleStartSync = async () => {
-    if (props.busy || checking) return;
-    setChecking(true);
-    try {
-      const fresh = (await InstanceService.ListInstances()) ?? [];
-      props.onInstancesUpdated(fresh);
-      const check = checkSelectedSyncInstances(fresh, instSelected);
-      if (check.kind === "blocked") {
-        notifyError(`以下所选实例状态无法确认停止：${check.unknown.map((i) => i.name).join("、")}，请先在「浏览器实例」页面处理后再试。`, { important: true });
-        return;
-      }
-      if (check.kind === "confirm") {
-        setSyncGate({ stage: "confirm", running: check.running });
-        return;
-      }
-      await executeSync();
-    } catch (err) {
-      notifyError("检查所选实例状态失败：" + errText(err), { important: true });
-    } finally {
-      setChecking(false);
-    }
+    if (props.busy || props.checking) return;
+    await gateAction.runCustom(
+      "check",
+      async (isCurrent) => {
+        try {
+          const fresh = (await InstanceService.ListInstances()) ?? [];
+          if (!isCurrent()) return;
+          props.onInstancesUpdated(fresh);
+          const freshIds = new Set(fresh.map((i) => i.id));
+          const prunedInstSelected = new Set([...instSelected].filter((id) => freshIds.has(id)));
+          if (prunedInstSelected.size !== instSelected.size) {
+            setInstSelected(prunedInstSelected);
+          }
+          if (prunedInstSelected.size === 0) {
+            notifyError("所选实例已不存在，请重新选择后再同步。", { important: true });
+            return;
+          }
+          const check = checkSelectedSyncInstances(fresh, prunedInstSelected);
+          if (check.kind === "blocked") {
+            notifyError(`以下所选实例状态无法确认停止：${check.unknown.map((i) => i.name).join("、")}，请先在「浏览器实例」页面处理后再试。`, { important: true });
+            return;
+          }
+          if (check.kind === "confirm") {
+            setSyncGate({ stage: "confirm", running: check.running });
+            return;
+          }
+          await executeSync(prunedInstSelected);
+        } catch (err) {
+          if (!isCurrent()) return;
+          notifyError("检查所选实例状态失败：" + errText(err), { important: true });
+        }
+      },
+      undefined,
+    );
   };
 
   const closeSelectedThenSync = async () => {
-    if (!syncGate || closingRef.current) return;
-    closingRef.current = true;
+    if (!syncGate) return;
     const targets = syncGate.running;
-    setSyncGate({ stage: "closing", running: targets });
-    try {
-      const opId = newOperationId();
-      await Promise.allSettled(targets.map((inst) => InstanceService.StopInstance(opId, inst.id)));
-      const fresh = (await InstanceService.ListInstances()) ?? [];
-      props.onInstancesUpdated(fresh);
-      const recheck = checkSelectedSyncInstances(fresh, instSelected);
-      setSyncGate(null);
-      if (recheck.kind === "blocked") {
-        notifyError(`以下所选实例状态仍无法确认停止：${recheck.unknown.map((i) => i.name).join("、")}，书签同步已取消。`, { important: true });
-        return;
-      }
-      if (recheck.kind === "confirm") {
-        notifyError(`以下所选实例未能关闭：${recheck.running.map((i) => i.name).join("、")}，书签同步已取消。`, { important: true });
-        return;
-      }
-      await executeSync();
-    } catch (err) {
-      setSyncGate(null);
-      notifyError("关闭所选实例失败：" + errText(err), { important: true });
-    } finally {
-      closingRef.current = false;
-    }
+    await gateAction.runCustom(
+      "close",
+      async (isCurrent) => {
+        setSyncGate({ stage: "closing", running: targets });
+        try {
+          const opId = newOperationId();
+          await Promise.allSettled(targets.map((inst) => InstanceService.StopInstance(opId, inst.id)));
+          if (!isCurrent()) return;
+          const fresh = (await InstanceService.ListInstances()) ?? [];
+          if (!isCurrent()) return;
+          props.onInstancesUpdated(fresh);
+          const freshIds = new Set(fresh.map((i) => i.id));
+          const prunedInstSelected = new Set([...instSelected].filter((id) => freshIds.has(id)));
+          if (prunedInstSelected.size !== instSelected.size) {
+            setInstSelected(prunedInstSelected);
+          }
+          setSyncGate(null);
+          if (prunedInstSelected.size === 0) {
+            notifyError("所选实例已不存在，书签同步已取消。", { important: true });
+            return;
+          }
+          const recheck = checkSelectedSyncInstances(fresh, prunedInstSelected);
+          if (recheck.kind === "blocked") {
+            notifyError(`以下所选实例状态仍无法确认停止：${recheck.unknown.map((i) => i.name).join("、")}，书签同步已取消。`, { important: true });
+            return;
+          }
+          if (recheck.kind === "confirm") {
+            notifyError(`以下所选实例未能关闭：${recheck.running.map((i) => i.name).join("、")}，书签同步已取消。`, { important: true });
+            return;
+          }
+          await executeSync(prunedInstSelected);
+        } catch (err) {
+          if (!isCurrent()) return;
+          setSyncGate(null);
+          notifyError("关闭所选实例失败：" + errText(err), { important: true });
+        }
+      },
+      undefined,
+    );
   };
 
   return (
@@ -224,7 +293,7 @@ function SyncBookmarksTab(props: {
                   ) : (
                     <span className="w-3.5 shrink-0" />
                   )}
-                  <input type="checkbox" checked={selected.has(row.node.id)} onChange={() => setSelected((p) => toggleSet(p, row.node.id))} />
+                  <input type="checkbox" checked={selected.has(row.node.id)} disabled={props.busy || props.checking} onChange={() => setSelected((p) => toggleSet(p, row.node.id))} />
                   {row.node.kind === "folder" ? <Folder size={15} className="shrink-0 text-(--accent)" /> : <Bookmark size={15} className="shrink-0 text-(--text-faint)" />}
                   <span className="min-w-0 flex-1 truncate">{row.node.name}</span>
                 </div>
@@ -243,6 +312,7 @@ function SyncBookmarksTab(props: {
           <label className="flex items-center gap-2 border-b border-(--border) px-2 py-1 text-xs text-(--text-faint)">
             <input
               type="checkbox"
+              disabled={props.busy || props.checking}
               checked={shownInstances.length > 0 && shownInstances.every((i) => instSelected.has(i.id))}
               onChange={(e) =>
                 setInstSelected((prev) => {
@@ -276,7 +346,7 @@ function SyncBookmarksTab(props: {
             ) : (
               shownInstances.map((inst) => (
                 <label key={inst.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-(--hover-bg)">
-                  <input type="checkbox" checked={instSelected.has(inst.id)} onChange={() => setInstSelected((p) => toggleSet(p, inst.id))} />
+                  <input type="checkbox" checked={instSelected.has(inst.id)} disabled={props.busy || props.checking} onChange={() => setInstSelected((p) => toggleSet(p, inst.id))} />
                   <span className="min-w-0 flex-1 truncate">{inst.name}</span>
                 </label>
               ))
@@ -291,7 +361,7 @@ function SyncBookmarksTab(props: {
         <Button
           variant="primary"
           size="md"
-          loading={props.busy || checking}
+          loading={props.busy || props.checking}
           disabled={selected.size === 0 || instSelected.size === 0}
           onClick={() => void handleStartSync()}
         >
@@ -322,16 +392,18 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
   const lastQueryRef = useRef("");
   const lastKindRef = useRef<SearchKind>("bookmark");
 
+  useEffect(() => () => searchGuard.invalidate(), [searchGuard]);
+
   const doSearch = () => {
     if (busy) return;
-    const seq = searchGuard.next();
     const targetQuery = query;
     const targetKind = kind;
-    lastQueryRef.current = targetQuery;
-    lastKindRef.current = targetKind;
     void run("搜索实例书签", async (opId) => {
+      const seq = searchGuard.next();
       const res = await BookmarkService.SearchInstanceBookmarks(opId, targetQuery, targetKind);
       if (!searchGuard.isCurrent(seq)) return;
+      lastQueryRef.current = targetQuery;
+      lastKindRef.current = targetKind;
       setSearch(res);
       setPicked(new Set());
       setArmDelete(false);
@@ -340,9 +412,14 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
 
   const applyAndRefresh = async (opId: string, apply: () => Promise<ApplySearchResult>): Promise<OperationOutcome | void> => {
     const res = await apply();
+    // 后端一次性搜索令牌在 apply() 中已消耗；无论后续结果分类或刷新是否失败，
+    // 立即清空旧搜索快照与勾选，杜绝复用已过期令牌。
+    setSearch(null);
+    setPicked(new Set());
+    setArmDelete(false);
     const verb = mode === "delete" ? "删除" : "修改";
     const resultKind = classifyApplyResult(res);
-    if (resultKind === null) return;
+    if (resultKind === null) return { ok: true, message: "未执行任何项目", notified: true };
     const summary =
       resultKind === "error"
         ? `${verb}失败：处理 ${res.updatedInstances} 个实例 · 失败 ${res.failedInstances} · 跳过 ${res.skippedInstances}`
@@ -351,14 +428,14 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
           : `${verb}完成：处理 ${res.updatedInstances} 个实例 · 失败 ${res.failedInstances} · 跳过 ${res.skippedInstances}`;
     const detail = `处理 ${res.affectedNodes} 项 · 失败 ${res.failedNodes} 项`;
     notify(resultKind, summary, { detail, operationId: opId, important: true });
-    setPicked(new Set());
-    setArmDelete(false);
     const refreshSeq = searchGuard.next();
     try {
       const fresh = await BookmarkService.SearchInstanceBookmarks(newOperationId(), lastQueryRef.current, lastKindRef.current);
       if (searchGuard.isCurrent(refreshSeq)) setSearch(fresh);
     } catch {
-      notifyWarning(`${verb}已完成，但列表刷新失败，请重新搜索。`);
+      if (searchGuard.isCurrent(refreshSeq)) {
+        notifyWarning(`${verb}已完成，但列表刷新失败，请重新搜索。`);
+      }
     }
     return { ok: res.failedInstances + res.failedNodes === 0, message: `${summary}：${detail}`, notified: true };
   };
@@ -381,6 +458,8 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
             setSearch(null);
             setPicked(new Set());
             setArmDelete(false);
+            setNewName("");
+            setNewUrl("");
           }}
         />
         <label className="flex flex-1 items-center gap-1.5 rounded-md border border-(--border) bg-(--input-bg) px-2.5 py-1.5">
@@ -388,6 +467,7 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
           <input
             className="w-full bg-transparent text-sm text-(--text-main) outline-none placeholder:text-(--text-faint)"
             placeholder={kind === "bookmark" ? "输入书签名称或网址" : "输入文件夹名称"}
+            disabled={busy}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !isImeComposing(e) && !busy) doSearch(); }}
@@ -412,6 +492,7 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
               <label key={g.key} className="flex cursor-pointer items-center gap-2 border-b border-(--border) px-3 py-1.5 text-sm last:border-0 hover:bg-(--hover-bg)">
                 <input
                   type="checkbox"
+                  disabled={busy}
                   checked={picked.has(g.key)}
                   onChange={() => {
                     setPicked((p) => toggleSet(p, g.key));
@@ -433,12 +514,12 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
           <div className="flex gap-2">
             <label className="flex flex-1 flex-col gap-1 text-sm">
               替换为名称
-              <input className={inputCls} value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="留空表示不修改名称" />
+              <input className={inputCls} disabled={busy} value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="留空表示不修改名称" />
             </label>
             {kind === "bookmark" && (
               <label className="flex flex-1 flex-col gap-1 text-sm">
                 替换为网址
-                <input className={inputCls} value={newUrl} onChange={(e) => setNewUrl(e.target.value)} placeholder="留空表示不修改网址" />
+                <input className={inputCls} disabled={busy} value={newUrl} onChange={(e) => setNewUrl(e.target.value)} placeholder="留空表示不修改网址" />
               </label>
             )}
           </div>

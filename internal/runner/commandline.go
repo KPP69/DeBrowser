@@ -25,13 +25,15 @@ import (
 // substring search — so a path that merely CONTAINS the expected
 // folder (P-10 vs P-1), or the expected folder appearing in some
 // other argument, does not count.
-func UserDataDirArg(commandLine string) (string, bool) {
-	var args []string
+func splitCommandLine(commandLine string) []string {
 	if strings.ContainsRune(commandLine, '\x00') {
-		args = strings.Split(commandLine, "\x00")
-	} else {
-		args = splitWindowsCommandLine(commandLine)
+		return strings.Split(commandLine, "\x00")
 	}
+	return splitWindowsCommandLine(commandLine)
+}
+
+func UserDataDirArg(commandLine string) (string, bool) {
+	args := splitCommandLine(commandLine)
 	// args[0] is the program name, never an argument.
 	value := ""
 	count := 0
@@ -60,12 +62,7 @@ func UserDataDirArg(commandLine string) (string, bool) {
 // --remote-debugging-port <port>). It fails closed and returns 0
 // when missing, repeated, dangling, invalid, or out of range (1..65535).
 func RemoteDebuggingPortArg(commandLine string) int {
-	var args []string
-	if strings.ContainsRune(commandLine, '\x00') {
-		args = strings.Split(commandLine, "\x00")
-	} else {
-		args = splitWindowsCommandLine(commandLine)
-	}
+	args := splitCommandLine(commandLine)
 	port := 0
 	count := 0
 	for i := 1; i < len(args); i++ {

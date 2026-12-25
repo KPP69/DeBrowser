@@ -56,9 +56,9 @@ func NewSyncService(instances *InstanceService) *SyncService {
 	return s
 }
 
-// ServiceShutdown tears down any active sync session when DeBrowser exits.
+// shutdown tears down any active sync session when DeBrowser exits.
 // User-launched browser processes are left untouched.
-func (s *SyncService) ServiceShutdown() error {
+func (s *SyncService) shutdown() error {
 	if sess := s.current(); sess != nil {
 		s.teardown(sess, "")
 	}
@@ -112,6 +112,23 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	}
 
 	s.mu.Lock()
+	alreadyRunning := s.sess != nil
+	s.mu.Unlock()
+	if alreadyRunning {
+		return SyncStateView{}, fmt.Errorf("同步会话已经在运行")
+	}
+	if s.instances == nil {
+		return SyncStateView{}, fmt.Errorf("主实例未运行或运行状态无法确认")
+	}
+	masterInfo, ok := s.instances.syncRuntimeInfo(masterID)
+	if !ok || !masterInfo.Running || !masterInfo.Verified {
+		return SyncStateView{}, fmt.Errorf("主实例未运行或运行状态无法确认")
+	}
+	if masterInfo.CDPPort == 0 {
+		return SyncStateView{}, fmt.Errorf("主实例没有可用的调试端口，请重新启动该实例后再同步")
+	}
+
+	s.mu.Lock()
 	if s.sess != nil {
 		s.mu.Unlock()
 		return SyncStateView{}, fmt.Errorf("同步会话已经在运行")
@@ -120,6 +137,7 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	sess := &syncSession{
 		id:            fmt.Sprintf("sync-%d", time.Now().UnixNano()),
 		masterID:      masterID,
+		master:        masterInfo,
 		ctx:           sessCtx,
 		cancel:        sessCancel,
 		phase:         syncStarting,
@@ -128,7 +146,7 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 		followers:     map[string]*followerWorker{},
 		navSeen:       map[string]time.Time{},
 		targetURLs:    map[string]string{},
-		followerHWNDs: map[string]uintptr{},
+		followerHWNDs: map[string]followerWinRef{},
 		onChange:      s.notifyStateChange,
 	}
 	s.sess = sess
@@ -139,20 +157,17 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 		return SyncStateView{}, err
 	}
 
-	masterInfo, ok := s.instances.syncRuntimeInfo(masterID)
-	if !ok || !masterInfo.Running || !masterInfo.Verified {
-		return fail(fmt.Errorf("主实例未运行或运行状态无法确认"))
-	}
-	if masterInfo.CDPPort == 0 {
-		return fail(fmt.Errorf("主实例没有可用的调试端口，请重新启动该实例后再同步"))
-	}
-	sess.master = masterInfo
-
 	ctx, cancel := context.WithTimeout(sess.ctx, 30*time.Second)
 	defer cancel()
 	masterClient, err := dialInstance(ctx, masterInfo)
 	if err != nil {
 		return fail(fmt.Errorf("连接主实例调试通道失败：%w", err))
+	}
+	masterTrack := newPageTracker(masterClient, true,
+		func(targetID string, ev PageEvent) { s.onMasterEvent(sess, targetID, ev) },
+		func(targetID string) { sess.refreshActive() })
+	if s.Auditor != nil {
+		masterTrack.log = s.Auditor.Logger()
 	}
 	sess.mu.Lock()
 	if sess.tornDown {
@@ -161,16 +176,15 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 		return SyncStateView{}, fmt.Errorf("同步已在启动过程中停止")
 	}
 	sess.masterClient = masterClient
+	sess.masterTrack = masterTrack
 	sess.mu.Unlock()
+
+	// Wire master handlers BEFORE Target.setDiscoverTargets so no targetCreated,
+	// targetDestroyed, or javascriptDialogOpening event is lost during startup.
+	s.wireMaster(sess)
 
 	if _, err := masterClient.Call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}); err != nil {
 		return fail(fmt.Errorf("发现主实例标签失败：%w", err))
-	}
-	sess.masterTrack = newPageTracker(masterClient, true,
-		func(targetID string, ev PageEvent) { s.onMasterEvent(sess, targetID, ev) },
-		func(targetID string) { sess.refreshActive() })
-	if s.Auditor != nil {
-		sess.masterTrack.log = s.Auditor.Logger()
 	}
 	masterTargets, err := listPageTargets(ctx, masterClient)
 	if err != nil {
@@ -178,12 +192,12 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	}
 	for _, ti := range masterTargets {
 		sess.noteTargetURL(ti.ID, ti.URL)
-		if err := sess.masterTrack.Attach(ctx, ti.ID); err != nil {
+		if err := masterTrack.Attach(ctx, ti.ID); err != nil {
 			return fail(fmt.Errorf("接入主实例标签失败：%w", err))
 		}
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for sess.masterTrack.VisibleTarget() == "" && time.Now().Before(deadline) {
+	for masterTrack.VisibleTarget() == "" && time.Now().Before(deadline) {
 		select {
 		case <-sess.ctx.Done():
 			return fail(fmt.Errorf("同步已在启动过程中停止"))
@@ -193,30 +207,67 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	if sess.isTornDown() {
 		return fail(fmt.Errorf("同步已在启动过程中停止"))
 	}
-	active := sess.masterTrack.VisibleTarget()
+	active := masterTrack.VisibleTarget()
 	if active == "" {
 		return fail(fmt.Errorf("无法确认主实例当前显示的标签页。请先确保主实例窗口可见且只有一个活动标签页，再重试。"))
 	}
+	sess.mu.Lock()
 	sess.activeTarget = active
-	s.wireMaster(sess)
+	sess.mu.Unlock()
+
+	type followerStartResult struct {
+		id     string
+		worker *followerWorker
+		reason string
+	}
+	results := make([]followerStartResult, len(followers))
+	var startWG sync.WaitGroup
+	for i, fid := range followers {
+		startWG.Add(1)
+		idx, id := i, fid
+		lifecycle.SafeGo(nil, "sync.startFollower", func() {
+			defer startWG.Done()
+			if sess.isTornDown() {
+				return
+			}
+			w, reason := s.startFollower(sess, id, masterTargets, active)
+			results[idx] = followerStartResult{id: id, worker: w, reason: reason}
+		})
+	}
+	startWG.Wait()
 
 	started := 0
-	for _, fid := range followers {
-		if sess.isTornDown() {
-			return fail(fmt.Errorf("同步已在启动过程中停止"))
+	var abortedWorkers []*followerWorker
+	for _, res := range results {
+		if res.id == "" {
+			continue
 		}
-		w, reason := s.startFollower(sess, fid, masterTargets, active)
-		if !sess.addFollowerIfLive(fid, w) {
-			if w != nil {
-				w.close()
+		if sess.isTornDown() || !sess.addFollowerIfLive(res.id, res.worker) {
+			if res.worker != nil {
+				abortedWorkers = append(abortedWorkers, res.worker)
 			}
-			return fail(fmt.Errorf("同步已在启动过程中停止"))
+			continue
 		}
-		if w == nil {
-			sess.noteFollowerFailed(fid, reason)
+		if res.worker == nil {
+			sess.noteFollowerFailed(res.id, res.reason)
 			continue
 		}
 		started++
+	}
+	if len(abortedWorkers) > 0 {
+		var closeWG sync.WaitGroup
+		for _, w := range abortedWorkers {
+			closeWG.Add(1)
+			worker := w
+			lifecycle.SafeGo(nil, "sync.closeAbortedFollower", func() {
+				defer closeWG.Done()
+				worker.close()
+			})
+		}
+		closeWG.Wait()
+	}
+	if sess.isTornDown() {
+		return fail(fmt.Errorf("同步已在启动过程中停止"))
 	}
 	if started == 0 {
 		return fail(fmt.Errorf("没有跟随实例能够开始同步"))
@@ -251,10 +302,20 @@ func (s *SyncService) PauseSync(operationID string) (SyncStateView, error) {
 		finishOp(op, err)
 		return SyncStateView{}, err
 	}
+	sess.dispatchMu.Lock()
 	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
+		sess.dispatchMu.Unlock()
+		err := fmt.Errorf("同步会话未在运行")
+		finishOp(op, err)
+		return SyncStateView{}, err
+	}
 	sess.manualPaused = true
+	epoch := sess.bumpEpochLocked()
 	sess.mu.Unlock()
-	sess.forEachFollower(func(w *followerWorker) { w.requestPurgeAndRelease() })
+	sess.forEachFollower(func(w *followerWorker) { w.advanceEpochAndPurge(epoch) })
+	sess.dispatchMu.Unlock()
 	finishOp(op, nil)
 	s.notifyStateChange()
 	return s.state(), nil
@@ -265,7 +326,7 @@ func (s *SyncService) PauseSync(operationID string) (SyncStateView, error) {
 func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 	op := beginOp(s.Auditor, operationID, "多开同步", "resume", "", "")
 	sess := s.current()
-	if sess == nil {
+	if sess == nil || sess.isTornDown() {
 		err := fmt.Errorf("同步会话未在运行")
 		finishOp(op, err)
 		return SyncStateView{}, err
@@ -277,20 +338,44 @@ func (s *SyncService) ResumeSync(operationID string) (SyncStateView, error) {
 		return SyncStateView{}, err
 	}
 	sess.forEachFollower(func(w *followerWorker) {
-		if info, ok := s.instances.syncRuntimeInfo(w.id); !ok || !s.instances.verifySyncIdentity(info) {
+		if !s.instances.verifySyncIdentity(w.identity) {
 			w.markFailed("实例已退出或身份无法确认")
 		}
 	})
+	sess.dispatchMu.Lock()
 	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
+		sess.dispatchMu.Unlock()
+		err := fmt.Errorf("同步会话未在运行")
+		finishOp(op, err)
+		return SyncStateView{}, err
+	}
 	sess.manualPaused = false
+	epoch := sess.bumpEpochLocked()
 	sess.mu.Unlock()
-	sess.forEachFollower(func(w *followerWorker) { w.clearPending() })
+	sess.forEachFollower(func(w *followerWorker) { w.advanceEpochAndClear(epoch) })
+	sess.dispatchMu.Unlock()
 	sess.refreshActive()
-	if reason := sess.pauseReasonText(); reason != "" {
+	sess.mu.Lock()
+	if sess.tornDown {
+		sess.mu.Unlock()
+		err := fmt.Errorf("同步会话未在运行")
+		finishOp(op, err)
+		return SyncStateView{}, err
+	}
+	reason := sess.pauseReasonTextLocked()
+	sess.mu.Unlock()
+	if reason != "" {
 		err := fmt.Errorf("同步仍处于暂停状态：%s", reason)
 		finishOp(op, err)
 		s.notifyStateChange()
 		return s.state(), err
+	}
+	if sess.isTornDown() {
+		err := fmt.Errorf("同步会话未在运行")
+		finishOp(op, err)
+		return SyncStateView{}, err
 	}
 	finishOp(op, nil)
 	s.notifyStateChange()
@@ -314,12 +399,6 @@ func (s *SyncService) current() *syncSession {
 }
 
 func (s *SyncService) teardown(sess *syncSession, reason string) {
-	s.mu.Lock()
-	if s.sess == sess {
-		s.sess = nil
-	}
-	s.mu.Unlock()
-
 	sess.mu.Lock()
 	if sess.tornDown {
 		sess.mu.Unlock()
@@ -338,7 +417,16 @@ func (s *SyncService) teardown(sess *syncSession, reason string) {
 	s.winMu.Lock()
 	s.winMu.Unlock()
 
-	sess.forEachFollower(func(w *followerWorker) { w.close() })
+	var closeWG sync.WaitGroup
+	sess.forEachFollower(func(w *followerWorker) {
+		closeWG.Add(1)
+		worker := w
+		lifecycle.SafeGo(nil, "sync.closeFollower", func() {
+			defer closeWG.Done()
+			worker.close()
+		})
+	})
+	closeWG.Wait()
 	sess.mu.Lock()
 	masterClient := sess.masterClient
 	sess.mu.Unlock()
@@ -348,6 +436,12 @@ func (s *SyncService) teardown(sess *syncSession, reason string) {
 	sess.mu.Lock()
 	sess.phase = syncStopped
 	sess.mu.Unlock()
+
+	s.mu.Lock()
+	if s.sess == sess {
+		s.sess = nil
+	}
+	s.mu.Unlock()
 	s.notifyStateChange()
 }
 
@@ -369,9 +463,7 @@ func (s *SyncService) teardownMasterGone(sess *syncSession, reason string) {
 	}
 	if gone {
 		sess.forEachFollower(func(w *followerWorker) {
-			for _, mt := range w.mappedMasterTargets() {
-				w.enqueue(PageEvent{Kind: "targetclosed", Source: mt})
-			}
+			w.enqueueMasterGoneTargets()
 		})
 	}
 	s.teardown(sess, reason)

@@ -2,33 +2,54 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/database"
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/store"
 	"github.com/KPP69/DeBrowser/internal/version"
+	"github.com/KPP69/DeBrowser/internal/winfs"
 )
+
+const maxClientEventMetadataEntries = 32
 
 // DataService backs storage stats, log capacity settings, client event
 // recording, and managed directory actions surfaced on the settings page.
 type DataService struct {
-	db   *database.DB
-	logs *logging.System
-	app  *AppService
+	db        *database.DB
+	store     *store.Store
+	ownsStore bool
+	logs      *logging.System
+	app       *AppService
+	capMu     sync.Mutex
 
 	// openDir opens a managed directory in the OS file manager.
 	openDir func(dir string) error
 }
 
-// NewDataService builds the service.
+// NewDataService builds the service owning its own *store.Store.
 func NewDataService(db *database.DB, logs *logging.System, app *AppService) *DataService {
+	var st *store.Store
+	if db != nil {
+		st = store.New(db)
+	}
+	s := NewDataServiceWithStore(db, st, logs, app)
+	s.ownsStore = st != nil
+	return s
+}
+
+// NewDataServiceWithStore builds the service backed by a shared *store.Store.
+func NewDataServiceWithStore(db *database.DB, st *store.Store, logs *logging.System, app *AppService) *DataService {
 	return &DataService{
 		db:      db,
+		store:   st,
 		logs:    logs,
 		app:     app,
 		openDir: platformOpenDirectory,
@@ -67,6 +88,12 @@ type ClientEventInput struct {
 // GetDataView returns the current storage and logging snapshot: database status
 // and size, profile storage size, instance count, and log capacity usage.
 func (s *DataService) GetDataView() (DataView, error) {
+	if s == nil || s.app == nil {
+		return DataView{}, fmt.Errorf("应用服务未初始化")
+	}
+	if s.logs == nil {
+		return DataView{}, fmt.Errorf("日志系统未初始化")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	status := s.app.GetStatus()
@@ -81,8 +108,15 @@ func (s *DataService) GetDataView() (DataView, error) {
 			view.DatabaseBytes += fi.Size()
 		}
 	}
-	if n, err := store.New(s.db).CountInstances(ctx); err == nil {
-		view.InstanceCount = n
+	st := s.store
+	if st == nil && s.db != nil {
+		st = store.New(s.db)
+		defer func() { _ = st.Close() }()
+	}
+	if st != nil {
+		if n, err := st.CountInstances(ctx); err == nil {
+			view.InstanceCount = n
+		}
 	}
 	var usedBytes int64
 	for _, st := range s.logs.Stats() {
@@ -103,18 +137,32 @@ func (s *DataService) GetDataView() (DataView, error) {
 // and enforces it immediately, removing the oldest records if current usage
 // exceeds the new limit and surfacing any cleanup failure.
 func (s *DataService) SetLogCapacity(operationID string, bytes int64) error {
+	// Calls are serialized and atomic across disk settings and runtime logging
+	// state: if enforcement or persistence fails, the prior limit stays intact.
+	if s == nil || s.app == nil {
+		return fmt.Errorf("应用服务未初始化")
+	}
+	if s.logs == nil {
+		return fmt.Errorf("日志系统未初始化")
+	}
+	s.capMu.Lock()
+	defer s.capMu.Unlock()
+
 	op := beginOp(s.logs, operationID, "系统设置", "logs.set_capacity", "settings", "")
 	if bytes < logging.MinCapacityBytes || bytes > logging.MaxCapacityBytes {
 		err := fmt.Errorf("日志容量必须在 %d MB 到 %d GB 之间", logging.MinCapacityBytes>>20, logging.MaxCapacityBytes>>30)
 		finishOp(op, err)
 		return err
 	}
+	prevLimit := s.logs.CapacityLimit()
 	if err := s.app.saveLogCapacity(bytes); err != nil {
+		op.Step("保存容量设置", logging.StatusFailed, nil)
 		finishOp(op, err)
 		return err
 	}
 	op.Step("保存容量设置", logging.StatusSuccess, nil)
 	if _, err := s.logs.SetCapacityLimit(bytes); err != nil {
+		_ = s.app.saveLogCapacity(prevLimit)
 		op.Step("执行容量清理", logging.StatusFailed, nil)
 		finishOp(op, err)
 		return err
@@ -127,14 +175,24 @@ func (s *DataService) SetLogCapacity(operationID string, bytes int64) error {
 // RecordClientEvent records one frontend-originated event. Only an unknown
 // category returns an error; write failures are counted via WriteErrors.
 func (s *DataService) RecordClientEvent(input ClientEventInput) error {
+	if s == nil || s.logs == nil {
+		return fmt.Errorf("日志系统未初始化")
+	}
 	switch input.Category {
 	case logging.EventCategoryOperation, logging.EventCategoryError, logging.EventCategoryRuntime:
 	default:
 		return fmt.Errorf("未知的记录类别：%s", input.Category)
 	}
 	eventType := input.EventType
-	if eventType == "" {
+	switch eventType {
+	case "":
 		eventType = logging.EventTypeClient
+	case logging.EventTypeClient, "client_result":
+	default:
+		return fmt.Errorf("不支持的客户端事件类型：%q", eventType)
+	}
+	if len(input.Metadata) > maxClientEventMetadataEntries {
+		return fmt.Errorf("事件元数据条目过多（最多 %d 项）", maxClientEventMetadataEntries)
 	}
 	s.logs.RecordEvent(logging.Event{
 		EventType:   eventType,
@@ -156,6 +214,9 @@ func (s *DataService) RecordClientEvent(input ClientEventInput) error {
 // manager. Only the fixed whitelist ("root", "data", "profiles", "logs") is
 // accepted; any other target is rejected.
 func (s *DataService) OpenDirectory(target string) error {
+	if s == nil || s.app == nil {
+		return fmt.Errorf("应用服务未初始化")
+	}
 	var (
 		dir       string
 		ensureDir bool
@@ -178,12 +239,21 @@ func (s *DataService) OpenDirectory(target string) error {
 	if dir == "" {
 		return fmt.Errorf("目标目录路径为空")
 	}
+	rootDir := s.app.cfg.Layout.Root
+	verifiedDir, err := winfs.VerifyDirNoReparseUnder(rootDir, dir)
+	if err != nil {
+		return wrapOpenDirErr(err)
+	}
 	if ensureDir {
-		if err := os.MkdirAll(dir, 0o750); err != nil {
+		if err := os.MkdirAll(verifiedDir, 0o750); err != nil {
 			return fmt.Errorf("创建目录失败：%w", err)
 		}
+		verifiedDir, err = winfs.VerifyDirNoReparseUnder(rootDir, verifiedDir)
+		if err != nil {
+			return wrapOpenDirErr(err)
+		}
 	}
-	fi, err := os.Stat(dir)
+	fi, err := os.Lstat(verifiedDir)
 	if err != nil {
 		return fmt.Errorf("目录不存在或无法访问：%w", err)
 	}
@@ -194,11 +264,24 @@ func (s *DataService) OpenDirectory(target string) error {
 	if opener == nil {
 		opener = platformOpenDirectory
 	}
-	return opener(dir)
+	return opener(verifiedDir)
+}
+
+func wrapOpenDirErr(err error) error {
+	switch {
+	case errors.Is(err, winfs.ErrReparsePoint):
+		return fmt.Errorf("拒绝打开：目标或其上级目录包含符号链接：%w", err)
+	case errors.Is(err, winfs.ErrPathEscape):
+		return fmt.Errorf("拒绝打开：目标目录超出应用根目录：%w", err)
+	case errors.Is(err, winfs.ErrNotDirectory):
+		return fmt.Errorf("目标路径不是有效目录：%w", err)
+	default:
+		return fmt.Errorf("目录校验失败：%w", err)
+	}
 }
 
 // dirRegularFileBytes sums the sizes of regular files under root without
-// following symbolic links.
+// following symbolic links or counting deleted-profile quarantine directories.
 func dirRegularFileBytes(root string) int64 {
 	if root == "" {
 		return 0
@@ -211,6 +294,9 @@ func dirRegularFileBytes(root string) int64 {
 	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
+		}
+		if d.IsDir() && strings.HasPrefix(d.Name(), ".debrowser-quarantine-") {
+			return fs.SkipDir
 		}
 		if !d.Type().IsRegular() {
 			return nil
@@ -225,4 +311,12 @@ func dirRegularFileBytes(root string) int64 {
 		return nil
 	})
 	return total
+}
+
+// shutdown releases cached SQLite prepared statements held by DataService.
+func (s *DataService) shutdown() error {
+	if s.ownsStore && s.store != nil {
+		return s.store.Close()
+	}
+	return nil
 }

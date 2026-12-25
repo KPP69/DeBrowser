@@ -2,18 +2,17 @@
 //
 // DeBrowser is portable-first: every persistent file lives under the
 // directory that contains the executable (see internal/paths).
-// Startup is direct: resolve the configuration and create the
-// portable directories (first launch creates and initializes them),
-// set up logging, take the single-instance lock, open and migrate
-// the SQLite database, load settings and services, then run the
-// Wails application. There is no first-launch
-// choice and no scanning or migration of data from any external
-// location — the Stage 1 Roaming auto-migration was removed in
-// Stage 5A. Shutdown is the mirror image: the app drains its
-// background loops, then the database, the instance lock and the log
-// are closed in that order. Any failure before the window opens
-// aborts startup with a clear error — the app never falls back to
-// writing data into %APPDATA% or %LOCALAPPDATA%.
+// Startup order is strictly zero-side-effect before locking:
+// config.Parse (pure, no FS writes) -> singleinstance.Acquire ->
+// cfg.Layout.Ensure (creates/probes portable directories only after
+// winning the lock) -> logging + lifecycle.SetDefaultLogger ->
+// SQLite open & migrate -> services -> Wails application run.
+// Shutdown is the deterministic mirror image: App.Run drains all
+// background loops and tracked tasks, service.ShutdownServices stops
+// all services once in reverse-dependency order, then the database,
+// logger, and single-instance lock are closed in that order. Any
+// failure before the window opens aborts startup with a clear error —
+// the app never falls back to %APPDATA% or %LOCALAPPDATA%.
 //
 // main is a thin wrapper over run: run returns errors instead of
 // calling log.Fatalf, so every deferred cleanup always executes.
@@ -32,9 +31,11 @@ import (
 	"github.com/KPP69/DeBrowser/internal/app"
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/database"
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/service"
 	"github.com/KPP69/DeBrowser/internal/singleinstance"
+	"github.com/KPP69/DeBrowser/internal/store"
 )
 
 //go:embed all:frontend/dist
@@ -56,15 +57,14 @@ func main() {
 }
 
 func run() error {
-	cfg, err := config.Load(os.Getenv)
+	// Parse configuration purely (zero filesystem side effects) before taking
+	// the single-instance lock so a secondary launch never creates directories
+	// or writes probe files into a live installation.
+	cfg, err := config.Parse(os.Getenv)
 	if err != nil {
 		return fmt.Errorf("configuration: %w", err)
 	}
 
-	// Single-instance protection, scoped to this portable folder,
-	// runs BEFORE opening the logging system or database so a second
-	// launch never opens, writes to, or trims the running instance's
-	// active log files.
 	lock, err := singleinstance.Acquire(cfg.Layout.InstanceLock)
 	if err != nil {
 		var already *singleinstance.AlreadyRunningError
@@ -81,22 +81,24 @@ func run() error {
 		_ = lock.Release()
 	}()
 
-	// The logging system (Stage 5B: run/operation/error categories)
-	// is initialized after taking the single-instance lock and before
-	// the database and services, and closed after the explicit database
-	// close below, preserving the drain → database → log → lock order.
+	if err := cfg.Layout.Ensure(); err != nil {
+		return fmt.Errorf("configuration: %w", err)
+	}
+
 	logSystem, err := logging.NewSystem(cfg)
 	if err != nil {
 		return err
 	}
 	logger := logSystem.Logger()
 	defer func() { _ = logSystem.Close() }()
+	lifecycle.SetDefaultLogger(logger)
+	defer lifecycle.SetDefaultLogger(nil)
 	logSystem.RecordLifecycle("应用启动", logging.StatusStarted, nil)
 	// failStart records a structured startup-failure error event
 	// (in addition to the slog record at each call site) and
 	// returns the error unchanged.
 	failStart := func(action string, err error) error {
-		logSystem.RecordError("应用", action, err, "startup_failed", "startup", err.Error())
+		logSystem.RecordError("应用", action, err, "startup_failed", "startup", logging.ScrubErrorText(err.Error()))
 		return err
 	}
 
@@ -132,47 +134,51 @@ func run() error {
 	}
 	logSystem.RecordLifecycle("数据库迁移完成", logging.StatusSuccess, nil)
 
+	sharedStore := store.New(db)
+	var shutdownTargets service.ShutdownTargets
+	shutdownTargets.Store = sharedStore
+	servicesShutDown := false
+	defer func() {
+		if !servicesShutDown {
+			_ = service.ShutdownServices(logger, shutdownTargets)
+		}
+	}()
+
 	appService, err := service.NewAppService(cfg, db, logger)
 	if err != nil {
 		logger.Error("load settings failed", "error", err)
 		return failStart("加载设置失败", err)
 	}
-	// Apply the user's persisted total log capacity (the logging
-	// system starts with the 100 MB default). An enforcement
-	// failure here is recorded by the logging system and never
-	// blocks startup.
+	shutdownTargets.App = appService
 	if _, cerr := logSystem.SetCapacityLimit(service.EffectiveLogCapacityBytes(appService)); cerr != nil {
 		logger.Warn("apply log capacity failed", "error", cerr)
 	}
-	instanceService, err := service.NewInstanceService(db, cfg.Layout, logger)
+	instanceService, err := service.NewInstanceServiceWithStore(sharedStore, cfg.Layout, logger)
 	if err != nil {
 		logger.Error("instance service failed", "error", err)
 		return failStart("初始化实例服务失败", err)
 	}
-	defer func() { _ = instanceService.ServiceShutdown() }()
-	browserService := service.NewBrowserService(db, cfg.Layout, logger)
-	bookmarkService := service.NewBookmarkService(db, instanceService, logger)
+	shutdownTargets.Instance = instanceService
+	browserService := service.NewBrowserServiceWithStore(sharedStore, cfg.Layout, logger)
+	shutdownTargets.Browser = browserService
+	bookmarkService := service.NewBookmarkServiceWithStore(sharedStore, instanceService, logger)
+	shutdownTargets.Bookmark = bookmarkService
 
-	// Operation audit: user-initiated mutations in these
-	// services record whitelist entries in the operation log.
 	appService.Auditor = logSystem
 	instanceService.Auditor = logSystem
 	browserService.Auditor = logSystem
 	bookmarkService.Auditor = logSystem
-	// The instance service reconciled runtime records against
-	// live processes in its constructor (before the Auditor could
-	// be wired); flush those outcomes into the unified record now.
 	service.ReportReconciliation(instanceService)
 
-	dataService := service.NewDataService(db, logSystem, appService)
+	dataService := service.NewDataServiceWithStore(db, sharedStore, logSystem, appService)
+	shutdownTargets.Data = dataService
 	syncService := service.NewSyncService(instanceService)
 	syncService.Auditor = logSystem
+	shutdownTargets.Sync = syncService
 
-	// Proxy module: one service owns the core, the imported
-	// sources/nodes and the instance bindings; the instance
-	// service consults it at launch time through WireProxy.
-	proxyService := service.NewProxyService(db, cfg.Layout, logger)
+	proxyService := service.NewProxyServiceWithStore(sharedStore, cfg.Layout, logger)
 	proxyService.Auditor = logSystem
+	shutdownTargets.Proxy = proxyService
 	service.WireProxy(instanceService, proxyService)
 
 	wailsApp := app.New(cfg, appService, instanceService, dataService, browserService, bookmarkService, syncService, proxyService, logger, assets)
@@ -184,8 +190,15 @@ func run() error {
 		logSystem.RecordLifecycle("应用正常关闭", logging.StatusSuccess, nil)
 	}
 
-	// The app has fully stopped and its background loops are drained:
-	// nothing can touch the database any more, so close it now.
+	// Shut down every service ONCE in strict reverse-dependency order after
+	// wailsApp.Run() has drained all background loops and tracked tasks.
+	servicesShutDown = true
+	if serr := service.ShutdownServices(logger, shutdownTargets); serr != nil && runErr == nil {
+		runErr = serr
+	}
+
+	// The app has fully stopped and its background loops and services are
+	// drained: nothing can touch the database any more, so close it now.
 	dbClosed = true
 	if cerr := db.Close(); cerr != nil {
 		logger.Error("close database failed", "error", cerr)

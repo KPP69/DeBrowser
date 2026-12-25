@@ -11,6 +11,7 @@ import (
 
 var (
 	user32 = syscall.NewLazyDLL("user32.dll")
+	shcore = syscall.NewLazyDLL("shcore.dll")
 
 	procEnumWindows              = user32.NewProc("EnumWindows")
 	procGetWindowThreadProcessID = user32.NewProc("GetWindowThreadProcessId")
@@ -23,7 +24,30 @@ var (
 	procGetMonitorInfoW          = user32.NewProc("GetMonitorInfoW")
 	procGetClassNameW            = user32.NewProc("GetClassNameW")
 	procGetWindowTextW           = user32.NewProc("GetWindowTextW")
+
+	procGetDpiForMonitor = shcore.NewProc("GetDpiForMonitor")
 )
+
+const (
+	mdtEffectiveDPI   = 0
+	defaultMonitorDPI = 96
+)
+
+func monitorDPI(hMonitor uintptr) uint32 {
+	if procGetDpiForMonitor.Find() == nil {
+		var dpiX, dpiY uint32
+		hr, _, _ := procGetDpiForMonitor.Call(
+			hMonitor,
+			uintptr(mdtEffectiveDPI),
+			uintptr(unsafe.Pointer(&dpiX)),
+			uintptr(unsafe.Pointer(&dpiY)),
+		)
+		if hr == 0 && dpiX > 0 {
+			return dpiX
+		}
+	}
+	return defaultMonitorDPI
+}
 
 type winRect struct {
 	Left   int32
@@ -165,6 +189,7 @@ var enumMonitorsCallback = syscall.NewCallback(func(hMonitor uintptr, _ uintptr,
 		ID:        len(enumMonitors),
 		Primary:   info.Flags&monitorInfoPrimary != 0,
 		WorkArea:  info.Work.toRect(),
+		DPI:       monitorDPI(hMonitor),
 		DeviceKey: syscall.UTF16ToString(info.DeviceName[:]),
 	})
 	return 1

@@ -15,6 +15,7 @@ import { useInstancesData } from "../../src/hooks/useInstancesData.ts";
 import { useProfilePicker } from "../../src/hooks/useProfilePicker.ts";
 import ProxyConfigPage from "../../src/pages/ProxyConfigPage.tsx";
 import SyncDialog from "../../src/pages/BookmarksPageSync.tsx";
+import ProxyNodePicker from "../../src/components/ProxyNodePicker.tsx";
 import { useNotificationStore } from "../../src/stores/useNotificationStore.ts";
 
 function deferred<T>() {
@@ -515,6 +516,52 @@ test("SyncDialog SearchTab disables kind switch while apply is in flight and pre
     assert.equal(searches[1][2], "bookmark", "post-apply refresh must keep last searched kind");
   } finally {
     applyDeferred.resolve({ updatedInstances: 0, failedInstances: 0, skippedInstances: 0, affectedNodes: 0, failedNodes: 0 });
+    act(() => root.unmount());
+    container.remove();
+  }
+});
+
+test("ProxyNodePicker closes dropdown and blocks selection when disabled turns true", async () => {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const changes: string[] = [];
+  const nodes = [
+    { id: "n1", sourceId: "s1", sourceName: "Sub-1", name: "HK-01", type: "ss", latencyMs: 50, updatedAt: "" },
+    { id: "n2", sourceId: "s1", sourceName: "Sub-1", name: "JP-01", type: "ss", latencyMs: 60, updatedAt: "" },
+  ];
+  try {
+    act(() => {
+      root.render(
+        <ProxyNodePicker
+          nodes={nodes}
+          value="n1"
+          disabled={false}
+          ariaLabel="选择代理节点"
+          onChange={(id) => changes.push(id)}
+        />,
+      );
+    });
+    const trigger = container.querySelector('button[aria-label="选择代理节点"]') as HTMLButtonElement;
+    assert.ok(trigger);
+    act(() => trigger.click());
+    assert.ok(container.textContent?.includes("JP-01"), "popover must open");
+
+    // Parent transitions disabled -> true while popover was open
+    act(() => {
+      root.render(
+        <ProxyNodePicker
+          nodes={nodes}
+          value="n1"
+          disabled={true}
+          ariaLabel="选择代理节点"
+          onChange={(id) => changes.push(id)}
+        />,
+      );
+    });
+    assert.equal(container.textContent?.includes("JP-01"), false, "popover must close when disabled becomes true");
+    assert.equal(changes.length, 0);
+  } finally {
     act(() => root.unmount());
     container.remove();
   }

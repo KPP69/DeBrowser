@@ -50,30 +50,34 @@ function BookmarkFormModal(props: {
     }
   };
 
+  const handleClose = () => {
+    if (!props.busy) props.onClose();
+  };
+
   return (
     <Modal
       open
-      title=""
+      title={props.isBookmark ? "书签表单" : "文件夹表单"}
       hideTitle
-      onClose={props.onClose}
+      onClose={handleClose}
       onSubmit={() => void submit()}
-      footer={<ModalFooter cancelDisabled={false} submitDisabled={props.busy} submitLabel="保存" onCancel={props.onClose} onSubmit={() => void submit()} />}
+      footer={<ModalFooter cancelDisabled={props.busy} submitDisabled={props.busy} submitLabel="保存" onCancel={handleClose} onSubmit={() => void submit()} />}
     >
       {props.header}
       <div className="mt-3 flex flex-col gap-3">
         <label className="flex flex-col gap-1 text-sm">
           名称
-          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder={props.namePlaceholder} />
+          <input className={inputCls} value={name} disabled={props.busy} onChange={(e) => setName(e.target.value)} placeholder={props.namePlaceholder} />
         </label>
         {props.isBookmark && (
           <label className="flex flex-col gap-1 text-sm">
             网址
-            <input className={inputCls} value={url} onChange={(e) => setUrl(e.target.value)} placeholder={props.urlPlaceholder} />
+            <input className={inputCls} value={url} disabled={props.busy} onChange={(e) => setUrl(e.target.value)} placeholder={props.urlPlaceholder} />
           </label>
         )}
         <label className="flex flex-col gap-1 text-sm">
           {props.folderLabel}
-          <select className={inputCls} value={parentId} onChange={(e) => setParentId(e.target.value)}>
+          <select className={inputCls} value={parentId} disabled={props.busy} onChange={(e) => setParentId(e.target.value)}>
             <option value="">根目录</option>
             {props.folders.map((f) => <option key={f.id} value={f.id}>{"　".repeat(f.depth)}{f.name}</option>)}
           </select>
@@ -103,6 +107,7 @@ export function CreateBookmarkDialog(props: {
             className="ml-auto"
             options={CREATE_TAB_OPTIONS}
             value={tab}
+            disabled={props.busy}
             onChange={setTab}
           />
         </div>

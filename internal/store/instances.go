@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 
 	"github.com/KPP69/DeBrowser/internal/model"
@@ -11,13 +12,17 @@ const instanceColumns = `id, name, kernel_id, kernel_name, kernel_version, user_
 
 func scanInstance(row rowScanner) (model.Instance, error) {
 	var (
-		in     model.Instance
-		status string
+		in       model.Instance
+		kernelID sql.NullString
+		status   string
 	)
-	if err := row.Scan(&in.ID, &in.Name, &in.KernelID, &in.KernelName,
+	if err := row.Scan(&in.ID, &in.Name, &kernelID, &in.KernelName,
 		&in.KernelVersion, &in.UserDataDir, &status,
 		&in.StartURL, &in.SortOrder, &in.CreatedAt, &in.UpdatedAt); err != nil {
 		return model.Instance{}, err
+	}
+	if kernelID.Valid {
+		in.KernelID = kernelID.String
 	}
 	in.Status = model.InstanceStatus(status)
 	return in, nil
@@ -38,7 +43,7 @@ func (s *Store) CreateInstance(ctx context.Context, in model.Instance) (model.In
 		(id, name, kernel_id, kernel_name, kernel_version, user_data_dir,
 		 status, start_url, sort_order)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		in.ID, in.Name, in.KernelID, in.KernelName, in.KernelVersion,
+		in.ID, in.Name, nullEmptyStr(in.KernelID), in.KernelName, in.KernelVersion,
 		in.UserDataDir, string(in.Status), in.StartURL, in.SortOrder); err != nil {
 		return model.Instance{}, err
 	}
@@ -57,16 +62,17 @@ func (s *Store) ListInstances(ctx context.Context) ([]model.Instance, error) {
 		`SELECT `+instanceColumns+` FROM browser_instances ORDER BY sort_order, name, id`)
 }
 
-// UpdateInstance replaces the editable fields of an instance and
-// refreshes its updated_at timestamp.
-func (s *Store) UpdateInstance(ctx context.Context, in model.Instance) (model.Instance, error) {
-	if err := execAffected(ctx, s.q, "update instance", `UPDATE browser_instances SET
+// UpdateInstanceMetadata updates editable metadata fields ONLY and never
+// writes the runtime status column, preventing concurrent lifecycle transitions
+// (e.g. watchProcess exit) from being clobbered with a stale status.
+func (s *Store) UpdateInstanceMetadata(ctx context.Context, in model.Instance) (model.Instance, error) {
+	if err := execAffected(ctx, s.q, "update instance metadata", `UPDATE browser_instances SET
 		name = ?, kernel_id = ?, kernel_name = ?, kernel_version = ?,
-		user_data_dir = ?, status = ?, start_url = ?,
+		user_data_dir = ?, start_url = ?,
 		sort_order = ?, updated_at = datetime('now')
 		WHERE id = ?`,
-		in.Name, in.KernelID, in.KernelName, in.KernelVersion,
-		in.UserDataDir, string(in.Status), in.StartURL, in.SortOrder, in.ID); err != nil {
+		in.Name, nullEmptyStr(in.KernelID), in.KernelName, in.KernelVersion,
+		in.UserDataDir, in.StartURL, in.SortOrder, in.ID); err != nil {
 		return model.Instance{}, err
 	}
 	return s.GetInstance(ctx, in.ID)

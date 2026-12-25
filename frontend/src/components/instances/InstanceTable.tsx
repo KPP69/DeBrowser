@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 /** @jsxRuntime automatic */
 import { AppWindow, Pencil, Play, Square, Trash2 } from "lucide-react";
 import { ACTIVE_STATUSES, STATUS_LABEL } from "../../pages/instancesLogic";
@@ -27,7 +28,7 @@ export interface InstanceTableProps {
   allSelected: boolean;
   batchBusy: boolean;
   browsersLoaded: boolean;
-  actingId: string | null;
+  actingIds: ReadonlySet<string>;
   proxyBindings: BindingView[];
   onToggleSelected: (id: string, checked: boolean) => void;
   onToggleSelectAll: (checked: boolean) => void;
@@ -46,7 +47,7 @@ export default function InstanceTable({
   allSelected,
   batchBusy,
   browsersLoaded,
-  actingId,
+  actingIds,
   proxyBindings,
   onToggleSelected,
   onToggleSelectAll,
@@ -54,7 +55,7 @@ export default function InstanceTable({
   onEdit,
   onDelete,
 }: InstanceTableProps) {
-  const bindingMap = new Map(proxyBindings.map((b) => [b.instanceId, b]));
+  const bindingMap = useMemo(() => new Map(proxyBindings.map((b) => [b.instanceId, b])), [proxyBindings]);
   return (
     <SurfaceCard padding="none" className="min-h-0 flex-1 overflow-auto">
       {loading ? (
@@ -93,6 +94,7 @@ export default function InstanceTable({
             {displayInstances.map((inst) => {
               const active = ACTIVE_STATUSES.has(inst.status);
               const transitioning = inst.status === "starting" || inst.status === "stopping";
+              const rowActing = actingIds.has(inst.id);
               const binding = bindingMap.get(inst.id);
               const tone = STATUS_TONE[inst.status] ?? "neutral";
               return (
@@ -103,7 +105,7 @@ export default function InstanceTable({
                       aria-label={`选择实例 ${inst.name}`}
                       className="h-4 w-4 accent-(--accent)"
                       checked={selectedIds.has(inst.id)}
-                      disabled={batchBusy}
+                      disabled={batchBusy || rowActing}
                       onChange={(e) => onToggleSelected(inst.id, e.target.checked)}
                     />
                   </td>
@@ -129,7 +131,7 @@ export default function InstanceTable({
                           variant="soft-danger"
                           size="sm"
                           title="关闭"
-                          disabled={batchBusy || transitioning || actingId === inst.id || inst.status === "stopping"}
+                          disabled={batchBusy || transitioning || actingIds.has(inst.id) || inst.status === "stopping"}
                           onClick={() => void onRunAction(inst, "stop")}
                         >
                           <Square size={13} /> 关闭
@@ -139,7 +141,7 @@ export default function InstanceTable({
                           variant="soft-accent"
                           size="sm"
                           title="启动"
-                          disabled={batchBusy || active || transitioning || actingId === inst.id}
+                          disabled={batchBusy || active || transitioning || actingIds.has(inst.id)}
                           onClick={() => void onRunAction(inst, "start")}
                         >
                           <Play size={13} /> 启动
@@ -151,7 +153,7 @@ export default function InstanceTable({
                           variant="ghost-icon"
                           size="icon"
                           title={browsersLoaded ? "编辑" : "内核列表加载完成后可编辑"}
-                          disabled={batchBusy || !browsersLoaded || transitioning}
+                          disabled={batchBusy || rowActing || !browsersLoaded || transitioning}
                           onClick={() => onEdit(inst)}
                         >
                           <Pencil size={14} />
@@ -161,7 +163,7 @@ export default function InstanceTable({
                           size="icon"
                           dangerHover
                           title={active ? "实例运行期间不能删除" : "删除实例"}
-                          disabled={batchBusy || active}
+                          disabled={batchBusy || rowActing || active}
                           onClick={() => onDelete(inst)}
                         >
                           <Trash2 size={14} />

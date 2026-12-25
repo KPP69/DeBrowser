@@ -62,7 +62,7 @@ npm run build        # tsc + vite build
 
 `npm test` 实际包含两组：
 
-1. `node --test`：`tests/instancesLogic.test.ts`、`tests/bookmarksLogic.test.ts`、`tests/bookmarksLogic.prop.test.ts`、`tests/stateMachines.prop.test.ts`、`tests/syncLogic.test.ts`、`tests/proxyLogic.test.ts`、`tests/notifications.test.ts`、`tests/operationResult.test.ts`、`tests/syncCaptureScript.test.mjs`、`tests/ime.test.ts`。
+1. `node --test`：`tests/instancesLogic.test.ts`、`tests/bookmarksLogic.test.ts`、`tests/bookmarksLogic.prop.test.ts`、`tests/stateMachines.prop.test.ts`、`tests/exclusiveGuard.test.ts`、`tests/syncLogic.test.ts`、`tests/proxyLogic.test.ts`、`tests/notifications.test.ts`、`tests/operationResult.test.ts`、`tests/syncCaptureScript.test.mjs`、`tests/ime.test.ts`、`tests/frontendArchGates.test.mjs`。
 2. `tsx --test tests/ui/*.test.tsx`：弹窗焦点、IME 组合输入、Esc/Enter、表格、删除确认、顶栏反馈槽、工具栏联动、异步竞态与前端不变量等组件测试。
 
 新增前端测试文件时，必须同步加入 `frontend/package.json` 的 `test` 脚本清单，否则不会被执行（并由 `internal/archcheck` 拦截）。
@@ -90,7 +90,7 @@ task verify
 ```powershell
 gofmt -l .            # 必须无输出
 go vet ./...
-go test -race ./...
+go test -race -p 2 -timeout 10m ./...
 cd frontend
 npm test
 npm run typecheck
@@ -112,39 +112,17 @@ cd ..
 
 ## 7. CI
 
-CI 在 GitHub Actions 的 `windows-latest` 上运行（job `build-windows`），包含 18 个步骤：
+CI 定义以 [.github/workflows/ci.yml](../.github/workflows/ci.yml) 为唯一真源（`windows-latest` / `build-windows`），覆盖 `gofmt`、Wails bindings 一致性、前端 typecheck/test/build、`go vet`、`go test -race ./...`（含 `internal/archcheck`）、短时 Fuzz、Benchmark 冒烟、图标生成与 `wails3 build` 产物上传。
 
-1. Check out repository
-2. Set up Go 1.26.10
-3. Set up Node.js 22
-4. `gofmt` 检查
-5. 安装 Wails CLI v3.0.0
-6. `npm ci`
-7. 生成 bindings
-8. 校验 bindings 与已提交版本一致
-9. 前端类型检查
-10. 前端单元测试
-11. 前端生产构建
-12. `go vet`
-13. `go test -race ./...`（含 `internal/archcheck` 架构与前端守卫）
-14. Go 短时 Fuzz 检查（5 个 `Fuzz*` 目标，均以 `-fuzztime=3000x -parallel=1` 运行）
-15. Go Benchmark 冒烟检查（`-benchtime=50ms`）
-16. 从 `build/appicon.png` 生成 `build/windows/icon.ico`
-17. `wails3 build`（Windows x64）
-18. 上传产物 `DeBrowser-windows-amd64`
+全部分支推送、PR 及手动触发均自动运行（非 `main` 分支自动取消旧排队任务）；发布仍需人工批准，CI 全绿不替代 Windows 11 实机验收。
 
-触发条件：全部分支推送（`branches: ["**"]`）、所有 Pull Request，以及手动触发（`workflow_dispatch`）；非 `main` 分支按分支自动取消旧排队运行。
-
-任何内容都不会自动发布；发布是人工批准的步骤。CI 全绿只说明自动化检查通过，不等于 Windows 11 实机验收通过。
-
-## 8. Windows 构建与打包
+## 8. Windows 便携构建
 
 ```powershell
-task build      # Windows x64 生产构建
-task package    # NSIS 安装包（需要 makensis；尚未纳入 CI）
+task build      # Windows x64 便携可执行文件生产构建
 ```
 
-构建产物包含应用可执行文件与内嵌前端资源。
+DeBrowser 仅采用单文件便携式交付（无 NSIS 安装包），构建产物包含应用可执行文件与内嵌前端资源。
 
 **Mihomo 不随应用打包**：首次启动代理核心时，从 Mihomo 官方 GitHub 发布下载 v1.19.34，校验压缩包与可执行文件双重 SHA-256 后安装到 `data/mihomo/`。构建环境不需要预置核心。
 
@@ -161,6 +139,6 @@ task package    # NSIS 安装包（需要 makensis；尚未纳入 CI）
 ## 10. 已知限制
 
 - Windows 11 x64 only；macOS/Linux 仅支持 `GOOS=windows` 交叉编译与 `go vet` 检查，完整测试与构建需在 Windows 上运行。
-- 项目尚未发布正式版本；没有安装包或便携包产物，`task package` 未纳入 CI。
+- 项目尚未发布正式版本；仅提供便携可执行文件构建（无安装包）。
 - 开发/测试数据库不保证跨测试版本兼容；更换测试版本时可以直接删除 `data/debrowser.db` 重建。
 - 书签树未做虚拟化，数据量很大时滚动性能有限。

@@ -133,7 +133,8 @@ test("SettingsPage renders two cards, 4 storage rows with real sizes, and exclud
     assert.match(fullText, /512\.0 KB\s*\/\s*100 MB/);
 
     assert.match(fullText, /程序目录/);
-    assert.match(fullText, /DeBrowser\s*v1\.4\.2\s*·\s*便携模式/);
+    assert.match(fullText, /DeBrowser\s*v1\.4\.2/);
+    assert.doesNotMatch(fullText, /便携模式/);
 
     const openDirButtons = Array.from(container.querySelectorAll("button")).filter(
       (b) => b.textContent?.trim() === "打开目录",

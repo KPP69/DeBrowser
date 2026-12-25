@@ -15,6 +15,7 @@ import (
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/runner"
 	"github.com/KPP69/DeBrowser/internal/store"
+	"github.com/KPP69/DeBrowser/internal/winfs"
 )
 
 // Runtime timing bounds (vars so tests can shorten them).
@@ -44,14 +45,18 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	if err != nil {
 		return err
 	}
+	s.kernelMu.RLock()
 	s.rtMu.Lock()
 	if s.unverified[id] == unverifiedStartup {
 		s.rtMu.Unlock()
+		s.kernelMu.RUnlock()
 		s.tryRecoverUnverified(c, id)
+		s.kernelMu.RLock()
 		s.rtMu.Lock()
 	}
 	if t, busy := s.transient[id]; busy {
 		s.rtMu.Unlock()
+		s.kernelMu.RUnlock()
 		if t == model.StatusStarting {
 			return fmt.Errorf("实例正在启动中")
 		}
@@ -59,10 +64,12 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	}
 	if _, running := s.procs[id]; running {
 		s.rtMu.Unlock()
+		s.kernelMu.RUnlock()
 		return nil
 	}
 	if s.unverified[id] != 0 {
 		s.rtMu.Unlock()
+		s.kernelMu.RUnlock()
 		return fmt.Errorf("实例运行状态无法确认，不能启动")
 	}
 	s.transient[id] = model.StatusStarting
@@ -75,9 +82,11 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	}
 
 	if inst.KernelID == "" {
+		s.kernelMu.RUnlock()
 		return fail(fmt.Errorf("实例尚未关联浏览器内核，无法启动"))
 	}
 	reg, err := s.store.GetExternalBrowser(c, inst.KernelID)
+	s.kernelMu.RUnlock()
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return fail(fmt.Errorf("实例关联的浏览器内核登记不存在，无法启动"))
@@ -111,7 +120,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	}
 	// Catch untracked browsers (e.g. self-restarted after an update) so we never
 	// launch a second browser against an already-occupied profile.
-	if profileLocked(launchDir) {
+	if winfs.ProfileLocked(launchDir) {
 		return fail(fmt.Errorf("实例文件正被浏览器占用（可能是浏览器自行重启），请先关闭该浏览器"))
 	}
 
@@ -155,9 +164,13 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 
 	w := &procWatch{proc: proc, done: make(chan struct{}), cdpPort: cdpPort}
 	s.rtMu.Lock()
+	if !s.startWatchLocked(id, w) {
+		s.rtMu.Unlock()
+		_ = proc.Close()
+		return fail(fmt.Errorf("应用正在关闭，无法启动实例"))
+	}
 	s.procs[id] = w
 	s.rtMu.Unlock()
-	s.startWatch(id, w)
 
 	abort := func(err error) error {
 		op.Step("确认浏览器运行", logging.StatusFailed, nil)
@@ -175,14 +188,40 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 				op.Step("清理未核验的浏览器进程", logging.StatusSuccess, nil)
 				return fail(err)
 			}
-			s.detachWatch(id, w, false)
+			s.rtMu.Lock()
+			if s.procs[id] == w {
+				delete(s.procs, id)
+			}
+			alreadyExited := w.exited
+			if s.unverified[id] == unverifiedSession {
+				if alreadyExited {
+					delete(s.unverified, id)
+				} else {
+					w.clearUnverifiedOnExit = true
+				}
+			}
+			s.rtMu.Unlock()
+			if alreadyExited {
+				op.Step("清理未核验的浏览器进程", logging.StatusSuccess, nil)
+				return fail(err)
+			}
 			return fail(fmt.Errorf("严重错误：无法确认浏览器进程是否已退出，且运行记录写入失败，重启后可能无法恢复该实例的保护状态：%w", herr))
 		}
 		// If detachWatch reports alreadyExited, the watcher observed the exit before
 		// w.persisted was set and skipped DB cleanup; clear the just-written hold here.
 		if s.detachWatch(id, w, true) {
-			_ = s.store.DeleteInstanceRuntime(c, id)
-			_ = s.store.SetInstanceStatus(c, id, model.StatusStopped)
+			if txErr := s.store.WithTx(c, func(tx *store.Store) error {
+				if derr := tx.DeleteInstanceRuntime(c, id); derr != nil {
+					return derr
+				}
+				return tx.SetInstanceStatus(c, id, model.StatusStopped)
+			}); txErr != nil {
+				if s.log != nil {
+					s.log.Error("failed to clear runtime hold after already-exited abort; keeping unknown hold",
+						"instance", id, "pid", proc.PID(), "error", txErr)
+				}
+				return fail(fmt.Errorf("浏览器进程已退出，但清理运行记录失败，实例保持无法确认状态：%w", txErr))
+			}
 			s.clearUnverifiedMark(id)
 			return fail(err)
 		}
@@ -205,7 +244,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	if info.ExecutablePath == "" {
 		return abort(fmt.Errorf("无法确认浏览器进程的可执行文件，已拒绝认定启动成功"))
 	}
-	if !strings.EqualFold(filepath.Clean(info.ExecutablePath), filepath.Clean(exe)) {
+	if !sameExecutablePath(info.ExecutablePath, exe) {
 		return abort(fmt.Errorf("启动的进程与所选浏览器内核不一致"))
 	}
 	if !info.HasCommandLine {
@@ -221,25 +260,49 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		PID:              proc.PID(),
 		ProcessCreatedAt: proc.CreatedAt(),
 		Platform:         runtime.GOOS,
-		ExecutablePath:   exe,
+		ExecutablePath:   info.ExecutablePath,
 		UserDataDir:      inst.UserDataDir,
 		StartedAt:        time.Now().Format(time.RFC3339),
 	}
-	// Persist under rtMu, serialized against watchProcess so an already-exited
-	// process is never written back as running.
+	// Pre-check exit under rtMu, then commit runtime+status atomically outside rtMu
+	// so SQLite fsync/busy_timeout never stalls concurrent status readers.
 	s.rtMu.Lock()
 	if w.exited || processExited(proc) {
 		s.rtMu.Unlock()
 		return abort(fmt.Errorf("浏览器启动后立即退出"))
 	}
-	if err := s.store.UpsertInstanceRuntime(c, rt); err != nil {
-		s.rtMu.Unlock()
+	s.rtMu.Unlock()
+
+	if err := s.store.WithTx(c, func(tx *store.Store) error {
+		if err := tx.UpsertInstanceRuntime(c, rt); err != nil {
+			return err
+		}
+		return tx.SetInstanceStatus(c, id, model.StatusRunning)
+	}); err != nil {
 		return abort(fmt.Errorf("保存运行状态失败：%w", err))
 	}
-	if err := s.store.SetInstanceStatus(c, id, model.StatusRunning); err != nil {
-		_ = s.store.DeleteInstanceRuntime(c, id)
+
+	s.rtMu.Lock()
+	if w.exited || processExited(proc) {
 		s.rtMu.Unlock()
-		return abort(fmt.Errorf("保存运行状态失败：%w", err))
+		if txErr := s.store.WithTx(c, func(tx *store.Store) error {
+			if err := tx.DeleteInstanceRuntime(c, id); err != nil {
+				return err
+			}
+			return tx.SetInstanceStatus(c, id, model.StatusStopped)
+		}); txErr != nil {
+			if s.log != nil {
+				s.log.Error("failed to roll back immediate-exit runtime record; holding as unknown",
+					"instance", id, "pid", proc.PID(), "error", txErr)
+			}
+			s.detachWatch(id, w, false)
+			s.rtMu.Lock()
+			s.unverified[id] = unverifiedSession
+			delete(s.transient, id)
+			s.rtMu.Unlock()
+			return fmt.Errorf("浏览器启动后立即退出，且清理运行记录失败，实例已进入无法确认状态：%w", txErr)
+		}
+		return abort(fmt.Errorf("浏览器启动后立即退出"))
 	}
 	w.persisted = true
 	delete(s.transient, id)
@@ -261,8 +324,10 @@ func (s *InstanceService) StopInstance(operationID string, id string) error {
 func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	c, cancel := ctx()
 	defer cancel()
+	unlock := s.lockInstanceFiles(id)
 	inst, err := s.loadInstance(c, id)
 	if err != nil {
+		unlock()
 		return err
 	}
 	s.rtMu.Lock()
@@ -275,16 +340,19 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	if tracked {
 		if s.transient[id] == model.StatusStarting {
 			s.rtMu.Unlock()
+			unlock()
 			return fmt.Errorf("实例正在启动中")
 		}
 		if s.transient[id] == model.StatusStopping {
 			s.rtMu.Unlock()
+			unlock()
 			return fmt.Errorf("实例正在关闭中")
 		}
 		s.transient[id] = model.StatusStopping
 		w.stopAsked = true
 	}
 	s.rtMu.Unlock()
+	unlock()
 	if !tracked {
 		if s.effectiveStatus(inst) == model.StatusUnknown {
 			return fmt.Errorf("实例运行状态无法确认，不能执行关闭")
@@ -293,16 +361,33 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	}
 	// From here the watcher owns exit cleanup and clears StatusStopping before
 	// closing w.done; only revert stopAsked/transient on timeout if !w.exited.
-	_ = w.proc.CloseGracefully(closeTimeout)
+	closeErr := w.proc.CloseGracefully(closeTimeout)
 	finish := func() error {
 		op.Step("关闭浏览器", logging.StatusSuccess, nil)
 		s.log.Info("browser instance stopped", "id", id, "pid", w.proc.PID())
 		return nil
 	}
+	if errors.Is(closeErr, runner.ErrNoWindow) {
+		select {
+		case <-w.done:
+			return finish()
+		default:
+		}
+		s.rtMu.Lock()
+		if !w.exited {
+			w.stopAsked = false
+			delete(s.transient, id)
+		}
+		s.rtMu.Unlock()
+		op.Step("关闭浏览器", logging.StatusFailed, nil)
+		return fmt.Errorf("关闭未完成：未找到可关闭的浏览器窗口，实例仍在运行")
+	}
+	timer := time.NewTimer(stopConfirmTimeout)
+	defer timer.Stop()
 	select {
 	case <-w.done:
 		return finish()
-	case <-time.After(stopConfirmTimeout):
+	case <-timer.C:
 	}
 	select {
 	case <-w.done:

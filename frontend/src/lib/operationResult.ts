@@ -3,8 +3,8 @@
 //
 // 规则（全局统一）：
 // - 全部成功 → success
-// - 部分成功、部分失败 → warning
-// - 全部失败（实际执行的项目无一成功） → error
+// - 部分成功，或失败与跳过并存 → warning
+// - 全部失败（无成功且无跳过） → error
 // - 全部跳过、没有实际执行 → info
 // - 没有任何项目 → null（不产生通知）
 import type { NotificationKind } from "./notifications.ts";
@@ -25,8 +25,9 @@ export function classifyCounts(
 /**
  * 书签同步结果分类：必须同时看实例与书签两个口径——
  * 实例成功但书签写入失败（failedBookmarks > 0）不是成功。
- * 成功证据 = 成功实例数 + 新增书签数；失败证据 = 失败
- * 实例数 + 失败书签数。
+ * 成功口径 = 成功实例数 + 新增书签数；失败口径 = 失败
+ * 实例数 + 失败书签数；跳过口径 = 跳过实例数 + 跳过书签数。
+ * 三者皆为 0 时返回 null，不产生通知。
  */
 export function classifySyncResult(r: {
   successInstances: number;
@@ -35,11 +36,12 @@ export function classifySyncResult(r: {
   addedBookmarks: number;
   skippedBookmarks: number;
   failedBookmarks: number;
-}): NotificationKind {
-  const failed = r.failedInstances + r.failedBookmarks;
-  const succeeded = r.successInstances + r.addedBookmarks;
-  if (failed === 0) return succeeded > 0 ? "success" : "info";
-  return succeeded > 0 ? "warning" : "error";
+}): NotificationKind | null {
+  return classifyCounts(
+    r.successInstances + r.addedBookmarks,
+    r.failedInstances + r.failedBookmarks,
+    r.skippedInstances + r.skippedBookmarks,
+  );
 }
 
 /**
@@ -55,10 +57,9 @@ export function classifyApplyResult(r: {
   affectedNodes: number;
   failedNodes: number;
 }): NotificationKind | null {
-  const failed = r.failedInstances + r.failedNodes;
-  const succeeded = r.updatedInstances + r.affectedNodes;
-  const total = succeeded + failed + r.skippedInstances;
-  if (total <= 0) return null;
-  if (failed === 0) return succeeded > 0 ? "success" : "info";
-  return succeeded > 0 ? "warning" : "error";
+  return classifyCounts(
+    r.updatedInstances + r.affectedNodes,
+    r.failedInstances + r.failedNodes,
+    r.skippedInstances,
+  );
 }

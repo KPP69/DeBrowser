@@ -16,7 +16,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Dialog, Modal } from "../../src/components/Modal.tsx";
+import { Modal } from "../../src/components/Modal.tsx";
 import NotificationCenter from "../../src/components/notifications/NotificationCenter.tsx";
 import { useNotificationStore } from "../../src/stores/useNotificationStore.ts";
 
@@ -34,7 +34,7 @@ function TypingHarness({
 }) {
   const [value, setValue] = useState("");
   return (
-    <Dialog open onClose={() => onClose()} onSubmit={() => onSubmit()}>
+    <Modal title="测试弹窗" open onClose={() => onClose()} onSubmit={() => onSubmit()}>
       <div>
         <button type="button">添加订阅</button>
         <button type="button">本地添加</button>
@@ -43,7 +43,7 @@ function TypingHarness({
         名称
         <input value={value} onChange={(e) => setValue(e.target.value)} />
       </label>
-    </Dialog>
+    </Modal>
   );
 }
 
@@ -175,7 +175,7 @@ function NestedHarness({
   const [innerOpen, setInnerOpen] = useState(false);
   const [value, setValue] = useState("已输入");
   return (
-    <Dialog open onClose={() => onOuterClose()}>
+    <Modal title="测试弹窗" open onClose={() => onOuterClose()}>
       <label>
         名称
         <input value={value} onChange={(e) => setValue(e.target.value)} />
@@ -184,7 +184,8 @@ function NestedHarness({
         选择
       </button>
       {innerOpen && (
-        <Dialog
+        <Modal
+          title="测试弹窗"
           open
           onClose={() => {
             onInnerClose();
@@ -192,9 +193,9 @@ function NestedHarness({
           }}
         >
           <p>选择器弹窗</p>
-        </Dialog>
+        </Modal>
       )}
-    </Dialog>
+    </Modal>
   );
 }
 
@@ -270,13 +271,13 @@ test("Enter in a stacked top dialog does not submit the lower dialog", () => {
   const renderStacked = (innerOpen: boolean) => {
     root.render(
       <>
-        <Dialog open onClose={() => {}} onSubmit={() => { outerSubmitted += 1; }}>
+        <Modal title="测试弹窗" open onClose={() => {}} onSubmit={() => { outerSubmitted += 1; }}>
           <input aria-label="外层输入" />
-        </Dialog>
+        </Modal>
         {innerOpen && (
-          <Dialog open onClose={() => {}} onSubmit={() => { innerSubmitted += 1; }}>
+          <Modal title="测试弹窗" open onClose={() => {}} onSubmit={() => { innerSubmitted += 1; }}>
             <input aria-label="内层输入" />
-          </Dialog>
+          </Modal>
         )}
       </>,
     );
@@ -312,9 +313,9 @@ test("Esc closes NotificationCenter instead of an underlying dialog", () => {
     useNotificationStore.getState().setCenterOpen(false);
     root.render(
       <>
-        <Dialog open onClose={() => { dialogClosed += 1; }}>
+        <Modal title="测试弹窗" open onClose={() => { dialogClosed += 1; }}>
           <p>底层弹窗</p>
-        </Dialog>
+        </Modal>
         <NotificationCenter />
       </>,
     );
@@ -358,10 +359,10 @@ test("Tab/Shift+Tab traps focus back inside modal when activeElement is outside"
   try {
     act(() => {
       root.render(
-        <Dialog open onClose={() => {}}>
+        <Modal title="测试弹窗" open onClose={() => {}}>
           <button type="button">内部一</button>
           <button type="button">内部二</button>
-        </Dialog>,
+        </Modal>,
       );
     });
     const innerButtons = container.querySelectorAll("button");
@@ -396,7 +397,8 @@ test("Enter and Escape during IME composition (isComposing=true) do not submit o
   try {
     act(() => {
       root.render(
-        <Dialog
+        <Modal
+          title="测试弹窗"
           open
           onClose={() => {
             closed += 1;
@@ -406,7 +408,7 @@ test("Enter and Escape during IME composition (isComposing=true) do not submit o
           }}
         >
           <input aria-label="中文输入" />
-        </Dialog>,
+        </Modal>,
       );
     });
     const input = container.querySelector("input") as HTMLInputElement;
@@ -450,5 +452,29 @@ test("stacked Modals get unique aria-labelledby IDs and role=dialog", () => {
     assert.ok(id1 && id2 && id1 !== id2, `expected distinct title IDs, got ${id1} and ${id2}`);
   } finally {
     cleanup(root, container);
+  }
+});
+
+test("NotificationCenter exposes role=dialog, aria-modal=true, aria-label, and traps Tab focus", () => {
+  useNotificationStore.getState().clearAll();
+  useNotificationStore.getState().setCenterOpen(true);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root: Root = createRoot(host);
+  try {
+    act(() => { root.render(<NotificationCenter />); });
+    const dialog = host.querySelector('[role="dialog"]');
+    assert.ok(dialog, "NotificationCenter must render role=dialog");
+    assert.equal(dialog.getAttribute("aria-modal"), "true");
+    assert.equal(dialog.getAttribute("aria-label"), "通知台");
+    const closeBtn = dialog.querySelector('button[aria-label="关闭通知台"]') as HTMLButtonElement | null;
+    assert.ok(closeBtn, "close button must exist inside dialog");
+    document.body.focus();
+    act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); });
+    assert.ok(dialog.contains(document.activeElement), "Tab must trap focus inside NotificationCenter");
+  } finally {
+    act(() => { root.unmount(); });
+    host.remove();
+    useNotificationStore.getState().setCenterOpen(false);
   }
 });

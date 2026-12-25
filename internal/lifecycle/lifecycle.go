@@ -51,15 +51,38 @@ func SafeGo(log *slog.Logger, name string, fn func()) {
 	}()
 }
 
+const maxConsecutiveTickerPanics = 3
+
+func invokeTickerCallback(fn func()) (panicked bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			panicked = true
+			resolveLogger(nil).Error("background goroutine panicked",
+				"goroutine", "lifecycle.RunTicker",
+				"panic", logging.ScrubErrorText(fmt.Sprint(r)),
+				"stack", logging.ScrubErrorText(string(debug.Stack())),
+			)
+		}
+	}()
+	fn()
+	return false
+}
+
 // RunTicker starts a goroutine that calls fn on every tick of
 // interval until ctx is cancelled. The returned channel is closed
 // when the goroutine has fully exited — after it closes, fn is
 // guaranteed never to run again, so callers can safely release the
 // resources fn used (database handles, files) once they observe it.
 //
-// If interval <= 0, RunTicker fails closed without spawning a
+// If interval <= 0 or fn == nil, RunTicker fails closed without spawning a
 // goroutine or panicking: it logs an error and returns an already
 // closed channel.
+//
+// Each tick invocation recovers panics and logs them (with secrets scrubbed)
+// to the registered default logger so a single transient panic never kills
+// the loop. A successful tick resets the consecutive-panic counter; after 3
+// consecutive panicking ticks, RunTicker logs the stop and exits, closing
+// done even if ctx has not been cancelled.
 //
 // fn runs on the loop goroutine; a slow fn simply delays later ticks
 // (time.Ticker semantics). Cancelling ctx while fn is in flight does
@@ -83,28 +106,38 @@ func RunTicker(ctx context.Context, interval time.Duration, fn func()) <-chan st
 		close(done)
 		return done
 	}
+	if fn == nil {
+		resolveLogger(nil).Error("lifecycle.RunTicker called with nil callback")
+		close(done)
+		return done
+	}
 	SafeGo(nil, "lifecycle.RunTicker", func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		consecutivePanics := 0
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				// A tick and the cancellation can both be ready
-				// when the select wakes; Go then chooses randomly.
-				// Re-check the context: if cancellation has been
-				// OBSERVED by this point, start no callback. A
-				// cancellation racing this very check is treated
-				// as landing during the callback (which is then
-				// allowed to finish) — callers must rely on the
-				// done channel, never on this check alone, before
-				// releasing the resources fn uses.
+				// Go's select picks randomly when both ticker.C and ctx.Done()
+				// are ready; re-check ctx so observed cancellation never starts
+				// another tick.
 				if ctx.Err() != nil {
 					return
 				}
-				fn()
+				if invokeTickerCallback(fn) {
+					consecutivePanics++
+					if consecutivePanics >= maxConsecutiveTickerPanics {
+						resolveLogger(nil).Error("lifecycle.RunTicker stopped after consecutive panics",
+							"consecutive_panics", consecutivePanics,
+						)
+						return
+					}
+					continue
+				}
+				consecutivePanics = 0
 			}
 		}
 	})

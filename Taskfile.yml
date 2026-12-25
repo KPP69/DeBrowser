@@ -25,6 +25,7 @@ vars:
     ./internal/settings
     ./internal/store
     ./internal/version
+    ./internal/winfs
 
 includes:
   common: ./build/Taskfile.yml
@@ -35,11 +36,6 @@ tasks:
     summary: 'Builds the application for the target OS (default: host OS)'
     cmds:
       - task: "{{.GOOS}}:build"
-
-  package:
-    summary: 'Packages a production build (Windows: NSIS installer)'
-    cmds:
-      - task: "{{.GOOS}}:package"
 
   run:
     summary: Runs the built application
@@ -61,12 +57,12 @@ tasks:
     cmds:
       - |
         {{if eq OS "windows"}}
-        pwsh -NoProfile -Command "$u = gofmt -l .; if ($u) { Write-Error \"Unformatted Go files: $u\"; exit 1 }"
+        powershell -NoProfile -Command '$u = gofmt -l .; if ($u) { Write-Error ("Unformatted Go files: " + ($u -join ", ")); exit 1 }'
         {{else}}
         test -z "$(gofmt -l .)" || (echo "Unformatted Go files:" && gofmt -l . && exit 1)
         {{end}}
       - '{{if eq OS "windows"}}go vet ./...{{else}}go vet {{.CROSS_PLATFORM_GO_PKGS}}{{end}}'
-      - '{{if eq OS "windows"}}go test -race ./...{{else}}go test -race {{.CROSS_PLATFORM_GO_PKGS}}{{end}}'
+      - '{{if eq OS "windows"}}go test -race -p 2 -timeout 10m ./...{{else}}go test -race {{.CROSS_PLATFORM_GO_PKGS}}{{end}}'
 
   verify:frontend:
     desc: Runs frontend TypeScript typecheck, unit/UI tests, and production build
@@ -75,6 +71,40 @@ tasks:
       - '{{.PACKAGE_MANAGER}} run typecheck'
       - '{{.PACKAGE_MANAGER}} test'
       - '{{.PACKAGE_MANAGER}} run build'
+
+  verify:bindings:
+    desc: Regenerates Wails TypeScript bindings and fails if committed frontend/bindings drifted (CI parity)
+    cmds:
+      - wails3 generate bindings -clean=true -ts -i
+      - |
+        {{if eq OS "windows"}}
+        powershell -NoProfile -Command 'git diff --exit-code -- frontend/bindings; if ($LASTEXITCODE -ne 0) { Write-Error "Generated bindings differ from committed frontend/bindings."; exit 1 }; $u = git status --porcelain -- frontend/bindings; if ($u) { Write-Error ("Untracked generated binding files detected: " + ($u -join ", ")); exit 1 }'
+        {{else}}
+        git diff --exit-code -- frontend/bindings && test -z "$(git status --porcelain -- frontend/bindings)"
+        {{end}}
+
+  verify:icons:
+    desc: Regenerates build/windows/icon.ico from build/appicon.png and fails if committed icon drifted (CI parity)
+    cmds:
+      - wails3 generate icons -input build/appicon.png "-macfilename=" -windowsfilename build/windows/icon.ico
+      - |
+        {{if eq OS "windows"}}
+        powershell -NoProfile -Command 'git diff --exit-code -- build/windows/icon.ico; if ($LASTEXITCODE -ne 0) { Write-Error "Generated icon differs from committed build/windows/icon.ico."; exit 1 }; $u = git status --porcelain -- build/windows/icon.ico; if ($u) { Write-Error ("Untracked generated icon detected: " + ($u -join ", ")); exit 1 }'
+        {{else}}
+        git diff --exit-code -- build/windows/icon.ico && test -z "$(git status --porcelain -- build/windows/icon.ico)"
+        {{end}}
+
+  verify:fuzz:
+    desc: Runs CI-parity short Go fuzz checks (3000x per target)
+    cmds:
+      - go test '-run=^$' '-fuzz=^FuzzParseAndValidateBookmarks$' -fuzztime=3000x -parallel=1 ./internal/chromebookmarks
+      - go test '-run=^$' '-fuzz=^FuzzGuardQuotedSecretsAndLongTokens$' -fuzztime=3000x -parallel=1 ./internal/logging
+      - go test '-run=^$' '-fuzz=^FuzzGuardScrub$' -fuzztime=3000x -parallel=1 ./internal/logging
+      - go test '-run=^$' '-fuzz=^FuzzGenerateConfig$' -fuzztime=3000x -parallel=1 ./internal/mihomo
+      - cmd: go test '-run=^$' '-fuzz=^FuzzParseProxyNodes$' -fuzztime=3000x -parallel=1 ./internal/service
+        platforms: [windows]
+      - cmd: go test '-run=^$' '-fuzz=^FuzzSafeStartURL$' -fuzztime=3000x -parallel=1 ./internal/service
+        platforms: [windows]
 
   verify:bench:
     desc: Runs short Go benchmark smoke checks (full on Windows, cross-platform packages on non-Windows)

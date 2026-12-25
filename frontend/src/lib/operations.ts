@@ -89,10 +89,11 @@ export async function runOperation(
   opts: RunOperationOptions,
   fn: (opId: string) => Promise<string | OperationOutcome | void>,
 ): Promise<boolean> {
-  opts.onStart?.();
-  const opId = newOperationId();
+  let opId = "";
   const important = Boolean(opts.important);
   try {
+    opts.onStart?.();
+    opId = newOperationId();
     const result = await fn(opId);
     if (typeof result === "string") {
       notifySuccess(result, { operationId: opId, important });

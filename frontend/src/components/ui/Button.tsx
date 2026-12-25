@@ -38,7 +38,7 @@ const SIZE_CLS: Record<ButtonSize, string> = {
   icon: "h-7 w-7 rounded-md justify-center",
 };
 
-export function buttonClass({
+function buttonClass({
   variant = "secondary",
   size = "md",
   dangerHover = false,

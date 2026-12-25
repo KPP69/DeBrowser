@@ -148,3 +148,32 @@ func TestWindowsLaunchUnconfirmedTerminationIsReported(t *testing.T) {
 		t.Fatal("child did not exit after the cleanup kill")
 	}
 }
+
+func TestWindowsProcessCloseDetachesWithoutKillingChild(t *testing.T) {
+	l := winLauncher{}
+	launched, err := launchChild(t, l, 0)
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	defer killAndWait(t, launched)
+
+	reopened, err := l.Open(launched.PID(), launched.CreatedAt())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatalf("second Close (idempotent): %v", err)
+	}
+
+	// Closing the detached handle must NOT kill the live child process.
+	info, err := l.Inspect(launched.PID())
+	if err != nil {
+		t.Fatalf("child vanished after Close(): %v", err)
+	}
+	if info.CreatedAt != launched.CreatedAt() || !info.HasCommandLine {
+		t.Fatalf("unexpected Inspect after Close(): %+v", info)
+	}
+}

@@ -14,18 +14,50 @@ import (
 	"time"
 )
 
-// Client talks to the Mihomo control API; errors carry only method, path and status (never secrets or URLs).
+const maxDiscardBodyBytes = 4096
+
+// Client talks to the Mihomo control API over a single pooled HTTP transport;
+// errors carry only method, path and status (never secrets or URLs).
 type Client struct {
-	base   string
-	secret string
-	http   *http.Client
+	base      string
+	secret    string
+	transport *http.Transport
+	http      *http.Client
 }
 
 func NewClient(port int, secret string) *Client {
+	tr := &http.Transport{
+		Proxy:               nil,
+		IdleConnTimeout:     30 * time.Second,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 16,
+	}
 	return &Client{
-		base:   fmt.Sprintf("http://127.0.0.1:%d", port),
-		secret: secret,
-		http:   &http.Client{Timeout: 10 * time.Second},
+		base:      fmt.Sprintf("http://127.0.0.1:%d", port),
+		secret:    secret,
+		transport: tr,
+		http: &http.Client{
+			// Per-call timeouts are enforced via request contexts (e.g. 2s Version, 15s ReloadConfig).
+			Timeout:   0,
+			Transport: tr,
+			// Never follow redirects from the local control API: a redirect
+			// could otherwise forward Authorization: Bearer <secret> elsewhere.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
+}
+
+// CloseIdleConnections releases any idle pooled HTTP connections held by Client.
+func (c *Client) CloseIdleConnections() {
+	if c == nil {
+		return
+	}
+	if c.transport != nil {
+		c.transport.CloseIdleConnections()
+	} else if c.http != nil {
+		c.http.CloseIdleConnections()
 	}
 }
 
@@ -55,7 +87,7 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body io.Rea
 	}
 	defer resp.Body.Close()
 	if !readBody {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDiscardBodyBytes))
 		return resp.StatusCode, nil, nil
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))

@@ -25,7 +25,7 @@ function compareNodes(a: LibraryNodeLike, b: LibraryNodeLike): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-export function parentKeyOf(node: LibraryNodeLike): string {
+function parentKeyOf(node: LibraryNodeLike): string {
   return node.parentId ?? "";
 }
 
