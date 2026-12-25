@@ -269,12 +269,6 @@ func (s *ProxyService) probeCoreHealthy(mgr *mihomo.Manager, cl *mihomo.Client, 
 // when a managed process is running.
 func (s *ProxyService) GetCoreStatus() CoreStatusView {
 	s.mu.Lock()
-	if s.shuttingDown {
-		s.mu.Unlock()
-		err := fmt.Errorf("应用正在关闭，无法启动代理核心")
-		finishOp(op, err)
-		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
-	}
 	if s.state == coreStarting {
 		s.mu.Unlock()
 		return CoreStatusView{Starting: true, Version: mihomo.CoreVersion, Message: "代理核心正在启动中"}
@@ -321,6 +315,12 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_start", "proxy_core", "")
 
 	s.mu.Lock()
+	if s.shuttingDown {
+		s.mu.Unlock()
+		err := fmt.Errorf("应用正在关闭，无法启动代理核心")
+		finishOp(op, err)
+		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+	}
 	if s.state == coreStarting {
 		s.mu.Unlock()
 		err := fmt.Errorf("代理核心正在启动中，请稍候")
