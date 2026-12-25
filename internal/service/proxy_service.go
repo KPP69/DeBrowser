@@ -79,14 +79,14 @@ type ProxyService struct {
 	mu           sync.Mutex // Level 8: short in-memory state lock only
 	shuttingDown bool
 	state        coreState
-	coreEpoch   uint64
-	desiredGen  uint64
-	appliedGen  uint64
-	manager     *mihomo.Manager
-	secret      string
-	httpClient  *mihomo.Client
-	startCancel context.CancelFunc
-	startDone   chan struct{}
+	coreEpoch    uint64
+	desiredGen   uint64
+	appliedGen   uint64
+	manager      *mihomo.Manager
+	secret       string
+	httpClient   *mihomo.Client
+	startCancel  context.CancelFunc
+	startDone    chan struct{}
 
 	startCoreFn       func(ctx context.Context) error
 	reloadFn          func(ctx context.Context) error
