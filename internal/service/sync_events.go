@@ -36,7 +36,7 @@ type PageEvent struct {
 // flow (text, navigation, target lifecycle).
 func (e PageEvent) IsCritical() bool {
 	switch e.Kind {
-	case "keyup", "pointerup", "input", "compositionend",
+	case "keyup", "pointerup", "pointercancel", "input", "compositionend",
 		"navigate", "reload", "release",
 		"targetcreated", "targetclosed", "targetactivated":
 		return true

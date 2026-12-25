@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -14,6 +15,8 @@ import (
 )
 
 const syncWorldName = "debrowser-sync"
+
+var errTargetForgotten = errors.New("目标页在附加过程中已关闭")
 
 // pageTracker attaches to page targets of one CDP connection (single-flight
 // per target), installs the isolated-world observer on the master side, and
@@ -28,10 +31,10 @@ type pageTracker struct {
 	sessions   map[string]string // targetID -> sessionID
 	bySession  map[string]string // reverse index (sessionID -> targetID) for O(1) event lookup
 	mainFrames map[string]string // targetID -> main frameID
-	// isoCtx records execution context IDs created for syncWorldName per session.
-	// Runtime.addBinding is registered globally so post-navigation contexts stay
-	// bound, and onBindingCalled admits only contexts in isoCtx so main-world
-	// page scripts cannot forge events.
+	// isoCtx records live execution context IDs created for syncWorldName per
+	// session. Runtime.addBinding is scoped to executionContextName=syncWorldName
+	// AND executionContextDestroyed/Cleared evict stale IDs so cross-origin
+	// renderer swaps cannot reuse an old ID to forge events.
 	isoCtx     map[string]map[int]bool
 	attaching  map[string]*attachCall
 	ready      map[string]bool
@@ -42,8 +45,9 @@ type pageTracker struct {
 }
 
 type attachCall struct {
-	done chan struct{}
-	err  error
+	done      chan struct{}
+	err       error
+	forgotten bool
 }
 
 func newPageTracker(client *cdp.Client, master bool, onEvent func(string, PageEvent), onReady func(string)) *pageTracker {
@@ -63,6 +67,8 @@ func newPageTracker(client *cdp.Client, master bool, onEvent func(string, PageEv
 	if client != nil {
 		client.On("Runtime.bindingCalled", t.onBindingCalled)
 		client.On("Runtime.executionContextCreated", t.onContextCreated)
+		client.On("Runtime.executionContextDestroyed", t.onContextDestroyed)
+		client.On("Runtime.executionContextsCleared", t.onContextsCleared)
 	}
 	return t
 }
@@ -97,19 +103,6 @@ func (t *pageTracker) IsReady(targetID string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.ready[targetID]
-}
-
-func (t *pageTracker) WaitReady(ctx context.Context, targetID string) error {
-	for {
-		if t.IsReady(targetID) {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(25 * time.Millisecond):
-		}
-	}
 }
 
 func (t *pageTracker) VisibleTarget() string {
@@ -153,6 +146,9 @@ func (t *pageTracker) mainFrameOf(targetID string) string {
 func (t *pageTracker) Forget(targetID string) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if call, ok := t.attaching[targetID]; ok {
+		call.forgotten = true
+	}
 	sid := t.sessions[targetID]
 	if sid != "" {
 		delete(t.isoCtx, sid)
@@ -168,10 +164,28 @@ func (t *pageTracker) Forget(targetID string) string {
 	return sid
 }
 
+func (t *pageTracker) forgetIfSession(targetID, sid string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.sessions[targetID] != sid {
+		return
+	}
+	delete(t.isoCtx, sid)
+	delete(t.bySession, sid)
+	delete(t.sessions, targetID)
+	delete(t.mainFrames, targetID)
+	delete(t.ready, targetID)
+	if _, had := t.visible[targetID]; had {
+		delete(t.visible, targetID)
+		t.visibleGen++
+	}
+}
+
 // Attach attaches to targetID at most once concurrently (single-flight).
+// Returning nil guarantees the target is fully attached and ready.
 func (t *pageTracker) Attach(ctx context.Context, targetID string) error {
 	t.mu.Lock()
-	if _, ok := t.sessions[targetID]; ok {
+	if _, ok := t.sessions[targetID]; ok && t.ready[targetID] {
 		t.mu.Unlock()
 		return nil
 	}
@@ -188,17 +202,19 @@ func (t *pageTracker) Attach(ctx context.Context, targetID string) error {
 	t.attaching[targetID] = call
 	t.mu.Unlock()
 
-	err := t.attach(ctx, targetID)
+	err := t.attach(ctx, targetID, call)
 
 	t.mu.Lock()
-	delete(t.attaching, targetID)
+	if t.attaching[targetID] == call {
+		delete(t.attaching, targetID)
+	}
 	call.err = err
 	close(call.done)
 	t.mu.Unlock()
 	return err
 }
 
-func (t *pageTracker) attach(ctx context.Context, targetID string) (err error) {
+func (t *pageTracker) attach(ctx context.Context, targetID string, call *attachCall) (err error) {
 	raw, err := t.client.Call(ctx, "", "Target.attachToTarget", map[string]any{
 		"targetId": targetID, "flatten": true,
 	})
@@ -213,6 +229,13 @@ func (t *pageTracker) attach(ctx context.Context, targetID string) (err error) {
 	}
 	sid := attached.SessionID
 	t.mu.Lock()
+	if call.forgotten {
+		t.mu.Unlock()
+		dctx, dcancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, _ = t.client.Call(dctx, "", "Target.detachFromTarget", map[string]any{"sessionId": sid})
+		dcancel()
+		return errTargetForgotten
+	}
 	t.sessions[targetID] = sid
 	t.bySession[sid] = targetID
 	t.mu.Unlock()
@@ -223,7 +246,7 @@ func (t *pageTracker) attach(ctx context.Context, targetID string) (err error) {
 			dctx, dcancel := context.WithTimeout(context.Background(), 3*time.Second)
 			_, _ = t.client.Call(dctx, "", "Target.detachFromTarget", map[string]any{"sessionId": sid})
 			dcancel()
-			t.Forget(targetID)
+			t.forgetIfSession(targetID, sid)
 		}
 	}()
 
@@ -235,7 +258,8 @@ func (t *pageTracker) attach(ctx context.Context, targetID string) (err error) {
 	}
 	if t.master {
 		if _, err = t.client.Call(ctx, sid, "Runtime.addBinding", map[string]any{
-			"name": capture.BindingName,
+			"name":                 capture.BindingName,
+			"executionContextName": syncWorldName,
 		}); err != nil {
 			return err
 		}
@@ -260,14 +284,24 @@ func (t *pageTracker) attach(ctx context.Context, targetID string) (err error) {
 		return fmt.Errorf("读取页面框架失败")
 	}
 	t.mu.Lock()
+	if call.forgotten || t.sessions[targetID] != sid {
+		t.mu.Unlock()
+		return errTargetForgotten
+	}
 	t.mainFrames[targetID] = tree.FrameTree.Frame.ID
-	t.ready[targetID] = true
 	t.mu.Unlock()
 	if t.master {
-		if err = t.installInExistingWorld(ctx, targetID, sid); err != nil {
+		if err = t.installInExistingWorld(ctx, targetID, sid, call); err != nil {
 			return fmt.Errorf("在主实例页面安装观察脚本失败：%w", err)
 		}
 	}
+	t.mu.Lock()
+	if call.forgotten || t.sessions[targetID] != sid {
+		t.mu.Unlock()
+		return errTargetForgotten
+	}
+	t.ready[targetID] = true
+	t.mu.Unlock()
 	if t.onReady != nil {
 		onReady := t.onReady
 		lifecycle.SafeGo(nil, "sync.pageOnReady", func() { onReady(targetID) })
@@ -275,7 +309,7 @@ func (t *pageTracker) attach(ctx context.Context, targetID string) (err error) {
 	return nil
 }
 
-func (t *pageTracker) installInExistingWorld(ctx context.Context, targetID, sid string) error {
+func (t *pageTracker) installInExistingWorld(ctx context.Context, targetID, sid string, call *attachCall) error {
 	frameID := t.mainFrameOf(targetID)
 	if frameID == "" {
 		return fmt.Errorf("页面主框架未知")
@@ -293,6 +327,10 @@ func (t *pageTracker) installInExistingWorld(ctx context.Context, targetID, sid 
 		return fmt.Errorf("创建页面隔离执行环境失败")
 	}
 	t.mu.Lock()
+	if call.forgotten || t.sessions[targetID] != sid {
+		t.mu.Unlock()
+		return errTargetForgotten
+	}
 	if t.isoCtx[sid] == nil {
 		t.isoCtx[sid] = map[int]bool{}
 	}
@@ -326,6 +364,35 @@ func (t *pageTracker) onContextCreated(ev cdp.Event) {
 		t.isoCtx[ev.SessionID] = map[int]bool{}
 	}
 	t.isoCtx[ev.SessionID][p.Context.ID] = true
+}
+
+func (t *pageTracker) onContextDestroyed(ev cdp.Event) {
+	if !t.master || ev.SessionID == "" {
+		return
+	}
+	var p struct {
+		ExecutionContextID int `json:"executionContextId"`
+	}
+	if err := json.Unmarshal(ev.Params, &p); err != nil || p.ExecutionContextID == 0 {
+		return
+	}
+	t.mu.Lock()
+	if ctxs := t.isoCtx[ev.SessionID]; ctxs != nil {
+		delete(ctxs, p.ExecutionContextID)
+		if len(ctxs) == 0 {
+			delete(t.isoCtx, ev.SessionID)
+		}
+	}
+	t.mu.Unlock()
+}
+
+func (t *pageTracker) onContextsCleared(ev cdp.Event) {
+	if !t.master || ev.SessionID == "" {
+		return
+	}
+	t.mu.Lock()
+	delete(t.isoCtx, ev.SessionID)
+	t.mu.Unlock()
 }
 
 func (t *pageTracker) onBindingCalled(ev cdp.Event) {

@@ -146,25 +146,33 @@ type Client struct {
 	handlersMu sync.RWMutex
 	handlers   map[string][]EventHandler
 
-	events   chan Event
-	done     chan struct{}
-	doneOnce sync.Once
-	readDone chan struct{}
-	drained  chan struct{}
+	events           chan Event
+	droppedTelemetry atomic.Int64
+	done             chan struct{}
+	doneOnce         sync.Once
+	readDone         chan struct{}
+	drained          chan struct{}
 }
 
 // eventQueueSize bounds one connection's pending event queue.
 // At 60+ events per second of pointer traffic this is many
-// seconds of headroom; overflow closes the connection (see
-// the package comment) instead of dropping critical events.
-const eventQueueSize = 1024
+// seconds of headroom; overflow of control-plane or discrete
+// events closes the connection instead of silently dropping
+// critical events. Lossy high-rate pointermove/wheel telemetry
+// is capped at telemetryQueueLimit so it can never starve or
+// kill the control plane.
+const (
+	eventQueueSize      = 1024
+	telemetryQueueLimit = eventQueueSize / 2
+)
 
-// Keepalive ping cadence and pong timeout for detecting hung or
-// half-open browser debugging sockets. Package variables so tests
-// can shorten them deterministically.
+// Keepalive ping cadence, pong timeout, and connection-scoped
+// write timeout for detecting hung or half-open browser sockets.
+// Package variables so tests can shorten them deterministically.
 var (
-	pingInterval = 15 * time.Second
-	pingTimeout  = 5 * time.Second
+	pingInterval     = 15 * time.Second
+	pingTimeout      = 5 * time.Second
+	callWriteTimeout = 5 * time.Second
 )
 
 // Dial connects to a previously discovered WebSocket URL. The
@@ -262,18 +270,48 @@ func (c *Client) readLoop() {
 			continue
 		}
 		ev := Event{Method: msg.Method, SessionID: msg.SessionID, Params: msg.Params}
+		if len(c.events) >= telemetryQueueLimit && isLossyTelemetryEvent(ev) {
+			c.droppedTelemetry.Add(1)
+			continue
+		}
 		select {
 		case c.events <- ev:
 		default:
+			if isLossyTelemetryEvent(ev) {
+				c.droppedTelemetry.Add(1)
+				continue
+			}
 			// The dispatcher is more than a full queue
-			// behind: continuing would mean either blocking
-			// command responses or dropping an event whose
-			// criticality this layer cannot judge. Close
-			// the connection; the owner applies its failure
-			// policy (fail the follower / end the session).
+			// behind on non-lossy/control-plane events:
+			// close the connection rather than blocking
+			// command responses or silently dropping a
+			// critical event.
 			return
 		}
 	}
+}
+
+// isLossyTelemetryEvent reports whether ev is a high-rate
+// Runtime.bindingCalled payload carrying pointermove or wheel
+// telemetry that may be shed under queue pressure to protect
+// control-plane and discrete input events.
+func isLossyTelemetryEvent(ev Event) bool {
+	if ev.Method != "Runtime.bindingCalled" || len(ev.Params) == 0 {
+		return false
+	}
+	var p struct {
+		Payload string `json:"payload"`
+	}
+	if err := json.Unmarshal(ev.Params, &p); err != nil || p.Payload == "" {
+		return false
+	}
+	var inner struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal([]byte(p.Payload), &inner); err != nil {
+		return false
+	}
+	return inner.Kind == "pointermove" || inner.Kind == "wheel"
 }
 
 // dispatchLoop is the connection's single event dispatcher:
@@ -392,6 +430,9 @@ var errClosed = errors.New("调试连接已关闭")
 // Call sends one command and waits for its response or the
 // context. sessionID may be empty for browser-level commands.
 func (c *Client) Call(ctx context.Context, sessionID, method string, params any) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var rawParams json.RawMessage
 	if params != nil {
 		b, err := json.Marshal(params)
@@ -411,13 +452,19 @@ func (c *Client) Call(ctx context.Context, sessionID, method string, params any)
 	c.mu.Unlock()
 
 	msg := wireMessage{ID: id, Method: method, SessionID: sessionID, Params: rawParams}
-	if err := wsjson.Write(ctx, c.conn, msg); err != nil {
+	// Use a connection-scoped write context rather than the caller's ctx so
+	// a tight caller deadline expiring mid-write never poisons a healthy
+	// shared WebSocket connection.
+	wctx, wcancel := context.WithTimeout(c.connCtx, callWriteTimeout)
+	err := wsjson.Write(wctx, c.conn, msg)
+	wcancel()
+	if err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
-		// A failed or context-cancelled Write leaves the coder/websocket
-		// connection unusable; tear it down immediately so callers observe
-		// Done and no in-flight requests hang.
+		// A failed Write against the connection-scoped context leaves the
+		// coder/websocket connection unusable; tear it down immediately so
+		// callers observe Done and no in-flight requests hang.
 		c.shutdown()
 		return nil, err
 	}

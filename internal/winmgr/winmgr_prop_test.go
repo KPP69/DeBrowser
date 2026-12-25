@@ -54,16 +54,23 @@ func TestProp_ArrangeRects_GridGeometryInvariants(t *testing.T) {
 				}
 			}
 
-			// Verify PlanWindowMirror never mirrors a minimized master and keeps
-			// normal->normal strictly in screen coordinates.
+			// Verify PlanWindowMirror never mirrors a minimized master, mirrors size only
+			// at follower's origin when both normal, and mirrors state only on maximize.
 			target := rects[0]
+			followerScr := Rect{X: target.X + 123, Y: target.Y + 45, Width: target.Width + 10, Height: target.Height + 10}
+			followerPl := Placement{ShowCmd: ShowNormal, NormalRect: followerScr}
 			masterMin := Placement{ShowCmd: ShowMinimized, NormalRect: target}
-			if scr, plc := PlanWindowMirror(masterMin, target, Placement{ShowCmd: ShowNormal}); scr != nil || plc != nil {
+			if scr, plc := PlanWindowMirror(masterMin, target, followerPl, followerScr); scr != nil || plc != nil {
 				t.Fatalf("seed=%d sample=%d minimized master must be no-op, got scr=%v plc=%v", seed, sample, scr, plc)
 			}
 			masterNorm := Placement{ShowCmd: ShowNormal, NormalRect: work}
-			if scr, plc := PlanWindowMirror(masterNorm, target, Placement{ShowCmd: ShowNormal}); scr == nil || *scr != target || plc != nil {
-				t.Fatalf("seed=%d sample=%d normal->normal mirror mismatch: scr=%v plc=%v", seed, sample, scr, plc)
+			wantResized := Rect{X: followerScr.X, Y: followerScr.Y, Width: target.Width, Height: target.Height}
+			if scr, plc := PlanWindowMirror(masterNorm, target, followerPl, followerScr); scr == nil || *scr != wantResized || plc != nil {
+				t.Fatalf("seed=%d sample=%d normal->normal mirror mismatch: scr=%v plc=%v want=%v", seed, sample, scr, plc, wantResized)
+			}
+			masterMax := Placement{ShowCmd: testShowMaximized, NormalRect: work}
+			if scr, plc := PlanWindowMirror(masterMax, target, followerPl, followerScr); scr != nil || plc == nil || plc.ShowCmd != testShowMaximized || plc.NormalRect != followerPl.NormalRect {
+				t.Fatalf("seed=%d sample=%d maximize mirror clobbered follower NormalRect: scr=%v plc=%+v", seed, sample, scr, plc)
 			}
 
 			// Verify PlanArrange restores maximized/minimized windows before applying screen rect.

@@ -25,29 +25,68 @@ func TestArrangeRectsTiles(t *testing.T) {
 }
 
 func TestPlanWindowMirrorKeepsCoordinateSystemsApart(t *testing.T) {
-	workspace := Rect{X: 8, Y: 8, Width: 900, Height: 600}  // placement coords
-	screen := Rect{X: -1912, Y: 8, Width: 900, Height: 600} // actual screen rect
-	master := Placement{ShowCmd: ShowNormal, NormalRect: workspace}
-	follower := Placement{ShowCmd: ShowNormal}
+	workspace := Rect{X: 8, Y: 8, Width: 900, Height: 600}        // master placement coords
+	masterScreen := Rect{X: -1912, Y: 8, Width: 900, Height: 600} // master actual screen rect
+	followerScreen := Rect{X: 960, Y: 40, Width: 800, Height: 500}
+	followerNormal := Rect{X: 960, Y: 40, Width: 800, Height: 500}
+	master := Placement{
+		ShowCmd:     ShowNormal,
+		NormalRect:  workspace,
+		MinPosition: Point{X: 1, Y: 2},
+		MaxPosition: Point{X: 3, Y: 4},
+		Flags:       1,
+	}
+	follower := Placement{
+		ShowCmd:     ShowNormal,
+		NormalRect:  followerNormal,
+		MinPosition: Point{X: -1, Y: -1},
+		MaxPosition: Point{X: -8, Y: -8},
+		Flags:       2,
+	}
 
-	scr, pl := PlanWindowMirror(master, screen, follower)
+	// Both normal with different sizes: mirror size ONLY, preserving follower's (X, Y).
+	scr, pl := PlanWindowMirror(master, masterScreen, follower, followerScreen)
 	if pl != nil || scr == nil {
-		t.Fatalf("normal/normal should use geometry path: scr=%v pl=%v", scr, pl)
+		t.Fatalf("normal/normal resize should use geometry path: scr=%v pl=%v", scr, pl)
 	}
-	if *scr != screen {
-		t.Fatalf("mirrored rect = %v, want the SCREEN rect %v (not workspace %v)", *scr, screen, workspace)
+	wantScr := Rect{X: followerScreen.X, Y: followerScreen.Y, Width: masterScreen.Width, Height: masterScreen.Height}
+	if *scr != wantScr {
+		t.Fatalf("mirrored rect = %v, want size-only at follower origin %v", *scr, wantScr)
 	}
 
-	// State difference → full placement path, payload untouched.
+	// Both normal with identical size (master moved only): no-op so tiled windows never stack.
+	sameSizeFollower := Rect{X: 960, Y: 40, Width: masterScreen.Width, Height: masterScreen.Height}
+	scr, pl = PlanWindowMirror(master, masterScreen, follower, sameSizeFollower)
+	if scr != nil || pl != nil {
+		t.Fatalf("normal/normal move-only must be a no-op: scr=%v pl=%v", scr, pl)
+	}
+
+	// State difference (maximize): mirror ShowCmd ONLY, preserving follower's NormalRect/Min/Max/Flags.
 	master.ShowCmd = testShowMaximized
-	scr, pl = PlanWindowMirror(master, screen, follower)
-	if scr != nil || pl == nil || *pl != master {
-		t.Fatalf("maximized should use placement path verbatim: scr=%v pl=%v", scr, pl)
+	scr, pl = PlanWindowMirror(master, masterScreen, follower, followerScreen)
+	wantPl := follower
+	wantPl.ShowCmd = testShowMaximized
+	if scr != nil || pl == nil || *pl != wantPl {
+		t.Fatalf("maximized should mirror state only: scr=%v pl=%+v, want %+v", scr, pl, wantPl)
+	}
+
+	// Both already maximized: no-op.
+	followerMax := wantPl
+	scr, pl = PlanWindowMirror(master, masterScreen, followerMax, followerScreen)
+	if scr != nil || pl != nil {
+		t.Fatalf("already-maximized follower must be a no-op: scr=%v pl=%v", scr, pl)
+	}
+
+	// State difference (restore to normal): mirror ShowCmd ONLY, preserving follower's NormalRect.
+	master.ShowCmd = ShowNormal
+	scr, pl = PlanWindowMirror(master, masterScreen, followerMax, followerScreen)
+	if scr != nil || pl == nil || *pl != follower {
+		t.Fatalf("restore should preserve follower placement: scr=%v pl=%+v, want %+v", scr, pl, follower)
 	}
 
 	// Minimized master is never mirrored.
 	master.ShowCmd = ShowMinimized
-	scr, pl = PlanWindowMirror(master, screen, follower)
+	scr, pl = PlanWindowMirror(master, masterScreen, follower, followerScreen)
 	if scr != nil || pl != nil {
 		t.Fatalf("minimized master must be a no-op: scr=%v pl=%v", scr, pl)
 	}

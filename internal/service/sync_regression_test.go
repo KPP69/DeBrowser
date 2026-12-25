@@ -507,7 +507,7 @@ func TestSyncReleaseTargetInputs_RespectsCallerDeadline(t *testing.T) {
 
 	// 1. Already-expired deadline-bearing context must skip immediately with no CDP call
 	// and preserve w.inputs["F1"] so a subsequent teardown pass can still release it.
-	w.recordKey("F1", "KeyB", true)
+	w.recordKey("F1", "b", "KeyB", vkForCode("KeyB"), true)
 	expiredCtx, expiredCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer expiredCancel()
 	start := time.Now()
@@ -521,13 +521,14 @@ func TestSyncReleaseTargetInputs_RespectsCallerDeadline(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	w.mu.Lock()
-	stillHeld := w.inputs["F1"] != nil && w.inputs["F1"].keys["KeyB"]
+	_, stillHeld := w.inputs["F1"].keys["KeyB"]
 	w.mu.Unlock()
 	if !stillHeld {
 		t.Fatal("expired deadline ctx consumed w.inputs[F1] without releasing it")
 	}
 
-	// 2. Tight deadline (80ms) must cap releaseTargetInputs well below the 2s fallback.
+	// 2. Tight deadline (80ms) must cap releaseTargetInputs well below the 2s fallback
+	// AND retain the un-released key because the CDP call timed out (NEW-3).
 	tightCtx, tightCancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer tightCancel()
 	start = time.Now()
@@ -535,6 +536,12 @@ func TestSyncReleaseTargetInputs_RespectsCallerDeadline(t *testing.T) {
 	elapsed := time.Since(start)
 	if elapsed >= 1200*time.Millisecond {
 		t.Fatalf("releaseTargetInputs ignored tight caller deadline: took %v, want < 1200ms", elapsed)
+	}
+	w.mu.Lock()
+	_, stillHeldAfterTimeout := w.inputs["F1"].keys["KeyB"]
+	w.mu.Unlock()
+	if !stillHeldAfterTimeout {
+		t.Fatal("timed-out releaseTargetInputs dropped un-released key KeyB from w.inputs[F1]")
 	}
 }
 
