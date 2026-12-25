@@ -299,7 +299,8 @@ type Manager struct {
 	done     chan struct{}
 	err      error
 	stopping bool
-	logFile  *os.File // pipe read-end closed once child exits (nil when stopped)
+	logFile  *os.File      // pipe read-end closed once child exits (nil when stopped)
+	logDone  chan struct{} // closed once pumpCoreLog finishes draining & closes core.log
 }
 
 func NewManager(workdir string) *Manager {
@@ -366,6 +367,9 @@ func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client)
 	if err := ensureBinaryFn(ctx, m.workdir); err != nil {
 		return err
 	}
+	if err := EnsureRuleFiles(m.workdir); err != nil {
+		return err
+	}
 	cfg := filepath.Join(m.workdir, "config.yaml")
 	if _, err := os.Stat(cfg); err != nil {
 		return fmt.Errorf("核心配置文件不存在：%w", err)
@@ -390,14 +394,17 @@ func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client)
 	}
 	rotLog := newRotatingLogWriter(filepath.Join(m.workdir, "core.log"), coreLogMaxBytes)
 	done := make(chan struct{})
+	logDone := make(chan struct{})
 	m.mu.Lock()
 	m.child = child
 	m.done = done
 	m.err = nil
 	m.stopping = false
 	m.logFile = pr
+	m.logDone = logDone
 	m.mu.Unlock()
 	lifecycle.SafeGo(nil, "mihomo.pumpCoreLog", func() {
+		defer close(logDone)
 		_, _ = io.Copy(rotLog, pr)
 		_ = pr.Close()
 		_ = rotLog.Close()
@@ -454,9 +461,19 @@ func (m *Manager) Stop() error {
 	return m.stopLocked()
 }
 
+func waitLogDrain(logDone chan struct{}) {
+	if logDone == nil {
+		return
+	}
+	select {
+	case <-logDone:
+	case <-time.After(2 * time.Second):
+	}
+}
+
 func (m *Manager) stopLocked() error {
 	m.mu.Lock()
-	child, done := m.child, m.done
+	child, done, logDone := m.child, m.done, m.logDone
 	if child != nil {
 		m.stopping = true
 	}
@@ -466,6 +483,7 @@ func (m *Manager) stopLocked() error {
 	}
 	select {
 	case <-done:
+		waitLogDrain(logDone)
 		m.clearExited()
 		return nil
 	default:
@@ -473,6 +491,7 @@ func (m *Manager) stopLocked() error {
 	if err := child.Kill(); err != nil {
 		select {
 		case <-done:
+			waitLogDrain(logDone)
 			m.clearExited()
 			return nil
 		default:
@@ -481,6 +500,7 @@ func (m *Manager) stopLocked() error {
 	}
 	select {
 	case <-done:
+		waitLogDrain(logDone)
 		m.clearExited()
 		return nil
 	case <-time.After(stopWaitTimeout):
@@ -499,6 +519,7 @@ func (m *Manager) clearExited() {
 			m.err = nil
 			m.stopping = false
 			m.logFile = nil
+			m.logDone = nil
 		default:
 		}
 	}

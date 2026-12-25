@@ -146,24 +146,27 @@ func TestProp_Family3_LockOrderDeadlockFreedom(t *testing.T) {
 }
 
 // TestProp_Family4_YAMLSecurityASTAllowlist runs 300 randomized YAML node
-// trials verifying aliases, disallowed protocols, dangerous fields, controller
-// SSRF, and cloud IMDS are ALWAYS rejected, while valid allowlisted nodes pass
-// with unknown vendor fields stripped.
+// trials verifying aliases, pseudo-outbound types, dangerous fields (top-level
+// and nested), controller SSRF (including non-canonical IPv4), and cloud IMDS
+// are ALWAYS rejected, while valid Mihomo protocols & fields (including
+// skip-cert-verify: true) are preserved.
 func TestProp_Family4_YAMLSecurityASTAllowlist(t *testing.T) {
 	rng := rand.New(rand.NewPCG(20261225, 4004))
-	goodProtos := []string{"ss", "ssr", "vmess", "vless", "trojan", "hysteria2", "tuic", "socks5", "http", "anytls"}
-	badProtos := []string{"direct", "reject", "ssh", "wireguard", "snell", "unknown"}
+	goodProtos := []string{"ss", "ssr", "vmess", "vless", "trojan", "hysteria", "hysteria2", "tuic", "socks5", "http", "anytls", "wireguard", "snell", "ssh", "mieru"}
+	badProtos := []string{"direct", "reject", "reject-drop", "pass", "compatible"}
 	badFields := []string{
 		"certificate: /etc/shadow",
 		"private-key: C:/key.pem",
 		"dialer-proxy: chain",
 		"interface-name: eth0",
 		"routing-mark: 99",
-		"skip-cert-verify: true",
+		"nested: {ca: /etc/ssl/cert.pem}",
 	}
 	badTargets := []string{
 		"server: 127.0.0.1, port: 19097",
-		"server: localhost, port: 19097",
+		"server: localhost., port: 19097",
+		"server: 127.1, port: 19097",
+		"server: 0x7f000001, port: 19097",
 		"server: 169.254.169.254, port: 80",
 		"server: 100.100.100.200, port: 80",
 		"server: 1.1.1.1, port: 0",
@@ -171,24 +174,24 @@ func TestProp_Family4_YAMLSecurityASTAllowlist(t *testing.T) {
 
 	for trial := range 300 {
 		switch trial % 5 {
-		case 0: // Valid allowlisted node + unknown vendor field -> accepted & stripped
+		case 0: // Valid Mihomo node + protocol fields -> accepted & preserved
 			proto := goodProtos[rng.IntN(len(goodProtos))]
 			port := 1024 + rng.IntN(60000)
-			body := fmt.Sprintf("proxies:\n  - {name: n-%d, type: %s, server: p%d.example.com, port: %d, tls: true, vendor_junk: dropme}\n", trial, proto, trial, port)
+			body := fmt.Sprintf("proxies:\n  - {name: n-%d, type: %s, server: p%d.example.com, port: %d, tls: true, skip-cert-verify: true, smux: {enabled: true}}\n", trial, proto, trial, port)
 			nodes, err := parseProxyNodes([]byte(body))
 			if err != nil || len(nodes) != 1 {
 				t.Fatalf("trial=%d valid proto %s rejected: %v", trial, proto, err)
 			}
-			if _, leaked := nodes[0].cfg["vendor_junk"]; leaked {
-				t.Fatalf("trial=%d non-allowlisted vendor_junk survived: %+v", trial, nodes[0].cfg)
+			if nodes[0].cfg["skip-cert-verify"] != true || nodes[0].cfg["smux"] == nil {
+				t.Fatalf("trial=%d protocol fields lost: %+v", trial, nodes[0].cfg)
 			}
-		case 1: // Disallowed protocol
+		case 1: // Built-in pseudo-outbound type
 			proto := badProtos[rng.IntN(len(badProtos))]
 			body := fmt.Sprintf("proxies:\n  - {name: n-%d, type: %s, server: 1.1.1.1, port: 443}\n", trial, proto)
 			if _, err := parseProxyNodes([]byte(body)); err == nil {
-				t.Fatalf("trial=%d disallowed protocol %s accepted", trial, proto)
+				t.Fatalf("trial=%d pseudo-outbound protocol %s accepted", trial, proto)
 			}
-		case 2: // Dangerous field
+		case 2: // Dangerous field (top-level or nested)
 			bf := badFields[rng.IntN(len(badFields))]
 			proto := goodProtos[rng.IntN(len(goodProtos))]
 			body := fmt.Sprintf("proxies:\n  - {name: n-%d, type: %s, server: 1.1.1.1, port: 443, %s}\n", trial, proto, bf)

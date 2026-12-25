@@ -244,22 +244,22 @@ proxies:
 		t.Fatalf("D4-P2-3: YAML alias bomb not rejected: %v", err)
 	}
 
-	// 2. Disallowed protocols must be rejected.
-	for _, proto := range []string{"direct", "reject", "ssh", "wireguard", "snell"} {
+	// 2. Built-in pseudo-outbound types must be rejected, while real Mihomo protocols (e.g. wireguard, hysteria, ssh, snell, mieru) are retained.
+	for _, proto := range []string{"direct", "reject", "reject-drop", "pass", "compatible"} {
 		body := fmt.Sprintf("proxies:\n  - {name: n1, type: %s, server: 1.1.1.1, port: 443}\n", proto)
 		if _, err := parseProxyNodes([]byte(body)); err == nil {
-			t.Errorf("D4-P1-3: disallowed protocol %q accepted", proto)
+			t.Errorf("D4-P1-3: pseudo-outbound type %q accepted", proto)
 		}
 	}
 
-	// 3. Dangerous fields must be hard-rejected.
+	// 3. Dangerous fields (top-level or nested) must be rejected; skip-cert-verify: true is allowed.
 	for _, kv := range []string{
 		`certificate: /etc/passwd`,
 		`private-key: C:\Users\x\id_rsa`,
 		`dialer-proxy: evil`,
 		`interface-name: eth0`,
 		`routing-mark: 123`,
-		`skip-cert-verify: true`,
+		`ws-opts: {certificate: /etc/shadow}`,
 	} {
 		body := fmt.Sprintf("proxies:\n  - {name: n1, type: trojan, server: 1.1.1.1, port: 443, password: p, %s}\n", kv)
 		if _, err := parseProxyNodes([]byte(body)); err == nil {
@@ -267,11 +267,15 @@ proxies:
 		}
 	}
 
-	// 4. Controller loopback SSRF and cloud IMDS must be rejected.
+	// 4. Controller loopback SSRF (including localhost., non-canonical IPv4, IPv6 zone) and cloud IMDS must be rejected.
 	for _, target := range []string{
 		`server: 127.0.0.1, port: 19097`,
 		`server: localhost, port: 19097`,
+		`server: localhost., port: 19097`,
+		`server: 127.1, port: 19097`,
+		`server: 0x7f000001, port: 19097`,
 		`server: "::1", port: 19097`,
+		`server: "fe80::1%eth0", port: 443`,
 		`server: 169.254.169.254, port: 80`,
 		`server: 100.100.100.200, port: 80`,
 		`server: 1.1.1.1, port: 0`,
@@ -283,7 +287,8 @@ proxies:
 		}
 	}
 
-	// 5. Unknown benign vendor fields are stripped; allowlisted fields survive.
+	// 5. All valid Mihomo protocol fields (including skip-cert-verify: true and custom/new protocols) survive,
+	// while individual bad/pseudo entries in the same subscription are skipped cleanly and duplicate names auto-suffix.
 	cleanYAML := `
 proxies:
   - name: good
@@ -292,18 +297,27 @@ proxies:
     port: 443
     uuid: 00000000-0000-4000-8000-000000000001
     tls: true
-    skip-cert-verify: false
-    vendor-note: strip-me
+    skip-cert-verify: true
+    smux: {enabled: true}
+  - name: good
+    type: hysteria
+    server: hy.example.com
+    port: 8443
+    auth-str: secret
+  - name: broken-entry
+    type: direct
+    server: 1.1.1.1
+    port: 443
 `
 	nodes, err := parseProxyNodes([]byte(cleanYAML))
-	if err != nil || len(nodes) != 1 {
-		t.Fatalf("clean vless node rejected: nodes=%d err=%v", len(nodes), err)
+	if err != nil || len(nodes) != 2 {
+		t.Fatalf("all-protocol subscription import failed: nodes=%d err=%v", len(nodes), err)
 	}
-	if _, exists := nodes[0].cfg["vendor-note"]; exists {
-		t.Fatalf("non-allowlisted field vendor-note leaked into stored node config: %+v", nodes[0].cfg)
+	if nodes[0].name != "good" || nodes[1].name != "good (2)" {
+		t.Fatalf("duplicate disambiguation = [%q, %q], want [good, good (2)]", nodes[0].name, nodes[1].name)
 	}
-	if nodes[0].cfg["uuid"] != "00000000-0000-4000-8000-000000000001" {
-		t.Fatalf("allowlisted uuid lost: %+v", nodes[0].cfg)
+	if nodes[0].cfg["skip-cert-verify"] != true || nodes[0].cfg["smux"] == nil {
+		t.Fatalf("protocol fields lost: %+v", nodes[0].cfg)
 	}
 }
 

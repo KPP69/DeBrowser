@@ -128,7 +128,6 @@ func TestParseProxyNodesRejections(t *testing.T) {
 		"empty list":   "proxies: []\n",
 		"missing type": "proxies:\n  - {name: A, server: 127.0.0.1, port: 1}\n",
 		"missing name": "proxies:\n  - {type: socks5, server: 127.0.0.1, port: 1}\n",
-		"dup names":    "proxies:\n  - {name: A, type: socks5, server: 127.0.0.1, port: 1}\n  - {name: A, type: socks5, server: 127.0.0.1, port: 2}\n",
 		"uri list":     "ss://YWVzLTEyOC1nY206cHc@127.0.0.1:8388#A\nvmess://xyz\n",
 	}
 	for label, body := range cases {
@@ -139,8 +138,9 @@ func TestParseProxyNodesRejections(t *testing.T) {
 	if _, err := parseProxyNodes([]byte(cases["uri list"])); err == nil || !strings.Contains(err.Error(), "URI") {
 		t.Errorf("uri list: want the specific URI-format error, got %v", err)
 	}
-	if _, err := parseProxyNodes([]byte(cases["dup names"])); err == nil || !strings.Contains(err.Error(), "同名节点") {
-		t.Errorf("dup names: want the duplicate-name error, got %v", err)
+	dupNodes, err := parseProxyNodes([]byte("proxies:\n  - {name: A, type: socks5, server: 127.0.0.1, port: 1}\n  - {name: A, type: socks5, server: 127.0.0.1, port: 2}\n"))
+	if err != nil || len(dupNodes) != 2 || dupNodes[0].name != "A" || dupNodes[1].name != "A (2)" {
+		t.Errorf("dup names: want deterministic suffix [A, A (2)], got %+v err=%v", dupNodes, err)
 	}
 }
 

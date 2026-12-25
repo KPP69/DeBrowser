@@ -76,8 +76,9 @@ type ProxyService struct {
 
 	reloadMu sync.Mutex // Level 7: serializes config.yaml writes & HTTP reloads
 
-	mu          sync.Mutex // Level 8: short in-memory state lock only
-	state       coreState
+	mu           sync.Mutex // Level 8: short in-memory state lock only
+	shuttingDown bool
+	state        coreState
 	coreEpoch   uint64
 	desiredGen  uint64
 	appliedGen  uint64
@@ -159,6 +160,9 @@ func (s *ProxyService) stopCoreInternal() error {
 // shutdown cancels background tests and any pending core start, drains bgWG,
 // and stops the managed Mihomo core when DeBrowser exits.
 func (s *ProxyService) shutdown() error {
+	s.mu.Lock()
+	s.shuttingDown = true
+	s.mu.Unlock()
 	if s.shutdownCancel != nil {
 		s.shutdownCancel()
 	}
@@ -265,6 +269,12 @@ func (s *ProxyService) probeCoreHealthy(mgr *mihomo.Manager, cl *mihomo.Client, 
 // when a managed process is running.
 func (s *ProxyService) GetCoreStatus() CoreStatusView {
 	s.mu.Lock()
+	if s.shuttingDown {
+		s.mu.Unlock()
+		err := fmt.Errorf("应用正在关闭，无法启动代理核心")
+		finishOp(op, err)
+		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+	}
 	if s.state == coreStarting {
 		s.mu.Unlock()
 		return CoreStatusView{Starting: true, Version: mihomo.CoreVersion, Message: "代理核心正在启动中"}
@@ -377,12 +387,19 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	s.reloadMu.Unlock()
 
 	if regenErr != nil {
+		var staleCl *mihomo.Client
 		s.mu.Lock()
 		if s.coreEpoch == myEpoch {
 			s.state = coreStopped
 			s.startCancel, s.startDone = nil, nil
+			s.secret = ""
+			staleCl = s.httpClient
+			s.httpClient = nil
 		}
 		s.mu.Unlock()
+		if staleCl != nil {
+			staleCl.CloseIdleConnections()
+		}
 		cancel()
 		close(done)
 		finishOp(op, regenErr)
@@ -395,6 +412,8 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 		err = mgr.Start(ctx, proxyControllerPort, cl)
 	}
 
+	var staleCl *mihomo.Client
+	stopOrphan := false
 	s.mu.Lock()
 	epochMatched := s.coreEpoch == myEpoch && ctx.Err() == nil
 	if s.coreEpoch == myEpoch {
@@ -405,15 +424,26 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 		s.state = coreRunning
 		s.appliedGen = snapGen
 		needReload = s.desiredGen != s.appliedGen
-	} else if s.coreEpoch == myEpoch {
-		s.state = coreStopped
+	} else {
+		if s.coreEpoch == myEpoch {
+			s.state = coreStopped
+			s.secret = ""
+			staleCl = s.httpClient
+			s.httpClient = nil
+		}
+		if err == nil && !epochMatched && s.state == coreStopped {
+			stopOrphan = true
+		}
 	}
 	s.mu.Unlock()
 
+	if staleCl != nil {
+		staleCl.CloseIdleConnections()
+	}
 	if err == nil && !epochMatched {
 		// StopCore/shutdown advanced coreEpoch while mgr.Start was finishing:
-		// stop the newly started child outside s.mu so it never leaks as a zombie.
-		if mgr != nil {
+		// stop the newly started child outside s.mu only if no newer session took over.
+		if stopOrphan && mgr != nil {
 			_ = mgr.Stop()
 		}
 		err = context.Canceled
@@ -427,13 +457,22 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 		rcancel()
 		if rerr != nil {
 			s.warnLog("proxy: post-start config reload failed; rolling back core start", "error", rerr)
+			var rbCl *mihomo.Client
+			shouldStop := false
 			s.mu.Lock()
 			if s.coreEpoch == myEpoch {
 				s.coreEpoch++
 				s.state = coreStopped
+				s.secret = ""
+				rbCl = s.httpClient
+				s.httpClient = nil
+				shouldStop = true
 			}
 			s.mu.Unlock()
-			if mgr != nil {
+			if rbCl != nil {
+				rbCl.CloseIdleConnections()
+			}
+			if shouldStop && mgr != nil {
 				_ = mgr.Stop()
 			}
 			err = rerr
@@ -512,6 +551,9 @@ func (s *ProxyService) writeConfigFile(ctx context.Context, secret string) error
 	}
 	content := mihomo.Generate(defs, bdefs, proxyControllerPort, secret)
 	if err := os.MkdirAll(s.layout.Mihomo, 0o750); err != nil {
+		return err
+	}
+	if err := mihomo.EnsureRuleFiles(s.layout.Mihomo); err != nil {
 		return err
 	}
 	return winfs.WritePrivateFileAtomic(s.configPath(), []byte(content))
@@ -621,5 +663,5 @@ func (s *ProxyService) reconcileReload(ctx context.Context, expectedEpoch uint64
 			return nil
 		}
 	}
-	return nil
+	return fmt.Errorf("代理配置变更过于频繁，未能完成热重载，请重启代理核心以应用最新配置")
 }

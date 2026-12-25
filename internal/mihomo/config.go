@@ -34,7 +34,7 @@ func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret
 	b.WriteString(strconv.Itoa(controllerPort))
 	b.WriteString("\nsecret: ")
 	writeYAMLScalar(&b, secret)
-	b.WriteString("\nlog-level: warning\n")
+	b.WriteString("\nlog-level: warning\nmode: rule\ngeodata-mode: false\ngeo-auto-update: false\n")
 
 	sortedNodes := append([]NodeDef(nil), nodes...)
 	slices.SortFunc(sortedNodes, func(a, b NodeDef) int { return cmp.Compare(a.CoreName, b.CoreName) })
@@ -62,11 +62,22 @@ func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret
 			b.WriteString(portStr)
 			b.WriteString("\"\n    type: mixed\n    listen: 127.0.0.1\n    port: ")
 			b.WriteString(portStr)
-			b.WriteString("\n    proxy: ")
-			writeYAMLScalar(&b, bd.NodeCoreName)
 			b.WriteByte('\n')
 		}
 	}
+
+	b.WriteString("rule-providers:\n")
+	b.WriteString("  cn_domain:\n    type: file\n    behavior: domain\n    format: mrs\n    path: ./rules/cn_domain.mrs\n")
+	b.WriteString("  cn_ip:\n    type: file\n    behavior: ipcidr\n    format: mrs\n    path: ./rules/cn_ip.mrs\n")
+	b.WriteString("rules:\n")
+	b.WriteString("  - RULE-SET,cn_domain,DIRECT\n")
+	b.WriteString("  - RULE-SET,cn_ip,DIRECT,no-resolve\n")
+	for _, bd := range sortedBindings {
+		b.WriteString("  - ")
+		writeYAMLScalar(&b, "IN-NAME,inst-"+strconv.Itoa(bd.Port)+","+bd.NodeCoreName)
+		b.WriteByte('\n')
+	}
+	b.WriteString("  - MATCH,REJECT\n")
 	return b.String()
 }
 

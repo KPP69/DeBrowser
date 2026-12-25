@@ -1,6 +1,8 @@
 package mihomo
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -20,13 +22,23 @@ func TestGenerateShape(t *testing.T) {
 	for _, want := range []string{
 		"external-controller: 127.0.0.1:19097",
 		`secret: "s3cret"`,
+		"mode: rule",
+		"geodata-mode: false",
+		"geo-auto-update: false",
 		`"name": "n-aaa"`, // core-side names replace display names
 		`"name": "n-bbb"`,
 		"port: 21001",
 		"port: 21002",
-		`proxy: "n-aaa"`,
-		`proxy: "n-bbb"`,
 		"listen: 127.0.0.1",
+		"rule-providers:",
+		"path: ./rules/cn_domain.mrs",
+		"path: ./rules/cn_ip.mrs",
+		"rules:",
+		"RULE-SET,cn_domain,DIRECT",
+		"RULE-SET,cn_ip,DIRECT,no-resolve",
+		`"IN-NAME,inst-21001,n-aaa"`,
+		`"IN-NAME,inst-21002,n-bbb"`,
+		"MATCH,REJECT",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("generated config missing %q:\n%s", want, out)
@@ -39,8 +51,9 @@ func TestGenerateShape(t *testing.T) {
 	if strings.Index(out, "port: 21001") > strings.Index(out, "port: 21002") {
 		t.Errorf("listeners not sorted:\n%s", out)
 	}
-	// The forbidden machinery of the old design stays out.
-	for _, banned := range []string{"rules:", "rule-providers", "proxy-groups", "sub-rules", "dns:"} {
+	// Listeners must NOT hard-bind proxy: (which would bypass CN-Direct rules).
+	// Proxy groups, sub-rules, and custom DNS stay out.
+	for _, banned := range []string{`proxy: "n-aaa"`, `proxy: "n-bbb"`, "proxy-groups", "sub-rules", "dns:"} {
 		if strings.Contains(out, banned) {
 			t.Errorf("generated config must not contain %q:\n%s", banned, out)
 		}
@@ -49,7 +62,32 @@ func TestGenerateShape(t *testing.T) {
 
 func TestGenerateEmpty(t *testing.T) {
 	out := Generate(nil, nil, 19097, "x")
-	if !strings.Contains(out, "proxies: []") || !strings.Contains(out, "listeners: []") {
+	if !strings.Contains(out, "proxies: []") || !strings.Contains(out, "listeners: []") || !strings.Contains(out, "MATCH,REJECT") {
 		t.Fatalf("empty state must still render a valid config:\n%s", out)
+	}
+}
+
+func TestEnsureRuleFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := EnsureRuleFiles(dir); err != nil {
+		t.Fatalf("EnsureRuleFiles: %v", err)
+	}
+	for _, name := range []string{"cn_domain.mrs", "cn_ip.mrs"} {
+		fi, err := os.Stat(filepath.Join(dir, "rules", name))
+		if err != nil || fi.Size() == 0 {
+			t.Fatalf("rule file %s missing or empty: err=%v", name, err)
+		}
+	}
+	// Corrupt one file and ensure EnsureRuleFiles self-heals it.
+	badPath := filepath.Join(dir, "rules", "cn_ip.mrs")
+	if err := os.WriteFile(badPath, []byte("corrupted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureRuleFiles(dir); err != nil {
+		t.Fatalf("EnsureRuleFiles self-heal: %v", err)
+	}
+	sum, err := sha256FileHex(badPath)
+	if err != nil || sum != sha256Hex(embeddedCNIPMRS) {
+		t.Fatalf("EnsureRuleFiles did not restore cn_ip.mrs: sum=%s err=%v", sum, err)
 	}
 }

@@ -37,7 +37,8 @@ func NewClient(port int, secret string) *Client {
 		secret:    secret,
 		transport: tr,
 		http: &http.Client{
-			Timeout:   10 * time.Second,
+			// Per-call timeouts are enforced via request contexts (e.g. 2s Version, 15s ReloadConfig).
+			Timeout:   0,
 			Transport: tr,
 			// Never follow redirects from the local control API: a redirect
 			// could otherwise forward Authorization: Bearer <secret> elsewhere.

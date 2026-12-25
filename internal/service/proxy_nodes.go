@@ -30,9 +30,9 @@ type parsedNode struct {
 	cfg  map[string]any
 }
 
-// dangerousProxyFields are hard-rejected anywhere on a proxy node definition:
-// they allow local file exfiltration (certificate/private-key/ca), routing
-// bypasses (dialer-proxy/interface-name/routing-mark), or TLS verification disable.
+// dangerousProxyFields are hard-rejected anywhere (top-level or nested) on a
+// proxy node definition: they allow local file exfiltration (certificate/
+// private-key/ca) or routing bypasses (dialer-proxy/interface-name/routing-mark).
 var dangerousProxyFields = map[string]bool{
 	"certificate":      true,
 	"private-key":      true,
@@ -44,67 +44,22 @@ var dangerousProxyFields = map[string]bool{
 	"underlying-proxy": true,
 }
 
-// commonAllowedProxyFields are safe fields allowed across supported proxy protocols.
-var commonAllowedProxyFields = map[string]bool{
-	"name":               true,
-	"type":               true,
-	"server":             true,
-	"port":               true,
-	"udp":                true,
-	"tls":                true,
-	"sni":                true,
-	"servername":         true,
-	"alpn":               true,
-	"network":            true,
-	"ws-opts":            true,
-	"grpc-opts":          true,
-	"h2-opts":            true,
-	"http-opts":          true,
-	"client-fingerprint": true,
-	"fingerprint":        true,
-	"skip-cert-verify":   true, // only false allowed; true is rejected explicitly
-}
-
-// protocolAllowedFields enumerates the strict per-protocol field allowlist.
-// Protocols absent from this map (e.g. direct, reject, ssh, wireguard) are rejected.
-var protocolAllowedFields = map[string]map[string]bool{
-	"ss": {
-		"cipher": true, "password": true, "plugin": true, "plugin-opts": true, "udp-over-tcp": true,
-	},
-	"ssr": {
-		"cipher": true, "password": true, "protocol": true, "protocol-param": true, "obfs": true, "obfs-param": true,
-	},
-	"vmess": {
-		"uuid": true, "alterId": true, "alterid": true, "cipher": true,
-		"packet-encoding": true, "global-padding": true, "authenticated-length": true, "xudp": true,
-	},
-	"vless": {
-		"uuid": true, "flow": true, "packet-encoding": true, "xudp": true, "reality-opts": true, "encryption": true,
-	},
-	"trojan": {
-		"password": true, "reality-opts": true, "ss-opts": true,
-	},
-	"hysteria2": {
-		"password": true, "ports": true, "up": true, "down": true, "obfs": true, "obfs-password": true,
-	},
-	"tuic": {
-		"uuid": true, "password": true, "token": true, "congestion-controller": true,
-		"udp-relay-mode": true, "reduce-rtt": true, "disable-sni": true, "request-timeout": true, "max-open-streams": true,
-	},
-	"socks5": {
-		"username": true, "password": true,
-	},
-	"http": {
-		"username": true, "password": true, "headers": true,
-	},
-	"anytls": {
-		"password": true, "idle-session-check-interval": true, "idle-session-timeout": true, "min-idle-session": true,
-	},
+// disallowedProxyTypes are Mihomo built-in pseudo-outbound types that cannot
+// be imported as real proxy nodes.
+var disallowedProxyTypes = map[string]bool{
+	"direct":      true,
+	"reject":      true,
+	"reject-drop": true,
+	"pass":        true,
+	"compatible":  true,
 }
 
 // parseProxyNodes safely parses a Clash/Mihomo YAML document via yaml.Node AST
 // FIRST (rejecting YAML aliases/anchors, excessive depth, and node-count bombs
-// before decoding), then enforces strict protocol & per-protocol field allowlists.
+// before decoding), retains all valid Clash/Mihomo protocol nodes and fields
+// except dangerousProxyFields / disallowedProxyTypes / SSRF targets, skips
+// individual malformed entries (failing only when 0 valid nodes survive), and
+// deterministically disambiguates duplicate names as "name (2)", "name (3)".
 func parseProxyNodes(data []byte) ([]parsedNode, error) {
 	if looksLikeURIList(data) {
 		return nil, fmt.Errorf("该内容是 URI/Base64 格式的订阅，DeBrowser 仅支持 Clash/Mihomo 的 YAML 配置格式")
@@ -127,23 +82,49 @@ func parseProxyNodes(data []byte) ([]parsedNode, error) {
 
 	seen := make(map[string]struct{}, len(proxiesNode.Content))
 	out := make([]parsedNode, 0, len(proxiesNode.Content))
+	var firstErr error
 	for _, item := range proxiesNode.Content {
 		if item.Kind != yaml.MappingNode {
-			return nil, fmt.Errorf("配置中存在非对象格式的节点条目，无法导入")
+			if firstErr == nil {
+				firstErr = fmt.Errorf("配置中存在非对象格式的节点条目")
+			}
+			continue
 		}
 		var raw map[string]any
 		if err := item.Decode(&raw); err != nil {
-			return nil, fmt.Errorf("解析节点失败：%w", err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("解析节点失败：%w", err)
+			}
+			continue
 		}
 		node, err := validateAndFilterProxyNode(raw)
 		if err != nil {
-			return nil, err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
-		if _, dup := seen[node.name]; dup {
-			return nil, fmt.Errorf("配置中存在同名节点「%s」，同一配置内的节点名称必须唯一", node.name)
+		baseName := node.name
+		finalName := baseName
+		if _, dup := seen[finalName]; dup {
+			for n := 2; ; n++ {
+				cand := fmt.Sprintf("%s (%d)", baseName, n)
+				if _, exists := seen[cand]; !exists {
+					finalName = cand
+					break
+				}
+			}
 		}
-		seen[node.name] = struct{}{}
+		seen[finalName] = struct{}{}
+		node.name = finalName
+		node.cfg["name"] = finalName
 		out = append(out, node)
+	}
+	if len(out) == 0 {
+		if firstErr != nil {
+			return nil, fmt.Errorf("配置中没有可导入的有效代理节点：%w", firstErr)
+		}
+		return nil, fmt.Errorf("配置中没有可导入的有效代理节点")
 	}
 	return out, nil
 }
@@ -250,45 +231,112 @@ func extractPort(v any) (int, bool) {
 	}
 }
 
+func parseNonCanonicalIPv4(s string) (netip.Addr, bool) {
+	if s == "" || strings.ContainsAny(s, ":_+-") {
+		return netip.Addr{}, false
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return netip.Addr{}, false
+	}
+	var vals [4]uint64
+	for i, part := range parts {
+		if part == "" {
+			return netip.Addr{}, false
+		}
+		v, err := strconv.ParseUint(part, 0, 64)
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		vals[i] = v
+	}
+	var ip uint32
+	lastIdx := len(parts) - 1
+	for i := 0; i < lastIdx; i++ {
+		if vals[i] > 0xff {
+			return netip.Addr{}, false
+		}
+		ip |= uint32(vals[i]) << uint((3-i)*8)
+	}
+	maxLast := (uint64(1) << uint((4-lastIdx)*8)) - 1
+	if vals[lastIdx] > maxLast {
+		return netip.Addr{}, false
+	}
+	ip |= uint32(vals[lastIdx])
+	return netip.AddrFrom4([4]byte{byte(ip >> 24), byte(ip >> 16), byte(ip >> 8), byte(ip)}), true
+}
+
+func parseProxyIPAddr(host string) (netip.Addr, bool) {
+	ipHost, _, _ := strings.Cut(host, "%")
+	if addr, err := netip.ParseAddr(ipHost); err == nil {
+		return addr.Unmap(), true
+	}
+	if ip := net.ParseIP(ipHost); ip != nil {
+		if addr, ok := netip.AddrFromSlice(ip); ok {
+			return addr.Unmap(), true
+		}
+	}
+	return parseNonCanonicalIPv4(ipHost)
+}
+
 func isBlockedProxyServer(server string, port int) error {
 	host := strings.TrimSpace(server)
 	if host == "" || strings.ContainsAny(host, " \t\r\n/\\@") {
 		return fmt.Errorf("服务器地址格式无效")
 	}
 	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
-	lower := strings.ToLower(host)
+	lower := strings.TrimRight(strings.ToLower(host), ".")
 	// Reject targeting Mihomo's own control API port on localhost/loopback/unspecified hosts.
-	if port == proxyControllerPort && lower == "localhost" {
+	if port == proxyControllerPort && (lower == "localhost" || strings.HasSuffix(lower, ".localhost")) {
 		return fmt.Errorf("拒绝将代理节点指向本地控制端口 %d", proxyControllerPort)
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		if addr, ok := netip.AddrFromSlice(ip); ok {
-			addr = addr.Unmap()
-			// Block cloud IMDS and link-local addresses unconditionally.
-			if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
-				addr == netip.MustParseAddr("100.100.100.200") ||
-				addr == netip.MustParseAddr("fd00:ec2::254") {
-				return fmt.Errorf("拒绝将代理节点指向链路本地或云元数据地址")
-			}
-			if port == proxyControllerPort && (addr.IsLoopback() || addr.IsUnspecified()) {
-				return fmt.Errorf("拒绝将代理节点指向本地控制端口 %d", proxyControllerPort)
-			}
+	if addr, ok := parseProxyIPAddr(host); ok {
+		// Block cloud IMDS and link-local addresses unconditionally.
+		if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+			addr == netip.MustParseAddr("100.100.100.200") ||
+			addr == netip.MustParseAddr("fd00:ec2::254") {
+			return fmt.Errorf("拒绝将代理节点指向链路本地或云元数据地址")
+		}
+		if port == proxyControllerPort && (addr.IsLoopback() || addr.IsUnspecified()) {
+			return fmt.Errorf("拒绝将代理节点指向本地控制端口 %d", proxyControllerPort)
 		}
 	}
 	return nil
+}
+
+func containsDangerousField(v any) (string, bool) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			if dangerousProxyFields[strings.ToLower(strings.TrimSpace(k))] {
+				return k, true
+			}
+			if bad, found := containsDangerousField(val); found {
+				return bad, true
+			}
+		}
+	case []any:
+		for _, elem := range x {
+			if bad, found := containsDangerousField(elem); found {
+				return bad, true
+			}
+		}
+	}
+	return "", false
 }
 
 func validateAndFilterProxyNode(raw map[string]any) (parsedNode, error) {
 	name, _ := raw["name"].(string)
 	typ, _ := raw["type"].(string)
 	server, _ := raw["server"].(string)
-	if strings.TrimSpace(name) == "" || strings.TrimSpace(typ) == "" || strings.TrimSpace(server) == "" {
+	name = strings.TrimSpace(name)
+	protoKey := strings.ToLower(strings.TrimSpace(typ))
+	server = strings.TrimSpace(server)
+	if name == "" || protoKey == "" || server == "" {
 		return parsedNode{}, fmt.Errorf("配置中存在缺少名称、类型或服务器地址的节点，无法导入")
 	}
-	protoKey := strings.ToLower(strings.TrimSpace(typ))
-	protoAllow, ok := protocolAllowedFields[protoKey]
-	if !ok {
-		return parsedNode{}, fmt.Errorf("节点「%s」使用了不支持或受限的代理协议「%s」", name, typ)
+	if disallowedProxyTypes[protoKey] {
+		return parsedNode{}, fmt.Errorf("节点「%s」使用了不可导入的内置类型「%s」", name, typ)
 	}
 	port, portOK := extractPort(raw["port"])
 	if !portOK {
@@ -302,28 +350,15 @@ func validateAndFilterProxyNode(raw map[string]any) (parsedNode, error) {
 	if err != nil {
 		return parsedNode{}, fmt.Errorf("节点「%s」包含无效配置：%w", name, err)
 	}
-
-	filtered := make(map[string]any, len(norm))
-	for k, v := range norm {
-		lk := strings.ToLower(strings.TrimSpace(k))
-		if dangerousProxyFields[lk] {
-			return parsedNode{}, fmt.Errorf("节点「%s」包含不安全配置项「%s」，已拒绝导入", name, k)
-		}
-		if lk == "skip-cert-verify" {
-			if b, isBool := v.(bool); isBool && b {
-				return parsedNode{}, fmt.Errorf("节点「%s」启用了不安全的 skip-cert-verify，已拒绝导入", name)
-			}
-			continue
-		}
-		if commonAllowedProxyFields[k] || commonAllowedProxyFields[lk] || protoAllow[k] || protoAllow[lk] {
-			filtered[k] = v
-		}
+	if badKey, found := containsDangerousField(norm); found {
+		return parsedNode{}, fmt.Errorf("节点「%s」包含不安全配置项「%s」，已拒绝导入", name, badKey)
 	}
-	filtered["name"] = name
-	filtered["type"] = protoKey
-	filtered["server"] = strings.TrimSpace(server)
-	filtered["port"] = port
-	return parsedNode{name: name, cfg: filtered}, nil
+
+	norm["name"] = name
+	norm["type"] = protoKey
+	norm["server"] = server
+	norm["port"] = port
+	return parsedNode{name: name, cfg: norm}, nil
 }
 
 // normalizeYAMLMap validates/normalizes YAML values in place, allocating only
@@ -498,7 +533,13 @@ func (s *ProxyService) testNodes(nodeIDs []string) ([]NodeTestResultView, error)
 	batchCtx, batchCancel := context.WithTimeout(s.shutdownCtx, nodeTestBatchTimeout)
 	defer batchCancel()
 
+	s.mu.Lock()
+	if s.shuttingDown {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("应用正在关闭，已取消节点测速")
+	}
 	s.bgWG.Add(1)
+	s.mu.Unlock()
 	defer s.bgWG.Done()
 	runNodeDelayWorkerPool(batchCtx, unique, positions, delay, results)
 	return results, nil
