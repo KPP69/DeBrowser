@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/runner"
 	"github.com/KPP69/DeBrowser/internal/store"
+	"github.com/KPP69/DeBrowser/internal/winfs"
 )
 
 // A scriptable fake Launcher/Process pair: the service's runtime
@@ -32,6 +34,7 @@ type fakeProcess struct {
 	code     int
 	closeErr error
 	closes   int
+	closed   atomic.Int32
 	// closeExits makes CloseGracefully end the process even
 	// while returning closeErr (a close error racing a real
 	// exit). closeDelay makes the close take that long before
@@ -44,6 +47,10 @@ func (p *fakeProcess) PID() int                { return p.pid }
 func (p *fakeProcess) CreatedAt() int64        { return p.created }
 func (p *fakeProcess) Exited() <-chan struct{} { return p.exited }
 func (p *fakeProcess) ExitCode() int           { return p.code }
+func (p *fakeProcess) Close() error {
+	p.closed.Add(1)
+	return nil
+}
 func (p *fakeProcess) exit(code int) {
 	p.exitOnce.Do(func() { p.code = code; close(p.exited) })
 }
@@ -1077,7 +1084,7 @@ func TestRuntimeOperationsAreRecorded(t *testing.T) {
 func resolvedProfileDir(t *testing.T, cfg config.Config, inst model.Instance) string {
 	t.Helper()
 	abs := filepath.Join(cfg.Layout.Data, filepath.FromSlash(inst.UserDataDir))
-	if resolved, err := resolveFinalPath(abs); err == nil && resolved != "" {
+	if resolved, err := winfs.ResolveFinalPath(abs); err == nil && resolved != "" {
 		return resolved
 	}
 	return abs
@@ -1241,18 +1248,13 @@ func TestStartUntrackedChildHoldsUnknown(t *testing.T) {
 	if err := svc.DeleteInstanceAndProfile("", inst.ID); err == nil {
 		t.Error("delete with profile allowed in the unknown hold")
 	}
-	// Metadata edits endanger no profile data and stay
-	// available in the unknown hold: a kernel change takes
-	// effect at the next launch (impossible while held) and a
-	// name change touches nothing but the record.
-	updated, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: inst.Name, BrowserID: "reg-b"})
-	if err != nil {
-		t.Fatalf("kernel change refused in the unknown hold: %v", err)
+	// Kernel changes MUST be refused in StatusUnknown (D3-P1-1): reassigning
+	// KernelID would allow modifying/removing the kernel while the unconfirmed
+	// browser is still alive. Name-only edits keeping the same kernel stay allowed.
+	if _, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: inst.Name, BrowserID: "reg-b"}); err == nil {
+		t.Fatal("kernel change allowed in the unknown hold, want refusal")
 	}
-	if updated.KernelID != "reg-b" {
-		t.Errorf("kernel after change = %q, want reg-b", updated.KernelID)
-	}
-	if _, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: "未知时改名", BrowserID: "reg-b"}); err != nil {
+	if _, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: "未知时改名", BrowserID: "reg-a"}); err != nil {
 		t.Errorf("name-only edit refused in the unknown hold: %v", err)
 	}
 }
@@ -1507,11 +1509,14 @@ func TestStartAbortCloseFailsProcessAliveHoldsUnknown(t *testing.T) {
 	if err := svc.DeleteInstanceAndProfile("", inst.ID); err == nil {
 		t.Error("delete-with-profile allowed while exit unconfirmed")
 	}
-	// Metadata edits stay available while the exit is
-	// unconfirmed; only profile operations stay frozen.
-	upd := UpdateInstanceInput{ID: inst.ID, Name: "中止无法确认退出", BrowserID: "reg-b"}
+	// Kernel and profile changes are frozen while exit is unconfirmed (D3-P1-1);
+	// name-only edits keeping the same kernel stay available.
+	if _, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: "中止无法确认退出", BrowserID: "reg-b"}); err == nil {
+		t.Error("kernel change allowed while exit unconfirmed")
+	}
+	upd := UpdateInstanceInput{ID: inst.ID, Name: "中止无法确认退出", BrowserID: "reg-a"}
 	if _, err := svc.UpdateInstance("", upd); err != nil {
-		t.Errorf("kernel change refused while exit unconfirmed: %v", err)
+		t.Errorf("name-only edit refused while exit unconfirmed: %v", err)
 	}
 	upd.ProfileAction = "rename"
 	upd.ProfileName = "改名尝试"

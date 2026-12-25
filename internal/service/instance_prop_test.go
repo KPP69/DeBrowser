@@ -483,7 +483,7 @@ func TestInstanceLifecycleStateMachineModelProp(t *testing.T) {
 						ProfileAction: profAction, ProfileName: profTarget,
 					})
 					shouldFail := (profAction != ProfileActionNone && (m.status == model.StatusRunning || curLocked)) ||
-						(newKernel != m.kernelID && m.status == model.StatusRunning)
+						(newKernel != m.kernelID && (m.status == model.StatusRunning || curLocked))
 					if profAction == ProfileActionSwap {
 						if _, tLocked := lockedHandles[profTarget]; tLocked {
 							shouldFail = true

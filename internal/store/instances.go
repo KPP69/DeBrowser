@@ -62,21 +62,6 @@ func (s *Store) ListInstances(ctx context.Context) ([]model.Instance, error) {
 		`SELECT `+instanceColumns+` FROM browser_instances ORDER BY sort_order, name, id`)
 }
 
-// UpdateInstance replaces the editable fields of an instance and
-// refreshes its updated_at timestamp.
-func (s *Store) UpdateInstance(ctx context.Context, in model.Instance) (model.Instance, error) {
-	if err := execAffected(ctx, s.q, "update instance", `UPDATE browser_instances SET
-		name = ?, kernel_id = ?, kernel_name = ?, kernel_version = ?,
-		user_data_dir = ?, status = ?, start_url = ?,
-		sort_order = ?, updated_at = datetime('now')
-		WHERE id = ?`,
-		in.Name, nullEmptyStr(in.KernelID), in.KernelName, in.KernelVersion,
-		in.UserDataDir, string(in.Status), in.StartURL, in.SortOrder, in.ID); err != nil {
-		return model.Instance{}, err
-	}
-	return s.GetInstance(ctx, in.ID)
-}
-
 // UpdateInstanceMetadata updates editable metadata fields ONLY and never
 // writes the runtime status column, preventing concurrent lifecycle transitions
 // (e.g. watchProcess exit) from being clobbered with a stale status.

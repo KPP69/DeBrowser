@@ -35,13 +35,16 @@ const (
 )
 
 type winProcess struct {
-	pid       int
-	createdAt int64
-	handle    windows.Handle
-	handleMu  sync.RWMutex
-	exited    chan struct{}
-	exitCode  atomic.Int32
-	waitOnce  sync.Once
+	pid           int
+	createdAt     int64
+	handle        windows.Handle
+	stopEvent     windows.Handle
+	handleMu      sync.RWMutex
+	handlesClosed bool
+	exited        chan struct{}
+	exitCode      atomic.Int32
+	waitOnce      sync.Once
+	closeOnce     sync.Once
 }
 
 func filetimeTicks(ft windows.Filetime) int64 {
@@ -76,26 +79,45 @@ func openProcess(pid int) (windows.Handle, error) {
 
 // watch starts the single exit watcher for the process. When cmd
 // is non-nil (a process this launcher started) it is also reaped
-// through cmd.Wait so no zombie handle lingers.
+// through cmd.Wait so no zombie handle lingers. Close() signals
+// stopEvent so an abandoned Process releases handles and exits its
+// watcher goroutine immediately without terminating the OS process.
 func (p *winProcess) watch(cmd *exec.Cmd) {
 	p.waitOnce.Do(func() {
 		lifecycle.SafeGo(nil, "runner.winProcessWatch", func() {
-			_, _ = windows.WaitForSingleObject(p.handle, windows.INFINITE)
-			if cmd != nil {
-				_ = cmd.Wait()
+			handles := []windows.Handle{p.handle, p.stopEvent}
+			ev, _ := windows.WaitForMultipleObjects(handles, false, windows.INFINITE)
+			if ev == windows.WAIT_OBJECT_0 {
+				if cmd != nil {
+					_ = cmd.Wait()
+				}
+				var code uint32
+				if err := windows.GetExitCodeProcess(p.handle, &code); err == nil {
+					p.exitCode.Store(int32(code))
+				} else {
+					p.exitCode.Store(-1)
+				}
+				close(p.exited)
 			}
-			var code uint32
-			if err := windows.GetExitCodeProcess(p.handle, &code); err == nil {
-				p.exitCode.Store(int32(code))
-			} else {
-				p.exitCode.Store(-1)
-			}
-			close(p.exited)
 			p.handleMu.Lock()
+			p.handlesClosed = true
 			_ = windows.CloseHandle(p.handle)
+			_ = windows.CloseHandle(p.stopEvent)
 			p.handleMu.Unlock()
 		})
 	})
+}
+
+func (p *winProcess) Close() error {
+	var err error
+	p.closeOnce.Do(func() {
+		p.handleMu.RLock()
+		if !p.handlesClosed && p.stopEvent != 0 {
+			err = windows.SetEvent(p.stopEvent)
+		}
+		p.handleMu.RUnlock()
+	})
+	return err
 }
 
 // The post-start tracking steps, as variables so tests can
@@ -131,7 +153,12 @@ func (l winLauncher) Launch(executable string, args ...string) (Process, error) 
 		_ = windows.CloseHandle(h)
 		return untracked(fmt.Errorf("runner: read creation time of %d: %w", pid, err))
 	}
-	p := &winProcess{pid: pid, createdAt: created, handle: h, exited: make(chan struct{})}
+	stopEv, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		_ = windows.CloseHandle(h)
+		return untracked(fmt.Errorf("runner: create stop event for %d: %w", pid, err))
+	}
+	p := &winProcess{pid: pid, createdAt: created, handle: h, stopEvent: stopEv, exited: make(chan struct{})}
 	p.exitCode.Store(-1)
 	p.watch(cmd)
 	return p, nil
@@ -190,7 +217,12 @@ func (l winLauncher) Open(pid int, createdAt int64) (Process, error) {
 		_ = windows.CloseHandle(h)
 		return nil, ErrIdentityMismatch
 	}
-	p := &winProcess{pid: pid, createdAt: created, handle: h, exited: make(chan struct{})}
+	stopEv, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		_ = windows.CloseHandle(h)
+		return nil, fmt.Errorf("runner: create stop event for %d: %w", pid, err)
+	}
+	p := &winProcess{pid: pid, createdAt: created, handle: h, stopEvent: stopEv, exited: make(chan struct{})}
 	p.exitCode.Store(-1)
 	p.watch(nil)
 	return p, nil
@@ -245,6 +277,10 @@ func (p *winProcess) CloseGracefully(timeout time.Duration) error {
 		return nil
 	default:
 	}
+	if p.handlesClosed {
+		p.handleMu.RUnlock()
+		return ErrProcessGone
+	}
 	windowsForProcess := topLevelWindows(p.pid)
 	if len(windowsForProcess) == 0 {
 		p.handleMu.RUnlock()
@@ -295,23 +331,38 @@ func readProcessMemory(h windows.Handle, addr uintptr, buf []byte) bool {
 	return err == nil && read == uintptr(len(buf))
 }
 
+const (
+	imageFileMachineUnknown = 0
+	processBasicInfoClass   = 0
+	processWow64InfoClass   = 26
+)
+
 func readCommandLine(h windows.Handle) (string, bool) {
-	if runtime.GOARCH != "amd64" {
+	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		return "", false
+	}
+	if unsafe.Sizeof(uintptr(0)) != 8 {
 		return "", false
 	}
 	if err := procNtQueryInformationProcess.Find(); err != nil {
 		return "", false
 	}
+
+	var processMachine, nativeMachine uint16
+	if err := windows.IsWow64Process2(h, &processMachine, &nativeMachine); err == nil && processMachine != imageFileMachineUnknown {
+		return readWow64CommandLine(h)
+	}
+
 	var pbi processBasicInformation
 	var retLen uint32
 	status, _, _ := procNtQueryInformationProcess.Call(
-		uintptr(h), 0, // ProcessBasicInformation
+		uintptr(h), processBasicInfoClass,
 		uintptr(unsafe.Pointer(&pbi)), unsafe.Sizeof(pbi),
 		uintptr(unsafe.Pointer(&retLen)))
 	if status != 0 || pbi.PebBaseAddress == 0 {
 		return "", false
 	}
-	// PEB.ProcessParameters lives at offset 0x20 (64-bit).
+	// PEB.ProcessParameters lives at offset 0x20 on 64-bit Windows (amd64 & arm64).
 	var paramsAddr uintptr
 	if !readProcessMemory(h, pbi.PebBaseAddress+0x20, unsafe.Slice((*byte)(unsafe.Pointer(&paramsAddr)), unsafe.Sizeof(paramsAddr))) {
 		return "", false
@@ -319,9 +370,8 @@ func readCommandLine(h windows.Handle) (string, bool) {
 	if paramsAddr == 0 {
 		return "", false
 	}
-	// RTL_USER_PROCESS_PARAMETERS.CommandLine (UNICODE_STRING) is
-	// at offset 0x70 (64-bit): Length(2) MaximumLength(2) pad(4)
-	// Buffer(8).
+	// RTL_USER_PROCESS_PARAMETERS.CommandLine (UNICODE_STRING) is at offset 0x70
+	// on 64-bit Windows: Length(2) MaximumLength(2) pad(4) Buffer(8).
 	head := make([]byte, 16)
 	if !readProcessMemory(h, paramsAddr+0x70, head) {
 		return "", false
@@ -329,6 +379,40 @@ func readCommandLine(h windows.Handle) (string, bool) {
 	length := uintptr(uint16(head[0]) | uint16(head[1])<<8)
 	bufAddr := uintptr(uint64(head[8]) | uint64(head[9])<<8 | uint64(head[10])<<16 | uint64(head[11])<<24 |
 		uint64(head[12])<<32 | uint64(head[13])<<40 | uint64(head[14])<<48 | uint64(head[15])<<56)
+	return readUTF16CommandLine(h, bufAddr, length)
+}
+
+func readWow64CommandLine(h windows.Handle) (string, bool) {
+	var peb32 uintptr
+	var retLen uint32
+	status, _, _ := procNtQueryInformationProcess.Call(
+		uintptr(h), processWow64InfoClass,
+		uintptr(unsafe.Pointer(&peb32)), unsafe.Sizeof(peb32),
+		uintptr(unsafe.Pointer(&retLen)))
+	if status != 0 || peb32 == 0 {
+		return "", false
+	}
+	// 32-bit PEB.ProcessParameters lives at offset 0x10 (uint32).
+	var paramsBuf [4]byte
+	if !readProcessMemory(h, peb32+0x10, paramsBuf[:]) {
+		return "", false
+	}
+	paramsAddr := uintptr(uint32(paramsBuf[0]) | uint32(paramsBuf[1])<<8 | uint32(paramsBuf[2])<<16 | uint32(paramsBuf[3])<<24)
+	if paramsAddr == 0 {
+		return "", false
+	}
+	// 32-bit RTL_USER_PROCESS_PARAMETERS.CommandLine (UNICODE_STRING32) is at
+	// offset 0x40: Length(2) MaximumLength(2) Buffer(4).
+	var head [8]byte
+	if !readProcessMemory(h, paramsAddr+0x40, head[:]) {
+		return "", false
+	}
+	length := uintptr(uint16(head[0]) | uint16(head[1])<<8)
+	bufAddr := uintptr(uint32(head[4]) | uint32(head[5])<<8 | uint32(head[6])<<16 | uint32(head[7])<<24)
+	return readUTF16CommandLine(h, bufAddr, length)
+}
+
+func readUTF16CommandLine(h windows.Handle, bufAddr, length uintptr) (string, bool) {
 	if length == 0 || length%2 != 0 || bufAddr == 0 || length > 64*1024 {
 		return "", false
 	}

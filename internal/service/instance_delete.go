@@ -6,30 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/KPP69/DeBrowser/internal/logging"
-	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/store"
+	"github.com/KPP69/DeBrowser/internal/winfs"
 )
-
-// requireInstanceAtRest gates destructive and rebinding operations: refuses
-// running, transient, and StatusUnknown instances, and checks profileLocked to
-// catch untracked browsers (e.g. self-restarted after an update).
-func (s *InstanceService) requireInstanceAtRest(inst model.Instance, action string) error {
-	switch s.effectiveStatus(inst) {
-	case model.StatusStopped, model.StatusError:
-		if folder := profileFolder(inst.UserDataDir); folder != "" &&
-			profileLocked(filepath.Join(s.layout.Profiles, folder)) {
-			return fmt.Errorf("实例文件正被浏览器占用（可能是浏览器自行重启），请先关闭该实例的浏览器")
-		}
-		return nil
-	case model.StatusUnknown:
-		return fmt.Errorf("实例运行状态无法确认，不能%s", action)
-	default:
-		return fmt.Errorf("实例正在运行，不能%s", action)
-	}
-}
 
 func (s *InstanceService) deleteInstanceRow(c context.Context, id string, delFn func(context.Context, string) error) error {
 	if err := delFn(c, id); err != nil {
@@ -65,7 +46,7 @@ func (s *InstanceService) deleteInstance(id string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.requireInstanceAtRest(inst, "删除"); err != nil {
+	if err := s.requireInstanceAtRest(c, inst, "删除"); err != nil {
 		return err
 	}
 	if err := s.deleteInstanceRow(c, id, s.store.DeleteInstance); err != nil {
@@ -101,7 +82,7 @@ func (s *InstanceService) deleteInstanceAndProfile(id string, op *logging.Operat
 	if err != nil {
 		return err
 	}
-	if err := s.requireInstanceAtRest(in, "删除"); err != nil {
+	if err := s.requireInstanceAtRest(c, in, "删除"); err != nil {
 		return err
 	}
 	target, err := s.verifiedProfileTarget(in.UserDataDir)
@@ -169,7 +150,10 @@ func removeAllWritable(root string) error {
 
 func makeTreeWritable(p string) {
 	info, err := os.Lstat(p)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || isReparsePoint(p) {
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+	if reparse, rerr := winfs.IsReparsePoint(p); rerr != nil || reparse {
 		return
 	}
 	if !info.IsDir() {
@@ -187,12 +171,12 @@ func makeTreeWritable(p string) {
 }
 
 // verifiedProfileTarget proves stored is strictly inside data/profiles, is not
-// a symlink or Windows reparse point (isReparsePoint is fail-closed), and
-// resolves via resolveFinalPath strictly inside the resolved profiles root.
+// a symlink or Windows reparse point (winfs.IsReparsePoint is fail-closed), and
+// resolves via winfs.ResolveFinalPath strictly inside the resolved profiles root.
 func (s *InstanceService) verifiedProfileTarget(stored string) (string, error) {
 	cleanTarget := filepath.Clean(filepath.Join(s.layout.Data, filepath.FromSlash(stored)))
 	cleanProfiles := filepath.Clean(s.layout.Profiles)
-	if cleanTarget == cleanProfiles || !strings.HasPrefix(cleanTarget, cleanProfiles+string(os.PathSeparator)) {
+	if winfs.SamePath(cleanTarget, cleanProfiles) || !winfs.WithinDir(cleanProfiles, cleanTarget) {
 		return "", fmt.Errorf("拒绝删除：目标路径不在 profiles 目录之内")
 	}
 	info, err := os.Lstat(cleanTarget)
@@ -202,18 +186,21 @@ func (s *InstanceService) verifiedProfileTarget(stored string) (string, error) {
 		}
 		return "", fmt.Errorf("拒绝删除：无法检查目标路径：%w", err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 || isReparsePoint(cleanTarget) {
+	if info.Mode()&os.ModeSymlink != 0 {
 		return "", fmt.Errorf("拒绝删除：Profile 目录本身是符号链接")
 	}
-	resolvedProfiles, err := resolveFinalPath(cleanProfiles)
+	if reparse, rerr := winfs.IsReparsePoint(cleanTarget); rerr != nil || reparse {
+		return "", fmt.Errorf("拒绝删除：Profile 目录本身是符号链接")
+	}
+	resolvedProfiles, err := winfs.ResolveFinalPath(cleanProfiles)
 	if err != nil {
 		return "", fmt.Errorf("拒绝删除：无法解析 profiles 目录：%w", err)
 	}
-	resolvedTarget, err := resolveFinalPath(cleanTarget)
+	resolvedTarget, err := winfs.ResolveFinalPath(cleanTarget)
 	if err != nil {
 		return "", fmt.Errorf("拒绝删除：无法解析目标真实路径：%w", err)
 	}
-	if resolvedTarget == resolvedProfiles || !strings.HasPrefix(resolvedTarget, resolvedProfiles+string(os.PathSeparator)) {
+	if winfs.SamePath(resolvedTarget, resolvedProfiles) || !winfs.WithinDir(resolvedProfiles, resolvedTarget) {
 		return "", fmt.Errorf("拒绝删除：目标真实路径不在 profiles 目录之内")
 	}
 	return resolvedTarget, nil

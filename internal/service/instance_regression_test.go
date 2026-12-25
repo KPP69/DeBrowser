@@ -163,6 +163,7 @@ func (p *propRaceProc) CreatedAt() int64                    { return p.createdAt
 func (p *propRaceProc) Exited() <-chan struct{}             { return p.exited }
 func (p *propRaceProc) ExitCode() int                       { return 0 }
 func (p *propRaceProc) CloseGracefully(time.Duration) error { return runner.ErrNoWindow }
+func (p *propRaceProc) Close() error                        { return nil }
 
 type propRaceLauncher struct{ proc *propRaceProc }
 
