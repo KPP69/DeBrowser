@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
+	"strings"
 
 	"github.com/KPP69/DeBrowser/internal/model"
 )
@@ -21,6 +24,9 @@ func scanProxySource(row rowScanner) (model.ProxySource, error) {
 }
 
 func (s *Store) CreateProxySource(ctx context.Context, src model.ProxySource) error {
+	if strings.TrimSpace(src.ID) == "" {
+		return fmt.Errorf("store: create proxy source: empty id")
+	}
 	return execWrap(ctx, s.q, "create proxy source",
 		`INSERT INTO proxy_sources (id, name, kind, subscription_url, file_name) VALUES (?, ?, ?, ?, ?)`,
 		src.ID, src.Name, src.Kind, src.SubscriptionURL, src.FileName)
@@ -36,7 +42,8 @@ func (s *Store) ListProxySources(ctx context.Context) ([]model.ProxySource, erro
 		`SELECT `+proxySourceColumns+` FROM proxy_sources ORDER BY created_at, id`)
 }
 
-// DeleteProxySource removes the source row; nodes and bindings cascade.
+// DeleteProxySource removes the source row; nodes cascade and bound
+// instances transition to node_id = NULL (fail-closed invalid node).
 func (s *Store) DeleteProxySource(ctx context.Context, id string) error {
 	return execAffected(ctx, s.q, "delete proxy source",
 		`DELETE FROM proxy_sources WHERE id = ?`, id)
@@ -51,6 +58,9 @@ func scanProxyNode(row rowScanner) (model.ProxyNode, error) {
 }
 
 func (s *Store) CreateProxyNode(ctx context.Context, n model.ProxyNode) error {
+	if strings.TrimSpace(n.ID) == "" {
+		return fmt.Errorf("store: create proxy node: empty id")
+	}
 	return execWrap(ctx, s.q, "create proxy node",
 		`INSERT INTO proxy_nodes (id, source_id, name, config_json) VALUES (?, ?, ?, ?)`,
 		n.ID, n.SourceID, n.Name, n.ConfigJSON)
@@ -78,18 +88,27 @@ func (s *Store) UpdateProxyNodeConfig(ctx context.Context, id, configJSON string
 		`UPDATE proxy_nodes SET config_json = ? WHERE id = ?`, configJSON, id)
 }
 
-// DeleteProxyNode removes one node; bindings to it cascade away.
+// DeleteProxyNode removes one node (returning ErrNotFound when absent);
+// bindings pointing to it transition to node_id = NULL (ON DELETE SET NULL).
 func (s *Store) DeleteProxyNode(ctx context.Context, id string) error {
-	return execWrap(ctx, s.q, "delete proxy node",
+	return execAffected(ctx, s.q, "delete proxy node",
 		`DELETE FROM proxy_nodes WHERE id = ?`, id)
 }
 
 // --- Bindings ---
 
 func scanProxyBinding(row rowScanner) (model.InstanceProxyBinding, error) {
-	var b model.InstanceProxyBinding
-	err := row.Scan(&b.InstanceID, &b.NodeID, &b.ListenPort, &b.CreatedAt, &b.UpdatedAt)
-	return b, err
+	var (
+		b      model.InstanceProxyBinding
+		nodeID sql.NullString
+	)
+	if err := row.Scan(&b.InstanceID, &nodeID, &b.ListenPort, &b.CreatedAt, &b.UpdatedAt); err != nil {
+		return model.InstanceProxyBinding{}, err
+	}
+	if nodeID.Valid {
+		b.NodeID = nodeID.String
+	}
+	return b, nil
 }
 
 func (s *Store) GetProxyBinding(ctx context.Context, instanceID string) (model.InstanceProxyBinding, error) {
@@ -102,12 +121,24 @@ func (s *Store) ListProxyBindings(ctx context.Context) ([]model.InstanceProxyBin
 		`SELECT `+proxyBindingColumns+` FROM instance_proxy_bindings ORDER BY listen_port`)
 }
 
-// UpsertProxyBinding creates the binding or points it at a new node.
+// UpsertProxyBinding creates the binding or points an existing binding at a
+// new node. Updating an existing binding preserves its listen_port even when
+// b.ListenPort == 0 (avoiding CHECK evaluation before ON CONFLICT).
 func (s *Store) UpsertProxyBinding(ctx context.Context, b model.InstanceProxyBinding) error {
+	nodeID := nullEmptyStr(b.NodeID)
+	res, err := s.q.ExecContext(ctx,
+		`UPDATE instance_proxy_bindings SET node_id = ?, updated_at = datetime('now') WHERE instance_id = ?`,
+		nodeID, b.InstanceID)
+	if err != nil {
+		return fmt.Errorf("store: upsert proxy binding: %w", err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n > 0 {
+		return nil
+	}
 	return execWrap(ctx, s.q, "upsert proxy binding",
 		`INSERT INTO instance_proxy_bindings (instance_id, node_id, listen_port) VALUES (?, ?, ?)
 		 ON CONFLICT(instance_id) DO UPDATE SET node_id = excluded.node_id, updated_at = datetime('now')`,
-		b.InstanceID, b.NodeID, b.ListenPort)
+		b.InstanceID, nodeID, b.ListenPort)
 }
 
 func (s *Store) DeleteProxyBinding(ctx context.Context, instanceID string) error {

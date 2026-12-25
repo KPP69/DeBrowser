@@ -50,16 +50,30 @@ func (s *Store) DeleteInstanceRuntime(ctx context.Context, instanceID string) er
 		`DELETE FROM instance_runtime WHERE instance_id = ?`, instanceID)
 }
 
+func (s *Store) nextProfileSeq(ctx context.Context) (int, error) {
+	var seq int
+	if err := s.q.QueryRowContext(ctx, `SELECT next_seq FROM profile_counter WHERE id = 1`).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("store: read profile counter: %w", err)
+	}
+	if err := execWrap(ctx, s.q, "advance profile counter",
+		`UPDATE profile_counter SET next_seq = ? WHERE id = 1`, seq+1); err != nil {
+		return 0, err
+	}
+	return seq, nil
+}
+
 // NextProfileSeq atomically consumes and returns the next default
-// instance-file sequence number (monotonic, never reused).
+// instance-file sequence number (monotonic, never reused). Safe to call
+// either standalone or inside an existing WithTx transaction.
 func (s *Store) NextProfileSeq(ctx context.Context) (int, error) {
+	if s.tx {
+		return s.nextProfileSeq(ctx)
+	}
 	var seq int
 	err := s.WithTx(ctx, func(tx *Store) error {
-		if err := tx.q.QueryRowContext(ctx, `SELECT next_seq FROM profile_counter WHERE id = 1`).Scan(&seq); err != nil {
-			return fmt.Errorf("store: read profile counter: %w", err)
-		}
-		return execWrap(ctx, tx.q, "advance profile counter",
-			`UPDATE profile_counter SET next_seq = ? WHERE id = 1`, seq+1)
+		var err error
+		seq, err = tx.nextProfileSeq(ctx)
+		return err
 	})
 	if err != nil {
 		return 0, err

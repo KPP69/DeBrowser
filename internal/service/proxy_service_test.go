@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -497,7 +498,8 @@ func TestDeleteSourceCascades(t *testing.T) {
 	f.addSubscriptionOK(t)
 	inst := f.makeInstance(t, "甲")
 	node := f.nodeByName(t, "NodeA")
-	if _, err := f.svc.SetBinding("op", inst.ID, node.ID); err != nil {
+	bound, err := f.svc.SetBinding("op", inst.ID, node.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	sources, _ := f.svc.ListSources()
@@ -507,17 +509,30 @@ func TestDeleteSourceCascades(t *testing.T) {
 	if nodes, _ := f.svc.ListNodes(); len(nodes) != 0 {
 		t.Fatalf("nodes after delete = %+v, want none", nodes)
 	}
-	if bindings, _ := f.svc.ListBindings(); len(bindings) != 0 {
-		t.Fatalf("bindings after delete = %+v, want none (cascade)", bindings)
+	// D4-P2-5 (ON DELETE SET NULL): deleting a source must preserve the
+	// binding row with empty NodeID (invalid node) so the instance fails
+	// closed instead of silently falling back to direct traffic.
+	bindings, _ := f.svc.ListBindings()
+	if len(bindings) != 1 || bindings[0].InstanceID != inst.ID || bindings[0].NodeID != "" || bindings[0].ListenPort != bound.ListenPort {
+		t.Fatalf("bindings after delete = %+v, want preserved invalid binding on port %d", bindings, bound.ListenPort)
 	}
 	// The source row is gone too.
 	src, err := f.store.GetProxySource(context.Background(), sources[0].ID)
 	if err == nil {
 		t.Fatalf("source row still present: %+v", src)
 	}
-	// And the launch gate sees the instance as unbound again.
-	if port, err := f.svc.proxyPortForInstance(inst.ID); err != nil || port != 0 {
-		t.Fatalf("after cascade = (%d, %v), want direct", port, err)
+	// And the launch gate refuses launch fail-closed (never silently direct).
+	if port, err := f.svc.proxyPortForInstance(inst.ID); err == nil || port != 0 {
+		t.Fatalf("after node deletion = (%d, %v), want fail-closed error", port, err)
+	}
+	// Regenerated config.yaml must omit the invalidated listener and never emit proxy: "n_".
+	cfgBytes, err := os.ReadFile(f.svc.configPath())
+	if err != nil {
+		t.Fatalf("read config.yaml: %v", err)
+	}
+	cfgText := string(cfgBytes)
+	if strings.Contains(cfgText, `proxy: "n_"`) || strings.Contains(cfgText, fmt.Sprintf(`"inst-%d"`, bound.ListenPort)) {
+		t.Fatalf("config.yaml emitted listener for invalidated binding:\n%s", cfgText)
 	}
 }
 
@@ -526,7 +541,8 @@ func TestRefreshSourceReplacesNodes(t *testing.T) {
 	view := f.addSubscriptionOK(t)
 	inst := f.makeInstance(t, "甲")
 	nodeA := f.nodeByName(t, "NodeA")
-	if _, err := f.svc.SetBinding("op", inst.ID, nodeA.ID); err != nil {
+	bound, err := f.svc.SetBinding("op", inst.ID, nodeA.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	// The refreshed subscription drops NodeA, keeps NodeB, adds NodeC.
@@ -538,9 +554,19 @@ func TestRefreshSourceReplacesNodes(t *testing.T) {
 	if out.NodeCount != 2 {
 		t.Fatalf("refreshed count = %d, want 2", out.NodeCount)
 	}
-	// The binding to the vanished NodeA is gone with it.
-	if bindings, _ := f.svc.ListBindings(); len(bindings) != 0 {
-		t.Fatalf("bindings after refresh = %+v, want none", bindings)
+	// D4-P2-5 (ON DELETE SET NULL): binding to vanished NodeA stays present
+	// with empty NodeID (fail-closed) and keeps its listener port.
+	bindings, _ := f.svc.ListBindings()
+	if len(bindings) != 1 || bindings[0].InstanceID != inst.ID || bindings[0].NodeID != "" || bindings[0].ListenPort != bound.ListenPort {
+		t.Fatalf("bindings after refresh = %+v, want preserved invalid binding on port %d", bindings, bound.ListenPort)
+	}
+	cfgBytes, err := os.ReadFile(f.svc.configPath())
+	if err != nil {
+		t.Fatalf("read config.yaml: %v", err)
+	}
+	cfgText := string(cfgBytes)
+	if strings.Contains(cfgText, `proxy: "n_"`) || strings.Contains(cfgText, fmt.Sprintf(`"inst-%d"`, bound.ListenPort)) {
+		t.Fatalf("config.yaml emitted listener for invalidated binding after refresh:\n%s", cfgText)
 	}
 	// A failed refresh keeps the current nodes.
 	f.stubFetch("", errors.New("network down"))

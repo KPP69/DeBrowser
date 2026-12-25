@@ -411,6 +411,9 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 	}
 	bdefs := make([]mihomo.BindingDef, 0, len(bindings))
 	for _, b := range bindings {
+		if b.NodeID == "" {
+			continue
+		}
 		bdefs = append(bdefs, mihomo.BindingDef{Port: b.ListenPort, NodeCoreName: coreNodeName(b.NodeID)})
 	}
 	content := mihomo.Generate(defs, bdefs, proxyControllerPort, s.secret)

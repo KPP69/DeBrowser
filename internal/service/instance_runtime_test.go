@@ -281,10 +281,17 @@ func TestStartFailures(t *testing.T) {
 	if err := svc.StartInstance("", bare.ID); err == nil || !strings.Contains(err.Error(), "尚未关联") {
 		t.Errorf("start without kernel error = %v", err)
 	}
-	// Association to a registration that no longer exists.
+	// Association to a registration that no longer exists (simulating legacy
+	// corrupt DB row that bypassed FK enforcement).
+	if _, err := db.SQL().ExecContext(t.Context(), `PRAGMA foreign_keys = 0`); err != nil {
+		t.Fatal(err)
+	}
 	ghost, err := st.CreateInstance(t.Context(), model.Instance{
 		Name: "幽灵", UserDataDir: "profiles/ghost", KernelID: "ghost-reg", KernelName: "ghost",
 	})
+	if _, fkErr := db.SQL().ExecContext(t.Context(), `PRAGMA foreign_keys = 1`); fkErr != nil {
+		t.Fatal(fkErr)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

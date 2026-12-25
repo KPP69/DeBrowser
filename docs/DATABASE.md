@@ -37,12 +37,12 @@
 
 | 列 | 说明 |
 | --- | --- |
-| `id` | 主键，UUID |
-| `name` | 实例名，UNIQUE |
-| `kernel_id` | 关联的 `external_browsers.id`；无关联时为空 |
+| `id` | 主键，UUID（非空 CHECK） |
+| `name` | 实例名，UNIQUE `COLLATE NOCASE`（非空 CHECK） |
+| `kernel_id` | 关联的 `external_browsers.id`，可为 NULL（无关联时为 NULL，Go 层映射为空串）；外键 `ON DELETE RESTRICT` |
 | `kernel_name` | 关联时的名称快照，用于显示 |
 | `kernel_version` | 保留的旧版版本文本，当前不写入新值 |
-| `user_data_dir` | 实例文件相对路径，如 `profiles/P-1`；UNIQUE，实例与文件夹一对一 |
+| `user_data_dir` | 实例文件相对路径，如 `profiles/P-1`；UNIQUE `COLLATE NOCASE`（非空 CHECK），实例与文件夹一对一 |
 | `status` | `stopped` / `running` / `error`，由运行时按已核验的进程事实写入 |
 | `start_url` | 可选起始页 |
 | `sort_order` | 显示顺序 |
@@ -60,7 +60,7 @@
 | --- | --- |
 | `id` | 主键，UUID |
 | `name` | 从文件名派生的显示名 |
-| `executable_path` | 用户选择的绝对路径，UNIQUE |
+| `executable_path` | 用户选择的绝对路径，UNIQUE `COLLATE NOCASE`（非空 CHECK） |
 | `created_at`、`updated_at` | 时间戳 |
 
 同一路径重复登记返回既有记录；移除登记只删除这一行，被实例引用的登记由服务层拒绝移除。
@@ -75,11 +75,11 @@ DeBrowser 书签资源库的树。
 | `kind` | `bookmark` / `folder`，CHECK |
 | `name` | 名称 |
 | `url` | 书签 URL；文件夹为空串 |
-| `parent_id` | 父节点，NULL 表示根级；外键 → 自身 |
+| `parent_id` | 父节点，NULL 表示根级；外键 → 自身 `ON DELETE CASCADE`；CHECK 禁止自引用，触发器强制父节点必须为 `folder` 且禁止祖先环 |
 | `sort_order` | 同级顺序 |
 | `created_at`、`updated_at` | 时间戳 |
 
-索引：`(parent_id, sort_order, created_at)`。文件夹循环由服务层阻止；删除文件夹时服务层在事务内自底向上删除子树。
+索引：`(parent_id, sort_order, created_at)`。文件夹 `url = ''`、非自引用、父节点为文件夹及防环由表约束与触发器强制；删除父文件夹时由外键 `ON DELETE CASCADE` 级联清理子树。
 
 ### 3.4 `instance_runtime`
 
@@ -88,7 +88,7 @@ DeBrowser 书签资源库的树。
 | 列 | 说明 |
 | --- | --- |
 | `instance_id` | 主键，外键 → `browser_instances(id)`，`ON DELETE CASCADE` |
-| `pid` | 进程 ID |
+| `pid` | 进程 ID，`CHECK (pid > 0)` |
 | `process_created_at` | 进程创建时间；PID 会复用，必须与创建时间一起使用 |
 | `platform` | 平台 |
 | `executable_path` | 可执行路径 |
@@ -104,7 +104,7 @@ DeBrowser 书签资源库的树。
 | 列 | 说明 |
 | --- | --- |
 | `id` | 固定为 1，CHECK |
-| `next_seq` | 下一个 P-&lt;n&gt; 编号，只增不减 |
+| `next_seq` | 下一个 P-&lt;n&gt; 编号，只增不减，`CHECK (next_seq >= 1)` |
 
 删除实例或文件夹不会回收编号；分配时还会跳过已被绑定或已存在于磁盘的候选名。
 
@@ -142,11 +142,11 @@ DeBrowser 书签资源库的树。
 | 列 | 说明 |
 | --- | --- |
 | `instance_id` | 主键，外键 → `browser_instances(id)`，`ON DELETE CASCADE` |
-| `node_id` | 外键 → `proxy_nodes(id)`，`ON DELETE CASCADE` |
+| `node_id` | 可为 NULL；外键 → `proxy_nodes(id)`，`ON DELETE SET NULL` |
 | `listen_port` | UNIQUE，CHECK 1024–65535；创建时从 21001 起分配最低空闲端口，生命周期内不变 |
 | `created_at`、`updated_at` | 时间戳 |
 
-删除实例、节点或来源（经节点级联）时绑定随之删除，不留孤立记录。
+删除实例时绑定随实例级联删除；删除节点或来源（经节点级联）时 `node_id` 置为 `NULL`（保留绑定与监听端口，表现为“已失效节点”并 fail-closed 拒绝静默直连）。
 
 ### 3.9 内部表 `schema_migrations`
 
@@ -165,7 +165,9 @@ DeBrowser 书签资源库的树。
 - SQL 文件位于 `internal/database/migrations/`，命名 `NNNN_description.sql`，嵌入二进制，启动时按版本顺序应用。
 - 每个迁移在自己的事务中运行，并与 `schema_migrations` 的记录同事务：失败不留半应用 schema，重启不重复应用。
 - 已合并的迁移只追加，不修改、不删除；修正以新迁移交付。
-- 当前只有一份 `0001_baseline.sql`，它就是正式版的初始 schema；之后的新结构按版本追加迁移。
+- 当前迁移列表：
+  - `0001_baseline.sql`：正式版初始 8 表 baseline schema。
+  - `0002_integrity_constraints.sql`：全表约束收敛（非空主键/名称、`COLLATE NOCASE` 路径与实例名唯一、可空 `kernel_id` `ON DELETE RESTRICT`、`pid > 0`、`next_seq >= 1`、`bookmark_nodes` 父目录/防环触发器与 `ON DELETE CASCADE`、`instance_proxy_bindings.node_id` 可空 `ON DELETE SET NULL` fail-closed）。
 - 正式发布后，升级只保证已发布版本之间的兼容；内部测试版本不承诺兼容，测试库可直接删除重建。
 
 ## 5. 迁移前备份

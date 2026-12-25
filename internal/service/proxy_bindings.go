@@ -190,6 +190,9 @@ func (s *ProxyService) proxyPortForInstance(instanceID string) (int, error) {
 	if inst, err := s.store.GetInstance(ctx, instanceID); err == nil {
 		instName = inst.Name
 	}
+	if b.NodeID == "" {
+		return 0, fmt.Errorf("实例「%s」绑定的代理节点已失效，请重新选择代理节点或取消该实例的代理绑定", instName)
+	}
 	s.mu.Lock()
 	running := false
 	if err := s.initCoreLocked(); err == nil {

@@ -184,7 +184,12 @@ func TestSyncBookmarksParentIDCycle(t *testing.T) {
 	if _, err := bs.CreateLibraryNode("", CreateLibraryNodeInput{Kind: model.BookmarkKindBookmark, Name: "InsideB", URL: "https://inside.example/", ParentID: &fB.ID}); err != nil {
 		t.Fatal(err)
 	}
-	// Inject a DB parent_id cycle: fA.parent_id = fB.id (fA <-> fB).
+	// Inject a legacy corrupt DB parent_id cycle: fA.parent_id = fB.id (fA <-> fB).
+	// Drop the 0002 cycle-guard trigger in this isolated test DB so we can verify
+	// SyncBookmarks' defense-in-depth cycle breaking on corrupted rows.
+	if _, err := db.SQL().ExecContext(t.Context(), `DROP TRIGGER IF EXISTS trg_bookmark_nodes_parent_folder_update`); err != nil {
+		t.Fatalf("drop cycle trigger for corrupt-row simulation: %v", err)
+	}
 	if _, err := db.SQL().ExecContext(t.Context(), `UPDATE bookmark_nodes SET parent_id = ? WHERE id = ?`, fB.ID, fA.ID); err != nil {
 		t.Fatalf("inject cycle: %v", err)
 	}
