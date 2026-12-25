@@ -3,6 +3,7 @@ package chromebookmarks
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"slices"
@@ -133,6 +134,13 @@ func (jw *jsonWriter) writeQuotedString(s string) {
 }
 
 func (jw *jsonWriter) writeMap(m map[string]any, depth int) {
+	if jw.err != nil {
+		return
+	}
+	if depth > maxJSONDepth {
+		jw.err = fmt.Errorf("JSON nesting exceeds maximum depth %d", maxJSONDepth)
+		return
+	}
 	if len(m) == 0 {
 		jw.writeString("{}")
 		return
@@ -146,6 +154,9 @@ func (jw *jsonWriter) writeMap(m map[string]any, depth int) {
 
 	jw.writeString("{\n")
 	for i, k := range keys {
+		if jw.err != nil {
+			break
+		}
 		if i > 0 {
 			jw.writeString(",\n")
 		}
@@ -161,12 +172,22 @@ func (jw *jsonWriter) writeMap(m map[string]any, depth int) {
 }
 
 func (jw *jsonWriter) writeSlice(s []any, depth int) {
+	if jw.err != nil {
+		return
+	}
+	if depth > maxJSONDepth {
+		jw.err = fmt.Errorf("JSON nesting exceeds maximum depth %d", maxJSONDepth)
+		return
+	}
 	if len(s) == 0 {
 		jw.writeString("[]")
 		return
 	}
 	jw.writeString("[\n")
 	for i, elem := range s {
+		if jw.err != nil {
+			break
+		}
 		if i > 0 {
 			jw.writeString(",\n")
 		}
@@ -179,6 +200,13 @@ func (jw *jsonWriter) writeSlice(s []any, depth int) {
 }
 
 func (jw *jsonWriter) writeValue(v any, depth int) {
+	if jw.err != nil {
+		return
+	}
+	if depth > maxJSONDepth {
+		jw.err = fmt.Errorf("JSON nesting exceeds maximum depth %d", maxJSONDepth)
+		return
+	}
 	switch t := v.(type) {
 	case string:
 		jw.writeQuotedString(t)

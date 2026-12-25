@@ -3,12 +3,14 @@ package chromebookmarks
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
+
+	"github.com/KPP69/DeBrowser/internal/winfs"
 )
 
 // LocalStateName is the Chromium user-data-level state file. It
@@ -52,16 +54,15 @@ const defaultProfileName = "Default"
 // bookmarks yet" and is handled by LoadOrEmpty/Save; an existing
 // but corrupt file still fails there. ResolveProfileDir never
 // creates directories or files.
-func sameDirPath(a, b string) bool {
-	a, b = filepath.Clean(a), filepath.Clean(b)
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(a, b)
-	}
-	return a == b
-}
-
 func readLocalState(userDataDir string) ([]byte, error) {
 	localStatePath := filepath.Join(userDataDir, LocalStateName)
+	isReparse, err := winfs.IsReparsePoint(localStatePath)
+	if err != nil {
+		return nil, err
+	}
+	if isReparse {
+		return nil, fmt.Errorf("chromebookmarks: refusing symlink or reparse point %s", LocalStateName)
+	}
 	info, err := os.Lstat(localStatePath)
 	if err != nil {
 		return nil, err
@@ -69,18 +70,18 @@ func readLocalState(userDataDir string) ([]byte, error) {
 	if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		return nil, fmt.Errorf("chromebookmarks: refusing symlink or reparse point %s", LocalStateName)
 	}
-	realBase, err := filepath.EvalSymlinks(userDataDir)
+	realBase, err := winfs.ResolveFinalPath(userDataDir)
 	if err != nil {
 		return nil, err
 	}
-	realFile, err := filepath.EvalSymlinks(localStatePath)
+	realFile, err := winfs.ResolveFinalPath(localStatePath)
 	if err != nil {
 		return nil, err
 	}
-	if !sameDirPath(filepath.Dir(realFile), realBase) {
+	if !winfs.SamePath(filepath.Dir(realFile), realBase) || !winfs.WithinDir(realBase, realFile) {
 		return nil, fmt.Errorf("chromebookmarks: %s escapes the user data directory", LocalStateName)
 	}
-	return readRegularFile(localStatePath, maxLocalStateFileBytes)
+	return winfs.OpenRegularNoReparse(filepath.Join(realBase, LocalStateName), maxLocalStateFileBytes)
 }
 
 func ResolveProfileDir(userDataDir string) (string, error) {
@@ -96,7 +97,7 @@ func ResolveProfileDir(userDataDir string) (string, error) {
 		}
 		// No usable last_used record: unambiguous Default
 		// fallback below.
-	case os.IsNotExist(err):
+	case errors.Is(err, os.ErrNotExist):
 		// No Local State at all: unambiguous Default fallback.
 	default:
 		return "", fmt.Errorf("chromebookmarks: read %s: %w", LocalStateName, err)
@@ -109,9 +110,11 @@ func ResolveProfileDir(userDataDir string) (string, error) {
 }
 
 // parseLastUsed extracts profile.last_used from a Local State
-// document. The document must be exactly one JSON value; a
-// malformed document is an error, never a fallback trigger.
+// document. The document must be exactly one JSON value (with an
+// optional leading UTF-8 BOM); a malformed document is an error,
+// never a fallback trigger.
 func parseLastUsed(data []byte) (string, error) {
+	data = stripUTF8BOM(data)
 	dec := json.NewDecoder(bytes.NewReader(data))
 	var doc struct {
 		Profile struct {
@@ -143,11 +146,18 @@ func checkedProfileDir(userDataDir, name string) (string, error) {
 	dir := filepath.Join(userDataDir, name)
 	// Defense in depth: the joined path must stay directly inside
 	// the user data directory.
-	if filepath.Dir(dir) != filepath.Clean(userDataDir) {
+	if !winfs.SamePath(filepath.Dir(dir), userDataDir) || !winfs.WithinDir(userDataDir, dir) {
 		return "", fmt.Errorf("chromebookmarks: profile directory %q escapes the user data directory", name)
 	}
-	// Reject symlinks/reparse points via Lstat and verify with EvalSymlinks that
-	// neither a Windows junction nor an intermediate link escapes userDataDir.
+	// Reject symlinks/reparse points (including Windows junctions) and verify
+	// final resolved paths stay directly inside userDataDir.
+	isReparse, err := winfs.IsReparsePoint(dir)
+	if err != nil {
+		return "", fmt.Errorf("chromebookmarks: profile directory %q: %w", name, err)
+	}
+	if isReparse {
+		return "", fmt.Errorf("chromebookmarks: profile directory %q is a symlink or reparse point", name)
+	}
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return "", fmt.Errorf("chromebookmarks: profile directory %q: %w", name, err)
@@ -158,15 +168,15 @@ func checkedProfileDir(userDataDir, name string) (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("chromebookmarks: profile directory %q is not a directory", name)
 	}
-	realBase, err := filepath.EvalSymlinks(userDataDir)
+	realBase, err := winfs.ResolveFinalPath(userDataDir)
 	if err != nil {
 		return "", fmt.Errorf("chromebookmarks: resolve user data directory: %w", err)
 	}
-	realDir, err := filepath.EvalSymlinks(dir)
+	realDir, err := winfs.ResolveFinalPath(dir)
 	if err != nil {
 		return "", fmt.Errorf("chromebookmarks: resolve profile directory %q: %w", name, err)
 	}
-	if filepath.Dir(realDir) != filepath.Clean(realBase) {
+	if !winfs.SamePath(filepath.Dir(realDir), realBase) || !winfs.WithinDir(realBase, realDir) {
 		return "", fmt.Errorf("chromebookmarks: profile directory %q escapes the user data directory", name)
 	}
 	return dir, nil

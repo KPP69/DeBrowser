@@ -1,6 +1,7 @@
 package chromebookmarks
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,8 @@ func FuzzParseAndValidateBookmarks(f *testing.F) {
 	f.Add([]byte(`{"roots":null}`))
 	f.Add([]byte(`{`))
 	f.Add([]byte(`{"roots":{"bookmark_bar":{"id":"1","type":"folder","children":[]}}}{"extra":1}`))
+	f.Add(append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"version":1,"roots":{"bookmark_bar":{"id":"1","guid":"g-1","name":"Bar","type":"folder","children":[]}}}`)...))
+	f.Add([]byte(`{"version":1,"roots":{"bookmark_bar":{"id":"1","guid":"dup","name":"Bar","type":"folder","children":[{"id":"2","guid":"dup","name":"A","type":"url","url":"https://a.example"}]}}}`))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		parsed, err := Parse(data)
@@ -26,8 +29,12 @@ func FuzzParseAndValidateBookmarks(f *testing.F) {
 			return
 		}
 		seen := make(map[string]struct{})
-		var walk func(n map[string]any)
-		walk = func(n map[string]any) {
+		seenGUIDs := make(map[string]struct{})
+		var walk func(n map[string]any, depth int)
+		walk = func(n map[string]any, depth int) {
+			if depth > maxDepth {
+				t.Fatalf("Parse accepted node exceeding maxDepth %d (depth=%d)", maxDepth, depth)
+			}
 			id := strField(n, "id")
 			if id == "" {
 				t.Fatalf("Parse accepted node with empty/missing id: %#v", n)
@@ -36,6 +43,12 @@ func FuzzParseAndValidateBookmarks(f *testing.F) {
 				t.Fatalf("Parse accepted duplicate node id %q", id)
 			}
 			seen[id] = struct{}{}
+			if guid := lowerASCIIIfNeeded(strings.TrimSpace(strField(n, "guid"))); guid != "" {
+				if _, dup := seenGUIDs[guid]; dup {
+					t.Fatalf("Parse accepted duplicate node guid %q", guid)
+				}
+				seenGUIDs[guid] = struct{}{}
+			}
 			if TypeOf(n) == "folder" {
 				rawChildren, _ := n["children"].([]any)
 				for _, item := range rawChildren {
@@ -43,7 +56,7 @@ func FuzzParseAndValidateBookmarks(f *testing.F) {
 					if !ok {
 						t.Fatalf("parsed child is not map[string]any: %T", item)
 					}
-					walk(child)
+					walk(child, depth+1)
 				}
 			}
 		}
@@ -52,7 +65,7 @@ func FuzzParseAndValidateBookmarks(f *testing.F) {
 			if !ok {
 				t.Fatalf("parsed root is not map[string]any: %T", raw)
 			}
-			walk(root)
+			walk(root, 0)
 		}
 		if _, err := parsed.Serialize(); err != nil {
 			t.Fatalf("Serialize failed on parsed file: %v", err)
