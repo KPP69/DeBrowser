@@ -40,7 +40,6 @@ export default function SyncPage() {
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [windowsArranged, setWindowsArranged] = useState(false);
   const inFlightRef = useRef(0);
   const refreshFailedRef = useRef(false);
   const refreshGuard = useRef(createSeqGuard()).current;
@@ -59,6 +58,7 @@ export default function SyncPage() {
 
   const phaseCode = state?.phaseCode ?? "stopped";
   const sessionActive = state !== null && phaseCode !== "stopped";
+  const hasSavedPlacements = state?.hasSavedPlacements ?? false;
   const controls = phaseControls(phaseCode);
   const primaryMeta = syncPrimaryToggleMeta(phaseCode, starting);
 
@@ -147,10 +147,7 @@ export default function SyncPage() {
           if (action === "start") setStarting(true);
           if (action === "stop") setStopping(true);
         },
-        onSuccess: () => {
-          if (action === "arrange") setWindowsArranged(true);
-          if (action === "restore") setWindowsArranged(false);
-        },
+
         onFinally: () => {
           inFlightRef.current = Math.max(0, inFlightRef.current - 1);
           if (action === "start") setStarting(false);
@@ -226,7 +223,7 @@ export default function SyncPage() {
           <Button
             variant="secondary"
             size="md"
-            disabled={busy || !windowsArranged}
+            disabled={busy || !hasSavedPlacements}
             onClick={() => void run("restore", (op) => SyncService.RestoreSyncWindows(op), "窗口已恢复")}
           >
             <RotateCcw size={14} /> 恢复窗口
@@ -323,7 +320,7 @@ export default function SyncPage() {
           <ul className="list-disc space-y-1 pl-5">
             <li>选一个主控，勾选跟随实例</li>
             <li>先点「排列窗口」，后点「开始同步」</li>
-            <li>同步期间窗口重叠，同步暂停，再点「排列窗口」即可恢复</li>
+            <li>同步期间可在「排列窗口」和「恢复窗口」之间切换布局；出现浏览器弹窗或主窗口标签异常时，同步会自动暂停</li>
           </ul>
         </SurfaceCard>
       </div>

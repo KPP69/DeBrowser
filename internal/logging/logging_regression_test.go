@@ -97,3 +97,13 @@ func TestGuardScrubsLongTokensInMessagesAndStringAttrs(t *testing.T) {
 		t.Fatalf("normal short text was wrongly redacted:\n%s", out)
 	}
 }
+
+func TestGuardScrubsAuthorizationBearerHeader(t *testing.T) {
+	got := ScrubErrorText("Authorization: Bearer short123 failed")
+	if strings.Contains(got, "short123") {
+		t.Fatalf("short bearer token leaked in scrubbed text: %q", got)
+	}
+	if !strings.Contains(got, "Bearer ***") && !strings.Contains(got, "Authorization=***") {
+		t.Fatalf("expected redaction marker in scrubbed text: %q", got)
+	}
+}

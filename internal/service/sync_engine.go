@@ -265,8 +265,13 @@ func (s *SyncService) watchdog(sess *syncSession) {
 			sess.forEachFollower(func(w *followerWorker) {
 				if info, ok := s.instances.syncRuntimeInfo(w.id); !ok || !s.instances.verifySyncIdentity(info) {
 					w.markFailed("实例已退出或身份无法确认")
+					sess.noteFollowerFailed(w.id, "实例已退出或身份无法确认")
 				}
 			})
+			if sess.allFollowersFailed() {
+				s.teardown(sess, "所有跟随实例均已断开或失效，同步已停止")
+				return
+			}
 
 			// Window sizes can change while sync runs (user resize,
 			// arrangement, DPI change). Re-read both viewports so the

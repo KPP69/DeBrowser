@@ -109,11 +109,11 @@ func scrubCredentials(s string) string {
 	if strings.IndexByte(s, '@') >= 0 && strings.Contains(s, "://") {
 		s = urlUserinfoRe.ReplaceAllString(s, "$1***@")
 	}
-	if strings.ContainsAny(s, ":=") {
-		s = kvSecretRe.ReplaceAllString(s, "$1=***")
-	}
 	if len(s) >= 15 && containsFoldASCII(s, "bearer") {
 		s = bearerRe.ReplaceAllString(s, "${1}***")
+	}
+	if strings.ContainsAny(s, ":=") {
+		s = kvSecretRe.ReplaceAllString(s, "$1=***")
 	}
 	s = scrubLongTokens(s)
 	return s

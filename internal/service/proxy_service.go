@@ -85,6 +85,7 @@ type ProxyService struct {
 	reloadMu    sync.Mutex
 	mu          sync.Mutex
 	state       coreState
+	stateGen    uint64
 	configGen   uint64
 	configDirty bool
 	manager     *mihomo.Manager
@@ -142,6 +143,7 @@ func (s *ProxyService) ServiceShutdown() error {
 	s.cancelAndWaitStart()
 	s.mu.Lock()
 	s.state = coreStopped
+	s.stateGen++
 	s.configDirty = false
 	mgr := s.manager
 	s.mu.Unlock()
@@ -251,6 +253,7 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 	cl := s.client()
 	procRunning := mgr != nil && mgr.Running()
 	dirty := s.configDirty
+	gen := s.stateGen
 	s.mu.Unlock()
 
 	apiOK := false
@@ -265,6 +268,16 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 		s.mu.Unlock()
 		return CoreStatusView{Starting: true, Version: mihomo.CoreVersion, Message: "代理核心正在启动中"}
 	}
+	if s.stateGen != gen {
+		curState := s.state
+		curDirty := s.configDirty
+		s.mu.Unlock()
+		msg := ""
+		if curState == coreRunning && curDirty {
+			msg = "代理配置尚未同步到运行中的核心，请重试或重启核心"
+		}
+		return CoreStatusView{Running: curState == coreRunning, Version: mihomo.CoreVersion, Message: msg}
+	}
 	if apiOK {
 		s.state = coreRunning
 		dirty = s.configDirty
@@ -276,6 +289,7 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 		return CoreStatusView{Running: true, Version: mihomo.CoreVersion, Message: msg}
 	}
 	s.state = coreStopped
+	s.stateGen++
 	s.configDirty = false
 	s.mu.Unlock()
 	if mgr != nil && mgr.Running() {
@@ -308,6 +322,7 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	}
 	if s.coreRunningLocked() {
 		s.state = coreRunning
+		s.stateGen++
 		s.mu.Unlock()
 		finishOp(op, nil)
 		return CoreStatusView{Running: true, Version: mihomo.CoreVersion}, nil
@@ -323,6 +338,7 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute+30*time.Second)
 	done := make(chan struct{})
 	s.state = coreStarting
+	s.stateGen++
 	gen, startFn, mgr, cl := s.configGen, s.startCoreFn, s.manager, s.client()
 	s.cancelMu.Lock()
 	s.startCancel, s.startDone = cancel, done
@@ -343,6 +359,7 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	needPostReload := false
 	if err == nil && ctx.Err() == nil {
 		s.state = coreRunning
+		s.stateGen++
 		s.configDirty = false
 		needPostReload = s.configGen != gen
 	} else {
@@ -359,6 +376,7 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 			err = fmt.Errorf("代理核心启动超时")
 		}
 		s.state = coreStopped
+		s.stateGen++
 	}
 	cancel()
 	s.mu.Unlock()
@@ -397,6 +415,7 @@ func (s *ProxyService) StopCore(operationID string) (CoreStatusView, error) {
 	s.cancelAndWaitStart()
 	s.mu.Lock()
 	s.state = coreStopped
+	s.stateGen++
 	s.configDirty = false
 	mgr := s.manager
 	s.mu.Unlock()

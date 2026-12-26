@@ -195,11 +195,17 @@ func (s *ProxyService) proxyPortForInstance(instanceID string) (int, error) {
 		instName = inst.Name
 	}
 	s.mu.Lock()
+	starting := s.state == coreStarting
 	running := false
-	if err := s.initCoreLocked(); err == nil {
-		running = s.coreRunningLocked()
+	if !starting {
+		if err := s.initCoreLocked(); err == nil {
+			running = s.coreRunningLocked()
+		}
 	}
 	s.mu.Unlock()
+	if starting {
+		return 0, fmt.Errorf("实例「%s」已绑定代理节点，但代理核心正在启动中，请稍候再试", instName)
+	}
 	if !running {
 		return 0, fmt.Errorf("实例「%s」已绑定代理节点，但代理核心未启动；请先在代理配置页面启动核心，或取消该实例的代理绑定", instName)
 	}

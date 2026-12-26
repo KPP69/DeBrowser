@@ -254,3 +254,11 @@ test("profileFolderOf strips the profiles/ prefix only", () => {
   assert.equal(profileFolderOf({ userDataDir: "C:\\data\\x" }), "C:\\data\\x");
   assert.equal(profileFolderOf({ userDataDir: "" }), "");
 });
+
+test("planBatchCreate: rejects case-insensitive name conflicts", () => {
+  const plan = planBatchCreate("alpha", 2, new Set(["Alpha1", "Other"]));
+  assert.equal(plan.ok, false);
+  if (!plan.ok) {
+    assert.match(plan.error, /alpha1/);
+  }
+});

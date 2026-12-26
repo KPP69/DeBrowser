@@ -236,3 +236,26 @@ func TestInstanceHistoricalKernelTextPreserved(t *testing.T) {
 		t.Fatalf("association over legacy text wrong: %+v", linked)
 	}
 }
+
+func TestInstanceKernelNameFollowsRegistrationRepoint(t *testing.T) {
+	fx := testAssocFixture(t)
+	fx.register(t, "reg-rename", "chrome", `C:\old\chrome.exe`)
+	inst, err := fx.inst.CreateInstance("", CreateInstanceInput{Name: "rename-follow", BrowserID: "reg-rename"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.br.ExecutablePicker = func() (string, error) { return `C:\new\msedge.exe`, nil }
+	if _, err := fx.br.UpdateBrowserPath("", "reg-rename"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := fx.inst.getInstance(inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.KernelExecutablePath != `C:\new\msedge.exe` {
+		t.Fatalf("KernelExecutablePath = %q, want %s", got.KernelExecutablePath, `C:\new\msedge.exe`)
+	}
+	if got.KernelName != "msedge" {
+		t.Fatalf("KernelName = %q, want updated name msedge", got.KernelName)
+	}
+}

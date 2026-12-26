@@ -264,3 +264,47 @@ func TestConcurrentStateQueriesDuringStartStop(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestNoteFollowerFailedNotifiesAndAllFollowersFailed(t *testing.T) {
+	sess := bareSession()
+	notified := 0
+	sess.onChange = func() { notified++ }
+	w1 := newFollowerWorker("f1", nil, nil)
+	w2 := newFollowerWorker("f2", nil, nil)
+	sess.followers["f1"] = w1
+	sess.followers["f2"] = w2
+
+	if sess.allFollowersFailed() {
+		t.Fatal("fresh followers must not be all failed")
+	}
+	w1.markFailed("disconnected")
+	sess.noteFollowerFailed("f1", "disconnected")
+	if notified != 1 {
+		t.Fatalf("onChange calls = %d, want 1", notified)
+	}
+	if sess.allFollowersFailed() {
+		t.Fatal("one live follower remains")
+	}
+	w2.markFailed("exited")
+	sess.noteFollowerFailed("f2", "exited")
+	if notified != 2 {
+		t.Fatalf("onChange calls = %d, want 2", notified)
+	}
+	if !sess.allFollowersFailed() {
+		t.Fatal("all followers failed must report true")
+	}
+}
+
+func TestSyncStateHasSavedPlacementsReflectsRestoreDrop(t *testing.T) {
+	svc := &SyncService{savedPlacements: map[uintptr]savedWindow{
+		301: {InstanceID: "gone", PID: 999, CreatedAt: 7, Placement: winmgr.Placement{ShowCmd: 1}},
+	}}
+	svc.verifySavedWindow = func(uintptr, savedWindow) bool { return false }
+	if !svc.state().HasSavedPlacements {
+		t.Fatal("expected HasSavedPlacements=true before restore")
+	}
+	_ = svc.restore()
+	if svc.state().HasSavedPlacements {
+		t.Fatal("expected HasSavedPlacements=false after dead-identity drop")
+	}
+}

@@ -380,13 +380,21 @@ func (s *SyncService) teardownMasterGone(sess *syncSession, reason string) {
 // GetSyncState returns a snapshot of the current sync session state for the UI.
 func (s *SyncService) GetSyncState() (SyncStateView, error) { return s.state(), nil }
 
+func (s *SyncService) hasSavedPlacements() bool {
+	s.savedMu.Lock()
+	defer s.savedMu.Unlock()
+	return len(s.savedPlacements) > 0
+}
+
 func (s *SyncService) state() SyncStateView {
+	saved := s.hasSavedPlacements()
 	sess := s.current()
 	if sess == nil {
 		return SyncStateView{
-			Phase:        "已停止",
-			PhaseCode:    syncStopped,
-			Participants: []SyncParticipantView{},
+			Phase:              "已停止",
+			PhaseCode:          syncStopped,
+			Participants:       []SyncParticipantView{},
+			HasSavedPlacements: saved,
 		}
 	}
 	names := map[string]string{}
@@ -397,9 +405,10 @@ func (s *SyncService) state() SyncStateView {
 	}
 	code, label := sess.phaseStatus()
 	view := SyncStateView{
-		Phase:     label,
-		PhaseCode: code,
-		MasterID:  sess.masterID,
+		Phase:              label,
+		PhaseCode:          code,
+		MasterID:           sess.masterID,
+		HasSavedPlacements: saved,
 		Participants: []SyncParticipantView{{
 			InstanceID: sess.masterID, Name: names[sess.masterID], Role: "master", Status: label,
 		}},

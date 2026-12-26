@@ -394,10 +394,13 @@ func (w *followerWorker) dispatch(ctx context.Context, ev PageEvent) {
 	// targetclosed uses an independent context so tab teardown still reaches
 	// the follower even after the session ctx has been canceled.
 	parentCtx := ctx
+	timeout := 3 * time.Second
 	if ev.Kind == "targetclosed" {
 		parentCtx = context.Background()
+	} else if ev.Kind == "targetcreated" {
+		timeout = 12 * time.Second
 	}
-	cctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
+	cctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 	switch ev.Kind {
 	case "targetcreated":

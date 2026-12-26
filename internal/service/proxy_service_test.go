@@ -637,3 +637,39 @@ func TestNodeDefinitionsStoredAndRegenerated(t *testing.T) {
 		t.Fatal("generated core config lost the node password")
 	}
 }
+
+func TestProxyPortForInstanceCoreStartingMessage(t *testing.T) {
+	f := testProxyFixture(t)
+	f.addSubscriptionOK(t)
+	inst := f.makeInstance(t, "乙")
+	node := f.nodeByName(t, "NodeA")
+	if _, err := f.svc.SetBinding("op", inst.ID, node.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.mu.Lock()
+	f.svc.state = coreStarting
+	f.svc.stateGen++
+	f.svc.mu.Unlock()
+	if _, err := f.svc.proxyPortForInstance(inst.ID); err == nil || !strings.Contains(err.Error(), "正在启动中") {
+		t.Fatalf("bound+starting err = %v, want core-starting message", err)
+	}
+}
+
+func TestGetCoreStatusRespectsStateGenTransition(t *testing.T) {
+	f := testProxyFixture(t)
+	f.svc.mu.Lock()
+	f.svc.state = coreRunning
+	f.svc.stateGen = 5
+	f.svc.mu.Unlock()
+	st := f.svc.GetCoreStatus()
+	// With no live process, stateGen was unchanged so it transitions to stopped.
+	if st.Running {
+		t.Fatalf("expected stopped when no process running, got %+v", st)
+	}
+	f.svc.mu.Lock()
+	afterGen := f.svc.stateGen
+	f.svc.mu.Unlock()
+	if afterGen <= 5 {
+		t.Fatalf("expected stateGen to advance on transition, got %d", afterGen)
+	}
+}

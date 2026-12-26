@@ -76,8 +76,11 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
       fn,
     );
 
+  const [checking, setChecking] = useState(false);
+  const locked = busy || checking;
+
   const handleClose = () => {
-    if (!busy) onClose();
+    if (!locked) onClose();
   };
 
   return (
@@ -89,10 +92,10 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
             className="ml-2"
             options={SYNC_TABS}
             value={tab}
-            disabled={busy}
-            onChange={(next) => { if (!busy) setTab(next); }}
+            disabled={locked}
+            onChange={(next) => { if (!locked) setTab(next); }}
           />
-          <Button variant="ghost-icon" size="icon" className="ml-auto" aria-label="关闭同步窗口" disabled={busy} onClick={handleClose}>
+          <Button variant="ghost-icon" size="icon" className="ml-auto" aria-label="关闭同步窗口" disabled={locked} onClick={handleClose}>
             <X size={16} />
           </Button>
         </div>
@@ -106,6 +109,8 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
               onReloadInstances={() => void loadInstances()}
               onInstancesUpdated={setInstances}
               busy={busy}
+              checking={checking}
+              onCheckingChange={setChecking}
               run={run}
             />
           ) : (
@@ -125,15 +130,19 @@ function SyncBookmarksTab(props: {
   onReloadInstances: () => void;
   onInstancesUpdated: (next: Instance[]) => void;
   busy: boolean;
+  checking: boolean;
+  onCheckingChange: (v: boolean) => void;
   run: RunFn;
 }) {
+  const { checking, onCheckingChange } = props;
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [instSelected, setInstSelected] = useState<ReadonlySet<string>>(new Set());
   const [instQuery, setInstQuery] = useState("");
-  const [checking, setChecking] = useState(false);
   const [syncGate, setSyncGate] = useState<{ stage: "confirm" | "closing"; running: InstanceStatusLike[] } | null>(null);
   const closingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
 
   const tree = useMemo(() => buildTree(props.nodes), [props.nodes]);
   const rows = useMemo(() => visibleRows(tree, collapsed), [tree, collapsed]);
@@ -161,9 +170,10 @@ function SyncBookmarksTab(props: {
 
   const handleStartSync = async () => {
     if (props.busy || checking) return;
-    setChecking(true);
+    onCheckingChange(true);
     try {
       const fresh = (await InstanceService.ListInstances()) ?? [];
+      if (!mountedRef.current) return;
       props.onInstancesUpdated(fresh);
       const check = checkSelectedSyncInstances(fresh, instSelected);
       if (check.kind === "blocked") {
@@ -176,9 +186,9 @@ function SyncBookmarksTab(props: {
       }
       await executeSync();
     } catch (err) {
-      notifyError("检查所选实例状态失败：" + errText(err), { important: true });
+      if (mountedRef.current) notifyError("检查所选实例状态失败：" + errText(err), { important: true });
     } finally {
-      setChecking(false);
+      onCheckingChange(false);
     }
   };
 
@@ -297,7 +307,7 @@ function SyncBookmarksTab(props: {
           variant="primary"
           size="md"
           loading={props.busy || checking}
-          disabled={selected.size === 0 || instSelected.size === 0}
+          disabled={props.busy || checking || selected.size === 0 || instSelected.size === 0}
           onClick={() => void handleStartSync()}
         >
           开始同步
@@ -370,7 +380,7 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
 
   const impactedInstances = (search?.groups ?? [])
     .filter((g) => picked.has(g.key))
-    .reduce((max, g) => Math.max(max, g.instanceCount), 0);
+    .reduce((sum, g) => sum + g.instanceCount, 0);
 
   return (
     <div className="flex flex-col gap-3">
@@ -426,6 +436,22 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
                 <span className="min-w-0 flex-1 truncate">
                   {g.name}
                   {kind === "bookmark" && <span className="ml-2 text-xs text-(--text-faint)">{g.url}</span>}
+                  {kind === "folder" && (g.rootKey || (g.path && g.path.length > 0)) && (
+                    <span className="ml-2 text-xs text-(--text-faint)">
+                      {[
+                        g.rootKey === "bookmark_bar"
+                          ? "书签栏"
+                          : g.rootKey === "other"
+                            ? "其他书签"
+                            : g.rootKey === "synced"
+                              ? "移动设备书签"
+                              : g.rootKey,
+                        ...(g.path ?? []),
+                      ]
+                        .filter(Boolean)
+                        .join(" / ")}
+                    </span>
+                  )}
                 </span>
                 <span className="text-xs text-(--text-faint)">{g.instanceCount} 个实例</span>
               </label>

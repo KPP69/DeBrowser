@@ -32,6 +32,8 @@ export interface BookmarkSearchGroup {
     "key": string;
     "name": string;
     "url": string;
+    "rootKey"?: string;
+    "path"?: string[] | null;
     "instanceCount": number;
 }
 
@@ -252,6 +254,7 @@ export interface SyncStateView {
     "phaseCode": string;
     "masterId": string;
     "participants": SyncParticipantView[] | null;
+    "hasSavedPlacements": boolean;
 }
 
 /**

@@ -50,6 +50,7 @@ const STOPPED_STATE: SyncStateView = {
   phaseCode: "stopped",
   masterId: "",
   participants: [],
+  hasSavedPlacements: false,
 };
 
 async function flush(times = 6) {
@@ -226,6 +227,7 @@ test("SyncPage renders active running session with master/follower status and su
         reason: "页面连接断开",
       },
     ],
+    hasSavedPlacements: false,
   };
 
   handler = (methodID) => {
@@ -333,6 +335,7 @@ test("SyncPage selects master & follower, starts sync, and stops sync", async ()
             reason: "",
           })),
         ],
+        hasSavedPlacements: false,
       };
       return syncState;
     }

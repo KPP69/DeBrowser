@@ -354,7 +354,25 @@ func (sess *syncSession) noteFollowerFailed(id, reason string) {
 		sess.failedFollowers = map[string]string{}
 	}
 	sess.failedFollowers[id] = reason
+	onChange := sess.onChange
 	sess.mu.Unlock()
+	if onChange != nil {
+		onChange()
+	}
+}
+
+func (sess *syncSession) allFollowersFailed() bool {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if len(sess.followers) == 0 {
+		return false
+	}
+	for _, w := range sess.followers {
+		if w != nil && !w.isFailed() {
+			return false
+		}
+	}
+	return true
 }
 
 func (sess *syncSession) pauseReasonText() string {

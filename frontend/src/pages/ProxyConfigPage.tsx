@@ -256,6 +256,11 @@ export default function ProxyConfigPage() {
       const message = errText(e);
       if (message !== PICKER_CANCELLED) {
         recordOperationFeedback(opId, false, `添加配置失败：${message}`, "代理", "proxy.source_add");
+        if (message.includes("修改已保存") || message.includes("核心重载配置失败")) {
+          notifyError(`添加配置失败：${message}`, { operationId: opId });
+          setAddOpen(false);
+          return;
+        }
         throw new Error(message);
       }
     } finally {
@@ -386,9 +391,18 @@ export default function ProxyConfigPage() {
             "proxy.source_delete",
             `代理配置「${src.name}」已删除`,
             async (opId) => {
-              await ProxyService.DeleteSource(opId, src.id);
-              markSourceFailed(src.id, false);
-              setConfirmDeleteSource(null);
+              try {
+                await ProxyService.DeleteSource(opId, src.id);
+                markSourceFailed(src.id, false);
+                setConfirmDeleteSource(null);
+              } catch (err) {
+                const msg = errText(err);
+                if (msg.includes("修改已保存") || msg.includes("核心重载配置失败")) {
+                  markSourceFailed(src.id, false);
+                  setConfirmDeleteSource(null);
+                }
+                throw err;
+              }
             },
             `删除代理配置「${src.name}」失败：`,
           );

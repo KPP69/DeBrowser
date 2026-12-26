@@ -159,7 +159,8 @@ export function planBatchCreate(
   for (let i = 1; i <= count; i++) {
     names.push(`${trimmed}${i}`);
   }
-  const conflicts = names.filter((n) => existingNames.has(n));
+  const existingLower = new Set(Array.from(existingNames, (n) => n.toLowerCase()));
+  const conflicts = names.filter((n) => existingLower.has(n.toLowerCase()));
   if (conflicts.length > 0) {
     return {
       ok: false,

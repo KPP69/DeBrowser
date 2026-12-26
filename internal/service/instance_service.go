@@ -182,20 +182,27 @@ func (s *InstanceService) kernelAssociation(c context.Context, browserID string)
 }
 
 func (s *InstanceService) resolveKernelPaths(c context.Context, list []model.Instance) {
-	seen := map[string]string{}
+	type kernelMeta struct {
+		name string
+		path string
+	}
+	seen := map[string]kernelMeta{}
 	for i := range list {
 		kid := list[i].KernelID
 		if kid == "" {
 			continue
 		}
-		p, ok := seen[kid]
+		meta, ok := seen[kid]
 		if !ok {
 			if b, err := s.store.GetExternalBrowser(c, kid); err == nil {
-				p = b.ExecutablePath
+				meta = kernelMeta{name: b.Name, path: b.ExecutablePath}
 			}
-			seen[kid] = p
+			seen[kid] = meta
 		}
-		list[i].KernelExecutablePath = p
+		list[i].KernelExecutablePath = meta.path
+		if meta.name != "" {
+			list[i].KernelName = meta.name
+		}
 	}
 }
 

@@ -38,10 +38,12 @@ type bookmarkSearchSession struct {
 // BookmarkSearchGroup is one content-aggregated match group returned to the UI.
 // Instance identities are omitted; exact targets stay in the server-side session.
 type BookmarkSearchGroup struct {
-	Key           string `json:"key"`
-	Name          string `json:"name"`
-	URL           string `json:"url"`
-	InstanceCount int    `json:"instanceCount"`
+	Key           string   `json:"key"`
+	Name          string   `json:"name"`
+	URL           string   `json:"url"`
+	RootKey       string   `json:"rootKey,omitempty"`
+	Path          []string `json:"path,omitempty"`
+	InstanceCount int      `json:"instanceCount"`
 }
 
 // BookmarkSearchResult returns aggregated search groups and a short-lived
@@ -144,10 +146,15 @@ func (s *BookmarkService) searchInstanceBookmarks(query string, kind string) (Bo
 	s.rememberSession(token, session)
 	result.Token = token
 	for _, g := range session.Groups {
-		result.Groups = append(result.Groups, BookmarkSearchGroup{
+		grp := BookmarkSearchGroup{
 			Key: g.Key, Name: g.Name, URL: g.URL,
 			InstanceCount: countTargetInstances(g.Targets),
-		})
+		}
+		if kind == model.BookmarkKindFolder && len(g.Targets) > 0 {
+			grp.RootKey = g.Targets[0].RootKey
+			grp.Path = append([]string(nil), g.Targets[0].Path...)
+		}
+		result.Groups = append(result.Groups, grp)
 	}
 	return result, nil
 }
