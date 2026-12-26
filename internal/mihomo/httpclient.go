@@ -192,7 +192,7 @@ func newIdleTimeoutBody(rc io.ReadCloser, idle time.Duration, cancel context.Can
 		done:   make(chan struct{}),
 	}
 	if idle > 0 {
-		lifecycle.SafeGo("mihomo:body-idle-timeout", func() {
+		lifecycle.SafeGo(nil, "mihomo:body-idle-timeout", func() {
 			timer := time.NewTimer(idle)
 			defer timer.Stop()
 			for {
