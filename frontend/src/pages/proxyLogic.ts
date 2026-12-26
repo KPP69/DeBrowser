@@ -74,7 +74,11 @@ export function isCoreToggleDisabled(
 export function describeCoreStatus(
   status: CoreStatusLike | null,
   localStarting: boolean,
+  restarting = false,
 ): { summary: string; errorMessage: string } {
+  if (restarting) {
+    return { summary: "代理核心正在重启中…", errorMessage: "" };
+  }
   if (status === null) {
     return { summary: "正在读取核心状态…", errorMessage: "" };
   }
@@ -96,8 +100,9 @@ export function describeCoreStatus(
 export function coreStatusTone(
   status: CoreStatusLike | null,
   localStarting: boolean,
+  restarting = false,
 ): StatusTone {
-  if (isCoreStarting(status, localStarting)) return "accent";
+  if (restarting || isCoreStarting(status, localStarting)) return "accent";
   if (status?.running) return "ok";
   if (status && status.message) return "danger";
   return "neutral";

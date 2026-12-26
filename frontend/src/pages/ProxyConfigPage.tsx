@@ -305,11 +305,12 @@ export default function ProxyConfigPage() {
     );
   };
 
+  const restarting = busy === "restart";
   const startingNow = isCoreStarting(status, coreStarting);
   const coreMeta = coreToggleMeta(status, coreStarting);
   const coreToggleDisabled = isCoreToggleDisabled(busy, status, coreStarting, coreStopping);
   const coreLoading = busy === "core" && (!startingNow || coreStopping);
-  const statusDisplay = describeCoreStatus(status, coreStarting);
+  const statusDisplay = describeCoreStatus(status, coreStarting, restarting);
   const sourcesDot = proxySourcesDotTone(sources, failedSourceIds);
   const sourcesDotCls =
     sourcesDot === "ok"
@@ -342,32 +343,30 @@ export default function ProxyConfigPage() {
         </Button>
         <StatusBadge
           live
-          tone={coreStatusTone(status, coreStarting)}
+          tone={coreStatusTone(status, coreStarting, restarting)}
           label={statusDisplay.summary}
           className="ml-1"
         />
         {statusDisplay.errorMessage && (
-          <>
-            <StatusBadge
-              tone="danger"
-              label={statusDisplay.errorMessage}
-              showDot={false}
-              title={statusDisplay.errorMessage}
-              className="max-w-md truncate"
-            />
-            {status?.running && (
-              <Button
-                variant="soft-danger"
-                size="sm"
-                loading={busy === "restart"}
-                disabled={busy !== null}
-                onClick={restartCore}
-              >
-                {busy !== "restart" && <RotateCw size={13} />}
-                重启核心
-              </Button>
-            )}
-          </>
+          <StatusBadge
+            tone="danger"
+            label={statusDisplay.errorMessage}
+            showDot={false}
+            title={statusDisplay.errorMessage}
+            className="max-w-md truncate"
+          />
+        )}
+        {(restarting || (statusDisplay.errorMessage && status?.running)) && (
+          <Button
+            variant="soft-danger"
+            size="sm"
+            loading={restarting}
+            disabled={busy !== null}
+            onClick={restartCore}
+          >
+            {!restarting && <RotateCw size={13} />}
+            {restarting ? "重启中…" : "重启核心"}
+          </Button>
         )}
       </div>
 

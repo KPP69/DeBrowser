@@ -77,6 +77,7 @@ export default function BookmarkTree({
             onEdit={() => onEdit(row.node.id)}
             onDragStart={() => onDragStart(row.node.id)}
             onDragEnd={() => { clearDrop(); onDragEnd?.(); }}
+            onClearDrop={clearDrop}
             onDragOverPos={(pos) => {
               setDropIndicator((prev) => (prev?.id === row.node.id && prev.position === pos ? prev : { id: row.node.id, position: pos }));
             }}
@@ -105,6 +106,7 @@ function LibraryRow(props: {
   onEdit: () => void;
   onDragStart: () => void;
   onDragEnd: () => void;
+  onClearDrop: () => void;
   onDragOverPos: (pos: BookmarkDropPosition) => void;
   onDrop: (pos: BookmarkDropPosition) => void;
 }) {
@@ -129,6 +131,7 @@ function LibraryRow(props: {
       onDragEnd={props.onDragEnd}
       onDragOver={(e) => {
         if (props.busy || props.dropBlocked) {
+          props.onClearDrop();
           e.dataTransfer.dropEffect = "none";
           return;
         }

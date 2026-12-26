@@ -325,6 +325,7 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
 	}
 	probeMgr, probeCl := s.manager, s.client()
+	gen := s.stateGen
 	s.mu.Unlock()
 	alreadyRunning := probeCoreVersion(probeMgr, probeCl)
 	s.mu.Lock()
@@ -334,7 +335,7 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 		finishOp(op, err)
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
 	}
-	if alreadyRunning {
+	if s.state == coreRunning || (alreadyRunning && s.stateGen == gen) {
 		s.state = coreRunning
 		s.stateGen++
 		s.mu.Unlock()

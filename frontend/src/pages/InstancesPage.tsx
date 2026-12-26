@@ -251,7 +251,7 @@ export default function InstancesPage() {
   };
 
   const runBatch = (action: BatchAction) => {
-    const plan = planBatch(action, displayInstances.filter((i) => selectedIds.has(i.id)));
+    const plan = planBatch(action, displayInstances.filter((i) => selectedIds.has(i.id)), actingIds);
     if (action === "delete" && plan.some((p) => p.run)) {
       setBatchDeletePlan(plan);
       return;
@@ -312,7 +312,7 @@ export default function InstancesPage() {
   };
 
   const allSelected = displayInstances.length > 0 && displayInstances.every((i) => selectedIds.has(i.id));
-  const selectionSummary = summarizeBatchSelection(displayInstances, selectedIds);
+  const selectionSummary = summarizeBatchSelection(displayInstances, selectedIds, actingIds);
   const closeBatchCreate = () => { if (!batchCreateBusy) { setBatchCreate(null); setBatchCreateError(null); } };
 
   return (
@@ -355,7 +355,7 @@ export default function InstancesPage() {
         actingIds={actingIds}
         proxyBindings={proxyBindings}
         onToggleSelected={(id, checked) => setSelectedIds((p) => toggleSet(p, id, checked))}
-        onToggleSelectAll={(checked) => setSelectedIds(checked ? new Set(displayInstances.map((i) => i.id)) : new Set())}
+        onToggleSelectAll={(checked) => setSelectedIds(checked ? new Set(displayInstances.filter((i) => !actingIds.has(i.id)).map((i) => i.id)) : new Set())}
         onRunAction={runAction}
         onEdit={openEdit}
         onDelete={(inst) => setPendingDelete({ instance: inst, withProfile: false })}

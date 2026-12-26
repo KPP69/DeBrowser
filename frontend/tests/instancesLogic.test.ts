@@ -262,3 +262,23 @@ test("planBatchCreate: rejects case-insensitive name conflicts", () => {
     assert.match(plan.error, /alpha1/);
   }
 });
+
+test("planBatch and summarizeBatchSelection skip instances with in-flight single-row actions", () => {
+  const list = [cand("1", "stopped"), cand("2", "stopped"), cand("3", "running")];
+  const acting = new Set(["1"]);
+  const plan = planBatch("delete", list, acting);
+  assert.deepEqual(
+    plan.map((p) => [p.id, p.run]),
+    [
+      ["1", false],
+      ["2", true],
+      ["3", false],
+    ],
+  );
+  assert.match(plan[0].reason, /变化中/);
+  const summary = summarizeBatchSelection(list, new Set(["1", "2", "3"]), acting);
+  assert.equal(summary.selectedCount, 3);
+  assert.equal(summary.canStartCount, 1);
+  assert.equal(summary.canStopCount, 1);
+  assert.equal(summary.canDeleteCount, 1);
+});

@@ -88,3 +88,11 @@ test("proxySourcesDotTone reflects empty, healthy, zero-node, and failed states"
   assert.equal(proxySourcesDotTone([{ id: "s1", nodeCount: 0 }], new Set()), "danger");
   assert.equal(proxySourcesDotTone([{ id: "s1", nodeCount: 10 }], new Set(["s1"])), "danger");
 });
+
+test("describeCoreStatus and coreStatusTone keep restarting state visible across stop/start transition", () => {
+  const stoppedMidRestart = { running: false, starting: false, version: "v1", message: "" };
+  const view = describeCoreStatus(stoppedMidRestart, false, true);
+  assert.equal(view.summary, "代理核心正在重启中…");
+  assert.equal(view.errorMessage, "");
+  assert.equal(coreStatusTone(stoppedMidRestart, false, true), "accent");
+});

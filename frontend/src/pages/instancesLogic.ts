@@ -60,7 +60,11 @@ export interface BatchPlanItem {
 // planBatch decides, per selected instance, whether the batch
 // action may run. It mirrors the single-instance gates exactly:
 // batch operations never widen what a single operation allows.
-export function planBatch(action: BatchAction, selected: readonly BatchCandidate[]): BatchPlanItem[] {
+export function planBatch(
+  action: BatchAction,
+  selected: readonly BatchCandidate[],
+  actingIds?: ReadonlySet<string>,
+): BatchPlanItem[] {
   return selected.map((inst) => {
     const item = (run: boolean, reason = ""): BatchPlanItem => ({
       id: inst.id,
@@ -69,6 +73,9 @@ export function planBatch(action: BatchAction, selected: readonly BatchCandidate
       run,
       reason,
     });
+    if (actingIds?.has(inst.id)) {
+      return item(false, "状态正在变化中，跳过");
+    }
     switch (inst.status) {
       case "unknown":
         // The backend refuses start/stop/delete while the run
@@ -106,13 +113,14 @@ export interface BatchSelectionSummary {
 export function summarizeBatchSelection(
   instances: readonly BatchCandidate[],
   selectedIds: ReadonlySet<string>,
+  actingIds?: ReadonlySet<string>,
 ): BatchSelectionSummary {
   const selected = instances.filter((i) => selectedIds.has(i.id));
   return {
     selectedCount: selected.length,
-    canStartCount: planBatch("start", selected).filter((p) => p.run).length,
-    canStopCount: planBatch("stop", selected).filter((p) => p.run).length,
-    canDeleteCount: planBatch("delete", selected).filter((p) => p.run).length,
+    canStartCount: planBatch("start", selected, actingIds).filter((p) => p.run).length,
+    canStopCount: planBatch("stop", selected, actingIds).filter((p) => p.run).length,
+    canDeleteCount: planBatch("delete", selected, actingIds).filter((p) => p.run).length,
   };
 }
 
