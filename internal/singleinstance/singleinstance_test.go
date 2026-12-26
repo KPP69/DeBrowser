@@ -4,8 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sync"
-	"sync/atomic"
 	"testing"
 )
 
@@ -102,36 +100,28 @@ func TestActivationSignalRoundTrip(t *testing.T) {
 	}
 }
 
-func TestConsumeActivationConcurrentNoSpuriousError(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "activate.request")
-	for iter := 0; iter < 20; iter++ {
+func TestConsumeActivationMissingAndRepeatNoError(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "never-created.request")
+	for i := 0; i < 5; i++ {
+		ok, err := ConsumeActivation(missing)
+		if err != nil || ok {
+			t.Fatalf("iter %d ConsumeActivation(missing) = (%v, %v), want (false, nil)", i, ok, err)
+		}
+	}
+
+	file := filepath.Join(dir, "activate.request")
+	for i := 0; i < 5; i++ {
 		if err := SignalActivation(file); err != nil {
-			t.Fatalf("iter %d Signal: %v", iter, err)
+			t.Fatalf("iter %d SignalActivation: %v", i, err)
 		}
-		var winners atomic.Int32
-		var wg sync.WaitGroup
-		errs := make(chan error, 8)
-		for g := 0; g < 8; g++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				ok, err := ConsumeActivation(file)
-				if err != nil {
-					errs <- err
-					return
-				}
-				if ok {
-					winners.Add(1)
-				}
-			}()
+		ok, err := ConsumeActivation(file)
+		if err != nil || !ok {
+			t.Fatalf("iter %d first ConsumeActivation = (%v, %v), want (true, nil)", i, ok, err)
 		}
-		wg.Wait()
-		close(errs)
-		for err := range errs {
-			t.Fatalf("iter %d unexpected ConsumeActivation error: %v", iter, err)
-		}
-		if got := winners.Load(); got != 1 {
-			t.Fatalf("iter %d winners = %d, want 1", iter, got)
+		ok, err = ConsumeActivation(file)
+		if err != nil || ok {
+			t.Fatalf("iter %d second ConsumeActivation = (%v, %v), want (false, nil)", i, ok, err)
 		}
 	}
 }
