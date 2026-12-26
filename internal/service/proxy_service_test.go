@@ -260,7 +260,7 @@ func TestRunNodeDelayTests(t *testing.T) {
 		}
 		return 42, nil
 	}
-	runNodeDelayTests(ids, []int{0, 1, 2}, delay, results)
+	runNodeDelayTests(context.Background(), ids, []int{0, 1, 2}, delay, results)
 	if !results[0].OK || results[0].DelayMs != 42 {
 		t.Fatalf("node a = %+v", results[0])
 	}

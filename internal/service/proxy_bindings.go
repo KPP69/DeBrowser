@@ -96,25 +96,28 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 		return BindingView{}, fmt.Errorf("代理节点不存在")
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	port := 0
 	if existing, err := s.store.GetProxyBinding(ctx, instanceID); err == nil {
 		port = existing.ListenPort
 	} else if errors.Is(err, store.ErrNotFound) {
 		p, err := s.allocatePortLocked(ctx)
 		if err != nil {
+			s.mu.Unlock()
 			return BindingView{}, err
 		}
 		port = p
 	} else {
+		s.mu.Unlock()
 		return BindingView{}, fmt.Errorf("读取实例现有代理绑定失败，已中止设置：%w", err)
 	}
 	if err := s.store.UpsertProxyBinding(ctx, model.InstanceProxyBinding{
 		InstanceID: instanceID, NodeID: nodeID, ListenPort: port,
 	}); err != nil {
+		s.mu.Unlock()
 		return BindingView{}, err
 	}
-	if err := s.reloadLocked(ctx); err != nil {
+	s.mu.Unlock()
+	if err := s.reloadConfig(ctx); err != nil {
 		return BindingView{}, err
 	}
 	srcName := ""
@@ -142,11 +145,12 @@ func (s *ProxyService) clearBinding(instanceID string) error {
 	ctx, cancel := proxyDBCtx()
 	defer cancel()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := s.store.DeleteProxyBinding(ctx, instanceID); err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	return s.reloadLocked(ctx)
+	s.mu.Unlock()
+	return s.reloadConfig(ctx)
 }
 
 // WireProxy connects InstanceService's launch-time proxy lookup hook to
@@ -158,12 +162,12 @@ func WireProxy(inst *InstanceService, proxy *ProxyService) {
 
 func (s *ProxyService) onInstanceDeleted(ctx context.Context, instanceID string) {
 	defer s.notifyStateChange()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.reloadLocked(ctx); err != nil {
+	if err := s.reloadConfig(ctx); err != nil {
 		// Advance configGen even on error so an in-flight StartCore retries
 		// regeneration/reload after startup instead of keeping a ghost listener.
+		s.mu.Lock()
 		s.configGen++
+		s.mu.Unlock()
 		if s.log != nil {
 			s.log.Warn("proxy: reload after instance delete failed", "instance", instanceID, "error", err)
 		}

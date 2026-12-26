@@ -206,25 +206,53 @@ func (s *ProxyService) testNodes(nodeIDs []string) ([]NodeTestResultView, error)
 			valid = append(valid, i)
 		}
 	}
-	runNodeDelayTests(nodeIDs, valid, delay, results)
+	testCtx, testCancel := context.WithCancel(context.Background())
+	s.cancelMu.Lock()
+	prevCancel := s.testCancel
+	s.testCancel = testCancel
+	s.cancelMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+	defer func() {
+		testCancel()
+		s.cancelMu.Lock()
+		s.testCancel = nil
+		s.cancelMu.Unlock()
+	}()
+	runNodeDelayTests(testCtx, nodeIDs, valid, delay, results)
 	return results, nil
 }
 
-func runNodeDelayTests(nodeIDs []string, indexes []int, delay func(ctx context.Context, coreName string) (int, error), results []NodeTestResultView) {
-	sem := make(chan struct{}, nodeTestConcurrency)
+func runNodeDelayTests(parent context.Context, nodeIDs []string, indexes []int, delay func(ctx context.Context, coreName string) (int, error), results []NodeTestResultView) {
+	if len(indexes) == 0 {
+		return
+	}
+	workers := nodeTestConcurrency
+	if workers > len(indexes) {
+		workers = len(indexes)
+	}
+	jobs := make(chan int, len(indexes))
+	for _, idx := range indexes {
+		jobs <- idx
+	}
+	close(jobs)
 	var wg sync.WaitGroup
-	for _, i := range indexes {
+	for range workers {
 		wg.Add(1)
-		idx := i
 		lifecycle.SafeGo(nil, "proxy.nodeDelayTest", func() {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			tctx, cancel := context.WithTimeout(context.Background(), time.Duration(nodeTestTimeoutMs)*time.Millisecond+5*time.Second)
-			defer cancel()
-			if ms, err := delay(tctx, coreNodeName(nodeIDs[idx])); err == nil {
-				results[idx].OK = true
-				results[idx].DelayMs = ms
+			for idx := range jobs {
+				if parent.Err() != nil {
+					return
+				}
+				tctx, cancel := context.WithTimeout(parent, time.Duration(nodeTestTimeoutMs)*time.Millisecond+5*time.Second)
+				ms, err := delay(tctx, coreNodeName(nodeIDs[idx]))
+				cancel()
+				if err == nil {
+					results[idx].OK = true
+					results[idx].DelayMs = ms
+				}
 			}
 		})
 	}

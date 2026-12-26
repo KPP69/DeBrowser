@@ -41,8 +41,23 @@ func proxyDBCtx() (context.Context, context.CancelFunc) {
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := tmpFile.Name()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := tmpFile.Chmod(perm); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
@@ -65,10 +80,13 @@ type ProxyService struct {
 	cancelMu    sync.Mutex
 	startCancel context.CancelFunc
 	startDone   chan struct{}
+	testCancel  context.CancelFunc
 
+	reloadMu    sync.Mutex
 	mu          sync.Mutex
 	state       coreState
 	configGen   uint64
+	configDirty bool
 	manager     *mihomo.Manager
 	secret      string
 	startCoreFn func(ctx context.Context) error
@@ -109,15 +127,28 @@ func (s *ProxyService) cancelAndWaitStart() {
 
 // ServiceShutdown cancels any pending core start and stops the managed Mihomo
 // core when DeBrowser exits. User-launched browsers are never touched.
+func (s *ProxyService) cancelNodeTests() {
+	s.cancelMu.Lock()
+	cancel := s.testCancel
+	s.testCancel = nil
+	s.cancelMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 func (s *ProxyService) ServiceShutdown() error {
+	s.cancelNodeTests()
 	s.cancelAndWaitStart()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.state = coreStopped
-	if s.manager == nil {
+	s.configDirty = false
+	mgr := s.manager
+	s.mu.Unlock()
+	if mgr == nil {
 		return nil
 	}
-	return s.manager.Stop()
+	return mgr.Stop()
 }
 
 // --- views ---
@@ -208,21 +239,48 @@ func (s *ProxyService) coreRunningLocked() bool {
 // when a managed process is running.
 func (s *ProxyService) GetCoreStatus() CoreStatusView {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.state == coreStarting {
+		s.mu.Unlock()
 		return CoreStatusView{Starting: true, Version: mihomo.CoreVersion, Message: "代理核心正在启动中"}
 	}
 	if err := s.initCoreLocked(); err != nil {
+		s.mu.Unlock()
 		return CoreStatusView{Message: err.Error()}
 	}
-	if s.coreRunningLocked() {
+	mgr := s.manager
+	cl := s.client()
+	procRunning := mgr != nil && mgr.Running()
+	dirty := s.configDirty
+	s.mu.Unlock()
+
+	apiOK := false
+	if procRunning {
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		apiOK = cl.Version(probeCtx) == nil
+		probeCancel()
+	}
+
+	s.mu.Lock()
+	if s.state == coreStarting {
+		s.mu.Unlock()
+		return CoreStatusView{Starting: true, Version: mihomo.CoreVersion, Message: "代理核心正在启动中"}
+	}
+	if apiOK {
 		s.state = coreRunning
-		return CoreStatusView{Running: true, Version: mihomo.CoreVersion}
+		dirty = s.configDirty
+		s.mu.Unlock()
+		msg := ""
+		if dirty {
+			msg = "代理配置尚未同步到运行中的核心，请重试或重启核心"
+		}
+		return CoreStatusView{Running: true, Version: mihomo.CoreVersion, Message: msg}
 	}
 	s.state = coreStopped
-	if s.manager.Running() {
+	s.configDirty = false
+	s.mu.Unlock()
+	if mgr != nil && mgr.Running() {
 		msg := "代理核心进程在运行但没有响应"
-		if werr := s.manager.WaitErr(); werr != nil {
+		if werr := mgr.WaitErr(); werr != nil {
 			msg = fmt.Sprintf("代理核心已退出：%v", werr)
 		}
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: msg}
@@ -262,7 +320,7 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 		finishOp(op, regenErr)
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: regenErr.Error()}, regenErr
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute+30*time.Second)
 	done := make(chan struct{})
 	s.state = coreStarting
 	gen, startFn, mgr, cl := s.configGen, s.startCoreFn, s.manager, s.client()
@@ -282,21 +340,11 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	s.cancelMu.Lock()
 	s.startCancel, s.startDone = nil, nil
 	s.cancelMu.Unlock()
-	var postReloadMsg string
+	needPostReload := false
 	if err == nil && ctx.Err() == nil {
 		s.state = coreRunning
-		// If sources or bindings changed while mgr.Start ran outside s.mu,
-		// configGen advanced and the core booted with an older config.yaml;
-		// push a reload now and report any reload failure honestly in Message.
-		if s.configGen != gen {
-			rctx, rcancel := proxyDBCtx()
-			rerr := s.reloadLocked(rctx)
-			rcancel()
-			if rerr != nil {
-				postReloadMsg = rerr.Error()
-				s.warnLog("proxy: post-start config reload failed", "error", rerr)
-			}
-		}
+		s.configDirty = false
+		needPostReload = s.configGen != gen
 	} else {
 		if err == nil {
 			if mgr != nil {
@@ -316,6 +364,17 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	s.mu.Unlock()
 	close(done)
 
+	var postReloadMsg string
+	if needPostReload {
+		rctx, rcancel := proxyDBCtx()
+		rerr := s.reloadConfig(rctx)
+		rcancel()
+		if rerr != nil {
+			postReloadMsg = rerr.Error()
+			s.warnLog("proxy: post-start config reload failed", "error", rerr)
+		}
+	}
+
 	finishOp(op, err)
 	s.notifyStateChange()
 	if err != nil {
@@ -334,13 +393,16 @@ func (s *ProxyService) notifyStateChange() {
 func (s *ProxyService) StopCore(operationID string) (CoreStatusView, error) {
 	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_stop", "proxy_core", "")
 	defer s.notifyStateChange()
+	s.cancelNodeTests()
 	s.cancelAndWaitStart()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.state = coreStopped
+	s.configDirty = false
+	mgr := s.manager
+	s.mu.Unlock()
 	var err error
-	if s.manager != nil {
-		err = s.manager.Stop()
+	if mgr != nil {
+		err = mgr.Stop()
 	}
 	finishOp(op, err)
 	if err != nil {
@@ -395,28 +457,60 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 	return nil
 }
 
-// reloadLocked regenerates config.yaml and reloads the running core if up.
-// Callers must hold s.mu; a reload failure returns an explicit partial-success
-// message because the SQLite change has already committed.
-func (s *ProxyService) reloadLocked(ctx context.Context) error {
+// reloadConfig regenerates config.yaml and reloads the running core if up.
+// Serialized via s.reloadMu (always acquired before s.mu) so concurrent edits
+// never apply an older config over a newer one, while keeping s.mu unlocked
+// during network I/O.
+func (s *ProxyService) reloadConfig(ctx context.Context) error {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+
+	s.mu.Lock()
 	if err := s.regenerateLocked(ctx); err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	if s.reloadFn != nil {
-		if s.state != coreRunning && !s.coreRunningLocked() {
-			return nil
+	gen := s.configGen
+	reloadFn := s.reloadFn
+	state := s.state
+	mgr := s.manager
+	cl := s.client()
+	cfgPath := s.configPath()
+	s.mu.Unlock()
+
+	procRunning := mgr != nil && mgr.Running()
+	coreAlive := false
+	if reloadFn != nil {
+		coreAlive = state == coreRunning
+		if !coreAlive && procRunning {
+			pctx, pcancel := context.WithTimeout(context.Background(), 3*time.Second)
+			coreAlive = cl.Version(pctx) == nil
+			pcancel()
 		}
-		rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		return s.reloadFn(rctx)
+	} else if procRunning {
+		pctx, pcancel := context.WithTimeout(context.Background(), 3*time.Second)
+		coreAlive = cl.Version(pctx) == nil
+		pcancel()
 	}
-	if !s.coreRunningLocked() {
+	if !coreAlive {
 		return nil
 	}
+
 	rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := s.client().ReloadConfig(rctx, s.configPath()); err != nil {
-		return fmt.Errorf("核心重载配置失败（修改已保存，重启代理核心后生效）：%w", err)
+	var rerr error
+	if reloadFn != nil {
+		rerr = reloadFn(rctx)
+	} else if err := cl.ReloadConfig(rctx, cfgPath); err != nil {
+		rerr = fmt.Errorf("核心重载配置失败（修改已保存，重启代理核心后生效）：%w", err)
 	}
-	return nil
+
+	s.mu.Lock()
+	if rerr != nil {
+		s.configDirty = true
+	} else if s.configGen == gen {
+		s.configDirty = false
+	}
+	s.mu.Unlock()
+	return rerr
 }

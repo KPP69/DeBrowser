@@ -110,6 +110,8 @@ export function useInstancesData(): InstancesData {
           lastListJSON.current = JSON.stringify(nextList);
           setInstances(nextList);
           setInstancesError(null);
+          pollFails.current = 0;
+          setPollPaused(false);
         }
       } catch (err) {
         if (listGuard.isCurrent(seq)) {

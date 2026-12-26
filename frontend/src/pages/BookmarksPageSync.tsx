@@ -76,8 +76,12 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
       fn,
     );
 
+  const handleClose = () => {
+    if (!busy) onClose();
+  };
+
   return (
-    <DialogLayer open onClose={onClose}>
+    <DialogLayer open onClose={handleClose}>
       <div role="dialog" aria-modal="true" aria-label="同步" className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl">
         <div className="flex items-center gap-2">
           <h3 className="text-base font-semibold">同步</h3>
@@ -85,9 +89,10 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
             className="ml-2"
             options={SYNC_TABS}
             value={tab}
-            onChange={setTab}
+            disabled={busy}
+            onChange={(next) => { if (!busy) setTab(next); }}
           />
-          <Button variant="ghost-icon" size="icon" className="ml-auto" aria-label="关闭同步窗口" onClick={onClose}>
+          <Button variant="ghost-icon" size="icon" className="ml-auto" aria-label="关闭同步窗口" disabled={busy} onClick={handleClose}>
             <X size={16} />
           </Button>
         </div>
@@ -104,7 +109,7 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
               run={run}
             />
           ) : (
-            <SearchTab mode={tab} busy={busy} run={run} />
+            <SearchTab key={tab} mode={tab} busy={busy} run={run} />
           )}
         </div>
       </div>

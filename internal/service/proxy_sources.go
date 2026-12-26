@@ -137,8 +137,8 @@ func (s *ProxyService) addSubscriptionSource(name, rawURL string) (SourceView, e
 		s.mu.Unlock()
 		return SourceView{}, err
 	}
-	err = s.reloadLocked(ctx)
 	s.mu.Unlock()
+	err = s.reloadConfig(ctx)
 	s.notifyStateChange()
 	if err != nil {
 		return SourceView{}, err
@@ -177,22 +177,25 @@ func (s *ProxyService) addFileSource(name string) (SourceView, error) {
 		}
 	}()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := os.MkdirAll(s.sourcesDir(), 0o750); err != nil {
+		s.mu.Unlock()
 		return SourceView{}, err
 	}
 	fileName := id + ".yaml"
 	filePath := filepath.Join(s.sourcesDir(), fileName)
 	if err := writeFileAtomic(filePath, data, 0o640); err != nil {
+		s.mu.Unlock()
 		return SourceView{}, fmt.Errorf("保存配置文件副本失败：%w", err)
 	}
 	src := model.ProxySource{ID: id, Name: name, Kind: model.ProxySourceKindFile, FileName: fileName}
 	if err := s.insertSourceLocked(ctx, src, nodes); err != nil {
 		_ = os.Remove(filePath)
+		s.mu.Unlock()
 		return SourceView{}, err
 	}
 	changed = true
-	if err := s.reloadLocked(ctx); err != nil {
+	s.mu.Unlock()
+	if err := s.reloadConfig(ctx); err != nil {
 		return SourceView{}, err
 	}
 	return SourceView{ID: id, Name: name, Kind: src.Kind, NodeCount: len(nodes)}, nil
@@ -226,15 +229,16 @@ func (s *ProxyService) commitReplacedNodes(src model.ProxySource, nodes []parsed
 		}
 	}()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := s.replaceNodesLocked(ctx, src.ID, nodes); err != nil {
+		s.mu.Unlock()
 		return SourceView{}, err
 	}
 	changed = true
 	if afterReplace != nil {
 		afterReplace()
 	}
-	if err := s.reloadLocked(ctx); err != nil {
+	s.mu.Unlock()
+	if err := s.reloadConfig(ctx); err != nil {
 		return SourceView{}, err
 	}
 	return SourceView{ID: src.ID, Name: src.Name, Kind: src.Kind, NodeCount: len(nodes)}, nil
@@ -365,8 +369,8 @@ func (s *ProxyService) deleteSource(id string) error {
 		}
 	}()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := s.store.DeleteProxySource(ctx, id); err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	deleted = true
@@ -375,7 +379,8 @@ func (s *ProxyService) deleteSource(id string) error {
 			s.warnLog("proxy: source file copy cleanup failed after deletion", "source", id, "error", err)
 		}
 	}
-	if err := s.reloadLocked(ctx); err != nil {
+	s.mu.Unlock()
+	if err := s.reloadConfig(ctx); err != nil {
 		s.warnLog("proxy: core reload after source deletion failed", "source", id, "error", err)
 		return err
 	}
