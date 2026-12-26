@@ -1,21 +1,24 @@
 package service
 
-// Real-core integration test for the redesigned proxy module:
+// Real-core integration test for the proxy module:
 // the actual Mihomo binary serves two instances through two
-// different nodes via per-instance listeners, an unbound
-// instance stays direct, and the launch gate tracks the core's
-// real state. Runs only when DEBROWSER_TEST_MIHOMO points at a
-// Mihomo binary (CI skips it).
+// different nodes via per-instance sub-rules, routes LAN/direct
+// traffic directly, keeps unbound instances direct, hot-reloads
+// live node switches on the same port, and enforces the launch gate.
+// Runs when DEBROWSER_TEST_MIHOMO is set (either a binary path or
+// "auto" to download the pinned official release via EnsureBinary).
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/KPP69/DeBrowser/internal/mihomo"
 )
 
 // startEchoServer replies with a fixed marker to any HTTP request.
@@ -63,13 +66,39 @@ func startSocksNode(t *testing.T, targetPort int) int {
 				defer c.Close()
 				buf := make([]byte, 512)
 				_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
-				n, err := c.Read(buf)
-				if err != nil || n < 2 {
+				// Greeting: VER, NMETHODS, METHODS...
+				if _, err := io.ReadFull(c, buf[:2]); err != nil {
 					return
 				}
+				nMethods := int(buf[1])
+				if nMethods > 0 {
+					if _, err := io.ReadFull(c, buf[:nMethods]); err != nil {
+						return
+					}
+				}
 				_, _ = c.Write([]byte{0x05, 0x00})
-				n, err = c.Read(buf)
-				if err != nil || n < 4 {
+				// Request header: VER, CMD, RSV, ATYP
+				if _, err := io.ReadFull(c, buf[:4]); err != nil {
+					return
+				}
+				switch buf[3] {
+				case 0x01: // IPv4 + port
+					if _, err := io.ReadFull(c, buf[:6]); err != nil {
+						return
+					}
+				case 0x03: // Domain len + domain + port
+					if _, err := io.ReadFull(c, buf[:1]); err != nil {
+						return
+					}
+					dlen := int(buf[0])
+					if _, err := io.ReadFull(c, buf[:dlen+2]); err != nil {
+						return
+					}
+				case 0x04: // IPv6 + port
+					if _, err := io.ReadFull(c, buf[:18]); err != nil {
+						return
+					}
+				default:
 					return
 				}
 				up, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", targetPort), 3*time.Second)
@@ -89,10 +118,22 @@ func startSocksNode(t *testing.T, targetPort int) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
-// probeVia fetches http://127.0.0.1:<echoPort>/ through the
-// SOCKS5 listener at viaPort with a hand-rolled SOCKS5 client
-// and returns the response body.
-func probeVia(t *testing.T, viaPort, echoPort int) string {
+func probeViaIPv4(t *testing.T, viaPort, targetPort int) string {
+	t.Helper()
+	req := []byte{0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, byte(targetPort >> 8), byte(targetPort)}
+	return probeViaRaw(t, viaPort, req)
+}
+
+func probeViaDomain(t *testing.T, viaPort int, domain string, targetPort int) string {
+	t.Helper()
+	req := make([]byte, 0, 7+len(domain))
+	req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(domain)))
+	req = append(req, []byte(domain)...)
+	req = append(req, byte(targetPort>>8), byte(targetPort))
+	return probeViaRaw(t, viaPort, req)
+}
+
+func probeViaRaw(t *testing.T, viaPort int, connectReq []byte) string {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", viaPort), 3*time.Second)
 	if err != nil {
@@ -107,9 +148,7 @@ func probeVia(t *testing.T, viaPort, echoPort int) string {
 	if _, err := io.ReadFull(conn, buf[:2]); err != nil {
 		t.Fatalf("probe via %d: greeting reply: %v", viaPort, err)
 	}
-	// CONNECT 127.0.0.1:echoPort
-	req := []byte{0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, byte(echoPort >> 8), byte(echoPort)}
-	if _, err := conn.Write(req); err != nil {
+	if _, err := conn.Write(connectReq); err != nil {
 		t.Fatalf("probe via %d: connect: %v", viaPort, err)
 	}
 	if _, err := io.ReadFull(conn, buf[:10]); err != nil {
@@ -118,7 +157,7 @@ func probeVia(t *testing.T, viaPort, echoPort int) string {
 	if buf[1] != 0x00 {
 		t.Fatalf("probe via %d: connect refused with code %d", viaPort, buf[1])
 	}
-	if _, err := conn.Write([]byte("GET / HTTP/1.0\r\n\r\n")); err != nil {
+	if _, err := conn.Write([]byte("GET / HTTP/1.0\r\nHost: example.com\r\n\r\n")); err != nil {
 		t.Fatalf("probe via %d: write request: %v", viaPort, err)
 	}
 	body, _ := io.ReadAll(conn)
@@ -130,37 +169,39 @@ func TestProxyCoreEndToEnd(t *testing.T) {
 	if bin == "" {
 		t.Skip("DEBROWSER_TEST_MIHOMO not set")
 	}
+	echoDirect := startEchoServer(t, "DIRECT-ECHO")
 	echoA := startEchoServer(t, "VIA-A")
 	echoB := startEchoServer(t, "VIA-B")
 	nodeA := startSocksNode(t, echoA)
 	nodeB := startSocksNode(t, echoB)
 
 	f := testProxyFixture(t)
-	// Install the real binary where the manager looks for it.
 	f.svc.mu.Lock()
 	_ = f.svc.initCoreLocked()
 	f.svc.mu.Unlock()
-	dst := filepath.Join(f.svc.layout.Mihomo, "mihomo")
-	if filepath.Base(bin) != "mihomo" {
-		dst = filepath.Join(f.svc.layout.Mihomo, filepath.Base(bin))
-	}
-	raw, err := os.ReadFile(bin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The manager verifies the pinned hash; the test binary IS
-	// the pinned Linux build, so a plain copy is correct.
-	if err := os.WriteFile(dst, raw, 0o750); err != nil {
-		t.Fatal(err)
+
+	if bin == "auto" {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		if err := mihomo.EnsureBinary(ctx, f.svc.layout.Mihomo); err != nil {
+			t.Fatalf("EnsureBinary(auto): %v", err)
+		}
+	} else {
+		dst := mihomo.BinaryPath(f.svc.layout.Mihomo)
+		raw, err := os.ReadFile(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, raw, 0o750); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	yamlBody := fmt.Sprintf("proxies:\n  - {name: NodeA, type: socks5, server: 127.0.0.1, port: %d}\n  - {name: NodeB, type: socks5, server: 127.0.0.1, port: %d}\n", nodeA, nodeB)
 	f.pickFile(t, yamlBody)
-	srcView, err := f.svc.AddFileSource("op", "测试配置")
-	if err != nil {
+	if _, err := f.svc.AddFileSource("op", "测试配置"); err != nil {
 		t.Fatal(err)
 	}
-	_ = srcView
 	instA := f.makeInstance(t, "甲")
 	instB := f.makeInstance(t, "乙")
 	instFree := f.makeInstance(t, "丙")
@@ -175,8 +216,7 @@ func TestProxyCoreEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Core stopped: the gate refuses bound instances, allows
-	// the unbound one direct.
+	// Core stopped: the gate refuses bound instances, allows the unbound one direct.
 	if _, err := f.svc.proxyPortForInstance(instA.ID); err == nil {
 		t.Fatal("bound instance must be refused while the core is stopped")
 	}
@@ -193,30 +233,33 @@ func TestProxyCoreEndToEnd(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = f.svc.StopCore("op") })
 
-	// Each bound instance's port routes through ITS node only.
-	if got := probeVia(t, bvA.ListenPort, echoA); !strings.Contains(got, "VIA-A") {
-		t.Fatalf("instance A via its port = %q, want VIA-A", got)
+	// Foreign domain routes through each instance's bound node only.
+	if got := probeViaDomain(t, bvA.ListenPort, "example.com", 80); !strings.Contains(got, "VIA-A") {
+		t.Fatalf("instance A foreign traffic = %q, want VIA-A", got)
 	}
-	if got := probeVia(t, bvB.ListenPort, echoB); !strings.Contains(got, "VIA-B") {
-		t.Fatalf("instance B via its port = %q, want VIA-B", got)
+	if got := probeViaDomain(t, bvB.ListenPort, "example.com", 80); !strings.Contains(got, "VIA-B") {
+		t.Fatalf("instance B foreign traffic = %q, want VIA-B", got)
 	}
-	// Cross-check: A's port never reaches B's echo.
-	if got := probeVia(t, bvA.ListenPort, echoB); strings.Contains(got, "VIA-B") {
-		t.Fatalf("instance A leaked into node B: %q", got)
+	// Private/loopback IP matches DIRECT sub-rule instead of going through NodeA.
+	if got := probeViaIPv4(t, bvA.ListenPort, echoDirect); !strings.Contains(got, "DIRECT-ECHO") {
+		t.Fatalf("instance A loopback direct traffic = %q, want DIRECT-ECHO", got)
 	}
-	// The gate now hands out exactly the bound ports.
+	// The gate hands out exactly the bound ports.
 	if port, err := f.svc.proxyPortForInstance(instA.ID); err != nil || port != bvA.ListenPort {
 		t.Fatalf("gate for A = (%d, %v), want %d", port, err, bvA.ListenPort)
 	}
 
-	// Moving A to NodeB while the core runs takes effect via
-	// reload: A's port now exits through B.
-	if _, err := f.svc.SetBinding("op", instA.ID, nB.ID); err != nil {
+	// Live rebind: moving A to NodeB while the core runs preserves its port and hot-reloads.
+	bvA2, err := f.svc.SetBinding("op", instA.ID, nB.ID)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if bvA2.ListenPort != bvA.ListenPort {
+		t.Fatalf("live rebind changed listen port: %d -> %d", bvA.ListenPort, bvA2.ListenPort)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if got := probeVia(t, bvA.ListenPort, echoB); strings.Contains(got, "VIA-B") {
+		if got := probeViaDomain(t, bvA.ListenPort, "example.com", 80); strings.Contains(got, "VIA-B") {
 			break
 		}
 		if time.Now().After(deadline) {

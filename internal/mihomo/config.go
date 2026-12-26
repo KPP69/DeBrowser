@@ -21,17 +21,33 @@ type BindingDef struct {
 	NodeCoreName string
 }
 
+var directLANSubRules = []string{
+	"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+	"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+	"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+	"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+	"IP-CIDR6,::1/128,DIRECT,no-resolve",
+	"IP-CIDR6,fc00::/7,DIRECT,no-resolve",
+	"IP-CIDR6,fe80::/10,DIRECT,no-resolve",
+	"RULE-SET,cn_domain,DIRECT",
+	"RULE-SET,cn_ip,DIRECT,no-resolve",
+}
+
 // Generate renders the complete core configuration deterministically:
-// nodes sorted by core name, listeners sorted by port.
+// optimal desktop-Clash-aligned defaults, offline CN-direct rule-providers,
+// per-binding sub-rules, nodes sorted by core name, and listeners sorted by port.
 func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret string) string {
 	var b strings.Builder
-	b.Grow(256 + len(nodes)*256 + len(bindings)*128)
+	b.Grow(512 + len(nodes)*256 + len(bindings)*512)
 	b.WriteString("# DeBrowser 生成的 Mihomo 配置：请勿手动编辑，重新生成会覆盖。\n")
 	b.WriteString("external-controller: 127.0.0.1:")
 	b.WriteString(strconv.Itoa(controllerPort))
 	b.WriteString("\nsecret: ")
 	writeYAMLScalar(&b, secret)
 	b.WriteString("\nlog-level: warning\n")
+	b.WriteString("unified-delay: true\n")
+	b.WriteString("tcp-concurrent: true\n")
+	b.WriteString("find-process-mode: off\n")
 
 	sortedNodes := append([]NodeDef(nil), nodes...)
 	sort.Slice(sortedNodes, func(i, j int) bool { return sortedNodes[i].CoreName < sortedNodes[j].CoreName })
@@ -51,18 +67,39 @@ func Generate(nodes []NodeDef, bindings []BindingDef, controllerPort int, secret
 	sort.Slice(sortedBindings, func(i, j int) bool { return sortedBindings[i].Port < sortedBindings[j].Port })
 	if len(sortedBindings) == 0 {
 		b.WriteString("listeners: []\n")
-	} else {
-		b.WriteString("listeners:\n")
-		for _, bd := range sortedBindings {
-			portStr := strconv.Itoa(bd.Port)
-			b.WriteString("  - name: \"inst-")
-			b.WriteString(portStr)
-			b.WriteString("\"\n    type: mixed\n    listen: 127.0.0.1\n    port: ")
-			b.WriteString(portStr)
-			b.WriteString("\n    proxy: ")
-			writeYAMLScalar(&b, bd.NodeCoreName)
+		return b.String()
+	}
+
+	b.WriteString("rule-providers:\n")
+	b.WriteString("  cn_domain:\n    type: file\n    behavior: domain\n    format: mrs\n    path: ./rules/cn_domain.mrs\n")
+	b.WriteString("  cn_ip:\n    type: file\n    behavior: ipcidr\n    format: mrs\n    path: ./rules/cn_ip.mrs\n")
+
+	b.WriteString("sub-rules:\n")
+	for _, bd := range sortedBindings {
+		portStr := strconv.Itoa(bd.Port)
+		b.WriteString("  \"r-")
+		b.WriteString(portStr)
+		b.WriteString("\":\n")
+		for _, rule := range directLANSubRules {
+			b.WriteString("    - ")
+			writeYAMLScalar(&b, rule)
 			b.WriteByte('\n')
 		}
+		b.WriteString("    - ")
+		writeYAMLScalar(&b, "MATCH,"+bd.NodeCoreName)
+		b.WriteByte('\n')
+	}
+
+	b.WriteString("listeners:\n")
+	for _, bd := range sortedBindings {
+		portStr := strconv.Itoa(bd.Port)
+		b.WriteString("  - name: \"inst-")
+		b.WriteString(portStr)
+		b.WriteString("\"\n    type: mixed\n    listen: 127.0.0.1\n    port: ")
+		b.WriteString(portStr)
+		b.WriteString("\n    rule: \"r-")
+		b.WriteString(portStr)
+		b.WriteString("\"\n")
 	}
 	return b.String()
 }

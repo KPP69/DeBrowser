@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Play, Plus, Square } from "lucide-react";
+import { Layers, Play, Square } from "lucide-react";
 import {
   InstanceService,
   ProxyService,
@@ -16,16 +16,23 @@ import { useAppStore } from "../stores/useAppStore";
 import { AppEvents, subscribeEvent } from "../lib/events";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import AddSourceDialog, { type AddSourceTab } from "../components/proxy/AddSourceDialog";
-import SourceCard from "../components/proxy/SourceCard";
+import SourcesModal from "../components/proxy/SourcesModal";
 import BindingCard from "../components/proxy/BindingCard";
 import DeleteSourceDialog from "../components/proxy/DeleteSourceDialog";
 import { PICKER_CANCELLED } from "../lib/constants";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
-import { coreStatusTone, coreToggleMeta, describeCoreStatus, isCoreStarting, isCoreToggleDisabled } from "./proxyLogic";
+import {
+  coreStatusTone,
+  coreToggleMeta,
+  describeCoreStatus,
+  isCoreStarting,
+  isCoreToggleDisabled,
+  proxySourcesDotTone,
+} from "./proxyLogic";
 import { Button, ErrorState, LoadingState, PageShell, StatusBadge } from "../components/ui";
 
-// 代理配置：核心启停、代理源管理、节点测速与实例绑定（与实例页共用 ProxyService 绑定关系）。
+// 代理配置：核心启停、代理源管理弹窗、节点测速与实例绑定（与实例页共用 ProxyService 绑定关系）。
 export default function ProxyConfigPage() {
   const appPage = useAppStore((state) => state.page);
   const [status, setStatus] = useState<CoreStatusView | null>(null);
@@ -39,8 +46,10 @@ export default function ProxyConfigPage() {
   const [coreStarting, setCoreStarting] = useState(false);
   const [coreStopping, setCoreStopping] = useState(false);
   const coreInFlightRef = useRef(0);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [confirmDeleteSource, setConfirmDeleteSource] = useState<SourceView | null>(null);
+  const [failedSourceIds, setFailedSourceIds] = useState<Set<string>>(() => new Set());
   const [testing, setTesting] = useState(false);
   const [testResults, setTestResults] = useState<Record<string, NodeTestResultView>>({});
   const loadedRef = useRef(false);
@@ -112,6 +121,16 @@ export default function ProxyConfigPage() {
 
   const bindingByInstance = useMemo(() => new Map(bindings.map((b) => [b.instanceId, b])), [bindings]);
 
+  const markSourceFailed = (id: string, failed: boolean) => {
+    setFailedSourceIds((prev) => {
+      if (failed === prev.has(id)) return prev;
+      const next = new Set(prev);
+      if (failed) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
   const run = async (key: string, action: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string, important?: boolean) => {
     if (busy) return;
     await runOperation(
@@ -144,9 +163,41 @@ export default function ProxyConfigPage() {
 
   const updateSource = (src: SourceView) => {
     if (src.kind === "subscription") {
-      void run(`refresh-${src.id}`, "proxy.source_refresh", `订阅「${src.name}」已更新`, async (opId) => { await ProxyService.RefreshSource(opId, src.id); }, `更新订阅「${src.name}」失败：`, undefined, true);
+      void run(
+        `refresh-${src.id}`,
+        "proxy.source_refresh",
+        `订阅「${src.name}」已更新`,
+        async (opId) => {
+          try {
+            await ProxyService.RefreshSource(opId, src.id);
+            markSourceFailed(src.id, false);
+          } catch (e) {
+            markSourceFailed(src.id, true);
+            throw e;
+          }
+        },
+        `更新订阅「${src.name}」失败：`,
+        undefined,
+        true,
+      );
     } else {
-      void run(`refresh-${src.id}`, "proxy.source_reimport", `本地配置「${src.name}」已更新`, async (opId) => { await ProxyService.ReimportFileSource(opId, src.id); }, `更新本地配置「${src.name}」失败：`, PICKER_CANCELLED, true);
+      void run(
+        `refresh-${src.id}`,
+        "proxy.source_reimport",
+        `本地配置「${src.name}」已更新`,
+        async (opId) => {
+          try {
+            await ProxyService.ReimportFileSource(opId, src.id);
+            markSourceFailed(src.id, false);
+          } catch (e) {
+            if (errText(e) !== PICKER_CANCELLED) markSourceFailed(src.id, true);
+            throw e;
+          }
+        },
+        `更新本地配置「${src.name}」失败：`,
+        PICKER_CANCELLED,
+        true,
+      );
     }
   };
 
@@ -220,6 +271,13 @@ export default function ProxyConfigPage() {
   const coreToggleDisabled = isCoreToggleDisabled(busy, status, coreStarting, coreStopping);
   const coreLoading = busy === "core" && (!startingNow || coreStopping);
   const statusDisplay = describeCoreStatus(status, coreStarting);
+  const sourcesDot = proxySourcesDotTone(sources, failedSourceIds);
+  const sourcesDotCls =
+    sourcesDot === "ok"
+      ? "bg-(--ok)"
+      : sourcesDot === "danger"
+        ? "bg-(--danger)"
+        : "bg-(--text-disabled)";
 
   return (
     <PageShell variant="workspace">
@@ -234,8 +292,14 @@ export default function ProxyConfigPage() {
           {!coreLoading && (coreMeta.isStop ? <Square size={14} /> : <Play size={14} />)}
           {coreMeta.buttonLabel}
         </Button>
-        <Button variant="secondary" size="md" disabled={busy !== null} onClick={() => setAddOpen(true)}>
-          <Plus size={14} /> 添加
+        <Button variant="secondary" size="md" disabled={busy !== null} onClick={() => setSourcesOpen(true)}>
+          <Layers size={14} />
+          <span>代理源</span>
+          <span
+            aria-hidden="true"
+            data-sources-dot={sourcesDot}
+            className={`inline-block h-2 w-2 rounded-full ${sourcesDotCls}`}
+          />
         </Button>
         <StatusBadge
           live
@@ -264,28 +328,45 @@ export default function ProxyConfigPage() {
           className="flex-1 px-8"
         />
       ) : (
-        <>
-          <SourceCard sources={sources} disabled={busy !== null} onRefresh={updateSource} onRequestDelete={setConfirmDeleteSource} />
-          <BindingCard
-            nodes={nodes}
-            testResults={testResults}
-            testing={testing}
-            disabled={busy !== null}
-            onTest={() => void runTest()}
-            instances={instances}
-            bindingByInstance={bindingByInstance}
-            onChangeBinding={changeBinding}
-          />
-        </>
+        <BindingCard
+          nodes={nodes}
+          testResults={testResults}
+          testing={testing}
+          disabled={busy !== null}
+          onTest={() => void runTest()}
+          instances={instances}
+          bindingByInstance={bindingByInstance}
+          onChangeBinding={changeBinding}
+        />
       )}
 
+      <SourcesModal
+        open={sourcesOpen}
+        sources={sources}
+        failedSourceIds={failedSourceIds}
+        disabled={busy !== null}
+        zIndex={10}
+        onClose={() => setSourcesOpen(false)}
+        onAdd={() => setAddOpen(true)}
+        onRefresh={updateSource}
+        onRequestDelete={setConfirmDeleteSource}
+      />
+
       {addOpen && (
-        <AddSourceDialog open busy={busy !== null} submitting={busy === "add"} onClose={() => setAddOpen(false)} onSubmit={submitAdd} />
+        <AddSourceDialog
+          open
+          busy={busy !== null}
+          submitting={busy === "add"}
+          zIndex={20}
+          onClose={() => setAddOpen(false)}
+          onSubmit={submitAdd}
+        />
       )}
 
       <DeleteSourceDialog
         source={confirmDeleteSource}
         busy={busy !== null}
+        zIndex={30}
         onCancel={() => setConfirmDeleteSource(null)}
         onConfirm={(src) => {
           setConfirmDeleteSource(null);
@@ -293,7 +374,10 @@ export default function ProxyConfigPage() {
             `delete-${src.id}`,
             "proxy.source_delete",
             `代理配置「${src.name}」已删除`,
-            async (opId) => { await ProxyService.DeleteSource(opId, src.id); },
+            async (opId) => {
+              await ProxyService.DeleteSource(opId, src.id);
+              markSourceFailed(src.id, false);
+            },
             `删除代理配置「${src.name}」失败：`,
           );
         }}

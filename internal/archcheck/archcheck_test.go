@@ -340,7 +340,7 @@ func checkLoopbackOnlyFile(relSlash string, file *ast.File) []string {
 					val = strings.Trim(node.Value, "`\"")
 				}
 				lower := strings.ToLower(val)
-				if strings.Contains(lower, "allow-lan: true") || strings.Contains(lower, "0.0.0.0") {
+				if strings.Contains(lower, "allow-lan: true") || containsWildcardIPv4(lower) {
 					errs = append(errs, relSlash+": non-loopback bind literal "+strconv.Quote(val)+" is forbidden")
 				}
 				for _, line := range strings.Split(val, "\n") {
@@ -1969,4 +1969,19 @@ func TestGoTestsNoTightWallClockBounds(t *testing.T) {
 			t.Fatalf("expected >=500ms bound to pass, got %v", got)
 		}
 	})
+}
+
+func containsWildcardIPv4(s string) bool {
+	const target = "0.0.0.0"
+	for i := 0; ; {
+		idx := strings.Index(s[i:], target)
+		if idx < 0 {
+			return false
+		}
+		pos := i + idx
+		if pos == 0 || s[pos-1] < '0' || s[pos-1] > '9' {
+			return true
+		}
+		i = pos + len(target)
+	}
 }

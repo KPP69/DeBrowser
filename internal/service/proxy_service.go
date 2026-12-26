@@ -385,6 +385,9 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 	if err := os.MkdirAll(s.layout.Mihomo, 0o750); err != nil {
 		return err
 	}
+	if err := mihomo.EnsureRules(s.layout.Mihomo); err != nil {
+		return err
+	}
 	if err := writeFileAtomic(s.configPath(), []byte(content), 0o640); err != nil {
 		return err
 	}

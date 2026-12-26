@@ -102,3 +102,16 @@ export function coreStatusTone(
   if (status && status.message) return "danger";
   return "neutral";
 }
+
+export type ProxySourcesDotTone = "ok" | "danger" | "empty";
+
+export function proxySourcesDotTone(
+  sources: readonly { id: string; nodeCount: number }[],
+  failedIds: ReadonlySet<string>,
+): ProxySourcesDotTone {
+  if (sources.length === 0) return "empty";
+  for (const src of sources) {
+    if (src.nodeCount === 0 || failedIds.has(src.id)) return "danger";
+  }
+  return "ok";
+}

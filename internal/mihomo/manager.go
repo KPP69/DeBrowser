@@ -120,7 +120,7 @@ func EnsureBinary(ctx context.Context, workdir string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := DoWithSystemProxy(ctx, req, 90*time.Second)
 	if err != nil {
 		return fmt.Errorf("下载 Mihomo 核心失败：%w", err)
 	}

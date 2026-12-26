@@ -6,6 +6,7 @@ import {
   coreToggleMeta,
   describeCoreStatus,
   isCoreToggleDisabled,
+  proxySourcesDotTone,
 } from "../src/pages/proxyLogic.ts";
 
 test("coreToggleMeta separates success messages and natural error prefixes", () => {
@@ -79,4 +80,11 @@ test("coreStatusTone maps core states to semantic StatusTone", () => {
     coreStatusTone({ running: false, starting: false, version: "v1", message: "" }, false),
     "neutral",
   );
+});
+
+test("proxySourcesDotTone reflects empty, healthy, zero-node, and failed states", () => {
+  assert.equal(proxySourcesDotTone([], new Set()), "empty");
+  assert.equal(proxySourcesDotTone([{ id: "s1", nodeCount: 10 }], new Set()), "ok");
+  assert.equal(proxySourcesDotTone([{ id: "s1", nodeCount: 0 }], new Set()), "danger");
+  assert.equal(proxySourcesDotTone([{ id: "s1", nodeCount: 10 }], new Set(["s1"])), "danger");
 });

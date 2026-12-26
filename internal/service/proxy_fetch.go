@@ -6,12 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/KPP69/DeBrowser/internal/mihomo"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/KPP69/DeBrowser/internal/mihomo"
 )
 
 const (
@@ -36,8 +37,7 @@ func fetchSubscriptionHTTP(ctx context.Context, rawURL string) ([]byte, error) {
 		return nil, unwrapURLErr(err)
 	}
 	req.Header.Set("User-Agent", "mihomo/"+strings.TrimPrefix(mihomo.CoreVersion, "v"))
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := mihomo.DoWithSystemProxy(ctx, req, 30*time.Second)
 	if err != nil {
 		return nil, unwrapURLErr(err)
 	}

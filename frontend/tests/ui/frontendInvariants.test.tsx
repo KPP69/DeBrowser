@@ -247,6 +247,23 @@ test("ProxyConfigPage refresh failure uses clean Chinese error prefix", async ()
       root.render(<ProxyConfigPage />);
     });
     await flush();
+    // Toolbar has no standalone "添加" button; sources live inside the "代理源" modal.
+    const standaloneAdd = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "添加",
+    );
+    assert.equal(standaloneAdd, undefined);
+    const dotBefore = container.querySelector("[data-sources-dot]");
+    assert.equal(dotBefore?.getAttribute("data-sources-dot"), "ok");
+
+    const sourcesBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.includes("代理源"),
+    );
+    assert.ok(sourcesBtn);
+    act(() => {
+      sourcesBtn.click();
+    });
+    await flush();
+
     const refreshBtn = Array.from(container.querySelectorAll("button")).find(
       (b) => b.textContent?.trim() === "更新",
     );
@@ -259,6 +276,8 @@ test("ProxyConfigPage refresh failure uses clean Chinese error prefix", async ()
     const errNotif = useNotificationStore.getState().notifications.find((n) => n.kind === "error");
     assert.ok(errNotif);
     assert.equal(errNotif.summary, "更新订阅「测试订阅」失败：network timeout");
+    const dotAfter = container.querySelector("[data-sources-dot]");
+    assert.equal(dotAfter?.getAttribute("data-sources-dot"), "danger");
   } finally {
     act(() => root.unmount());
     container.remove();

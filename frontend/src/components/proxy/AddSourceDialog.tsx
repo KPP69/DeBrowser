@@ -11,6 +11,7 @@ export interface AddSourceDialogProps {
   open: boolean;
   busy: boolean;
   submitting: boolean;
+  zIndex?: number;
   onClose: () => void;
   onSubmit: (tab: AddSourceTab, name: string, url: string) => Promise<void>;
 }
@@ -20,7 +21,7 @@ const TAB_OPTIONS: readonly SegmentedOption<AddSourceTab>[] = [
   { value: "file", label: "本地添加" },
 ];
 
-export default function AddSourceDialog({ open, busy, submitting, onClose, onSubmit }: AddSourceDialogProps) {
+export default function AddSourceDialog({ open, busy, submitting, zIndex, onClose, onSubmit }: AddSourceDialogProps) {
   const [tab, setTab] = useState<AddSourceTab>("subscription");
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
@@ -42,6 +43,7 @@ export default function AddSourceDialog({ open, busy, submitting, onClose, onSub
     <Modal
       open={open}
       title="添加代理配置"
+      zIndex={zIndex}
       onClose={() => { if (!busy) onClose(); }}
       onSubmit={() => { if (!busy) void submit(); }}
       footer={

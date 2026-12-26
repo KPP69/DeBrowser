@@ -45,13 +45,14 @@ func FuzzGenerateConfig(f *testing.F) {
 		)
 
 		var parsed struct {
-			ExternalController string           `yaml:"external-controller"`
-			Secret             string           `yaml:"secret"`
-			Proxies            []map[string]any `yaml:"proxies"`
+			ExternalController string              `yaml:"external-controller"`
+			Secret             string              `yaml:"secret"`
+			Proxies            []map[string]any    `yaml:"proxies"`
+			SubRules           map[string][]string `yaml:"sub-rules"`
 			Listeners          []struct {
 				Listen string `yaml:"listen"`
 				Port   int    `yaml:"port"`
-				Proxy  string `yaml:"proxy"`
+				Rule   string `yaml:"rule"`
 			} `yaml:"listeners"`
 		}
 		if err := yaml.Unmarshal([]byte(out), &parsed); err != nil {
@@ -62,6 +63,9 @@ func FuzzGenerateConfig(f *testing.F) {
 		}
 		if len(parsed.Listeners) != 1 || parsed.Listeners[0].Listen != "127.0.0.1" {
 			t.Fatalf("unexpected listeners: %+v", parsed.Listeners)
+		}
+		if _, ok := parsed.SubRules[parsed.Listeners[0].Rule]; !ok {
+			t.Fatalf("listener rule %q missing from sub-rules", parsed.Listeners[0].Rule)
 		}
 		if len(parsed.Proxies) != 1 {
 			t.Fatalf("expected 1 proxy, got %d", len(parsed.Proxies))

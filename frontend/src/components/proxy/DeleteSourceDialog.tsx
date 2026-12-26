@@ -7,11 +7,12 @@ import type { SourceView } from "../../../bindings/github.com/KPP69/DeBrowser/in
 export interface DeleteSourceDialogProps {
   source: SourceView | null;
   busy: boolean;
+  zIndex?: number;
   onCancel: () => void;
   onConfirm: (source: SourceView) => void;
 }
 
-export default function DeleteSourceDialog({ source, busy, onCancel, onConfirm }: DeleteSourceDialogProps) {
+export default function DeleteSourceDialog({ source, busy, zIndex, onCancel, onConfirm }: DeleteSourceDialogProps) {
   return (
     <ConfirmDialog
       open={source !== null}
@@ -21,6 +22,7 @@ export default function DeleteSourceDialog({ source, busy, onCancel, onConfirm }
       countLabel="个代理配置"
       confirmLabel="删除"
       busy={busy}
+      zIndex={zIndex}
       onCancel={onCancel}
       onConfirm={() => {
         if (!source) return;

@@ -88,6 +88,12 @@ jobs:
       - name: Go tests
         run: go test -race -p 2 -timeout 10m ./...
 
+      - name: Real Mihomo core end-to-end test
+        shell: pwsh
+        env:
+          DEBROWSER_TEST_MIHOMO: auto
+        run: go test -v -count=1 -timeout 3m -run "^TestProxyCoreEndToEnd$" ./internal/service
+
       - name: Go short fuzz checks
         shell: pwsh
         run: |
