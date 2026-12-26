@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -258,5 +259,20 @@ func TestCorruptBookmarksInResolvedProfileFails(t *testing.T) {
 	data, _ := os.ReadFile(filepath.Join(dir, FileName))
 	if string(data) != "{not json" {
 		t.Fatal("corrupt Bookmarks file was created over or modified")
+	}
+}
+
+func TestSamePathNormalizationAndWindowsCase(t *testing.T) {
+	dir := t.TempDir()
+	if !samePath(dir, dir+string(os.PathSeparator)) {
+		t.Fatalf("samePath should treat trailing separator as equal")
+	}
+	if samePath(dir, filepath.Join(dir, "other")) {
+		t.Fatalf("samePath should reject distinct paths")
+	}
+	if runtime.GOOS == "windows" {
+		if !samePath(strings.ToLower(dir), strings.ToUpper(dir)) {
+			t.Fatalf("samePath on Windows must ignore case differences")
+		}
 	}
 }

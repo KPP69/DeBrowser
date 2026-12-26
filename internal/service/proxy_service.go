@@ -480,14 +480,20 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 // Serialized via s.reloadMu (always acquired before s.mu) so concurrent edits
 // never apply an older config over a newer one, while keeping s.mu unlocked
 // during network I/O.
-func (s *ProxyService) reloadConfig(ctx context.Context) error {
+func (s *ProxyService) reloadConfig(_ context.Context) error {
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
 
+	dbCtx, dbCancel := proxyDBCtx()
+	defer dbCancel()
+
 	s.mu.Lock()
-	if err := s.regenerateLocked(ctx); err != nil {
+	if err := s.regenerateLocked(dbCtx); err != nil {
+		if s.state == coreRunning || (s.manager != nil && s.manager.Running()) {
+			s.configDirty = true
+		}
 		s.mu.Unlock()
-		return err
+		return fmt.Errorf("核心重载配置失败（修改已保存，重启代理核心后生效）：%w", err)
 	}
 	gen := s.configGen
 	reloadFn := s.reloadFn

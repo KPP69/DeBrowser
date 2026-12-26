@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -219,5 +221,26 @@ func TestHoldUnconfirmedDetachWatchRaceNeverWedges(t *testing.T) {
 			t.Fatalf("iter %d: dead process wedged in StatusUnknown", iter)
 		}
 		_ = svc.ServiceShutdown()
+	}
+}
+
+func TestIsStrictlyWithinDir(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "profiles")
+	child := filepath.Join(root, "inst_01")
+	sibling := root + "_other"
+
+	if !isStrictlyWithinDir(child, root) {
+		t.Fatalf("child %q must be strictly within %q", child, root)
+	}
+	if isStrictlyWithinDir(root, root) {
+		t.Fatalf("root itself must not be strictly within root")
+	}
+	if isStrictlyWithinDir(filepath.Join(sibling, "inst_01"), root) {
+		t.Fatalf("sibling prefix path must be rejected")
+	}
+	if runtime.GOOS == "windows" {
+		if !isStrictlyWithinDir(strings.ToLower(child), strings.ToUpper(root)) {
+			t.Fatalf("Windows path check must tolerate drive/directory case mismatch")
+		}
 	}
 }

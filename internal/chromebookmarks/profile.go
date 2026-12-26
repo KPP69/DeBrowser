@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -111,7 +112,7 @@ func checkedProfileDir(userDataDir, name string) (string, error) {
 	dir := filepath.Join(userDataDir, name)
 	// Defense in depth: the joined path must stay directly inside
 	// the user data directory.
-	if filepath.Dir(dir) != filepath.Clean(userDataDir) {
+	if !samePath(filepath.Dir(dir), userDataDir) {
 		return "", fmt.Errorf("chromebookmarks: profile directory %q escapes the user data directory", name)
 	}
 	// Reject symlinks/reparse points via Lstat and verify with EvalSymlinks that
@@ -134,8 +135,16 @@ func checkedProfileDir(userDataDir, name string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("chromebookmarks: resolve profile directory %q: %w", name, err)
 	}
-	if filepath.Dir(realDir) != filepath.Clean(realBase) {
+	if !samePath(filepath.Dir(realDir), realBase) {
 		return "", fmt.Errorf("chromebookmarks: profile directory %q escapes the user data directory", name)
 	}
 	return dir, nil
+}
+
+func samePath(a, b string) bool {
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
 }

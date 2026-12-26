@@ -263,6 +263,9 @@ func (s *SyncService) watchdog(sess *syncSession) {
 				return
 			}
 			sess.forEachFollower(func(w *followerWorker) {
+				if w.isFailed() {
+					return
+				}
 				if info, ok := s.instances.syncRuntimeInfo(w.id); !ok || !s.instances.verifySyncIdentity(info) {
 					w.markFailed("实例已退出或身份无法确认")
 					sess.noteFollowerFailed(w.id, "实例已退出或身份无法确认")

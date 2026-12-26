@@ -150,13 +150,10 @@ func SignalActivation(activationFile string) error {
 // ConsumeActivation reports whether an activation signal is pending,
 // removing it so each signal is handled exactly once.
 func ConsumeActivation(activationFile string) (bool, error) {
-	if _, err := os.Stat(activationFile); err != nil {
+	if err := os.Remove(activationFile); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
-		return false, fmt.Errorf("singleinstance: stat activation signal: %w", err)
-	}
-	if err := os.Remove(activationFile); err != nil {
 		return false, fmt.Errorf("singleinstance: consume activation signal: %w", err)
 	}
 	return true, nil

@@ -327,3 +327,40 @@ func TestProxy_OnInstanceDeletedDuringStartCore_NoGhostListener(t *testing.T) {
 		t.Fatalf("ghost listener %q still present in reloaded config.yaml:\n%s", portMarker, lastReloadConfig)
 	}
 }
+
+func TestProxyReloadConfigUsesFreshDBCtxAndMarksDirtyOnRegenFailure(t *testing.T) {
+	fx := testProxyFixture(t)
+	var reloaded atomic.Int32
+	fx.svc.mu.Lock()
+	fx.svc.state = coreRunning
+	fx.svc.reloadFn = func(ctx context.Context) error {
+		reloaded.Add(1)
+		return nil
+	}
+	fx.svc.mu.Unlock()
+
+	// Caller context is already canceled (simulating a caller that waited on reloadMu):
+	// reloadConfig must still succeed using a fresh internal DB context.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := fx.svc.reloadConfig(canceledCtx); err != nil {
+		t.Fatalf("reloadConfig with canceled caller ctx failed: %v", err)
+	}
+	if reloaded.Load() != 1 {
+		t.Fatalf("expected reloadFn to run once, got %d", reloaded.Load())
+	}
+
+	// Force regenerateLocked failure by closing the DB while core is running:
+	// reloadConfig must set configDirty=true and return a "修改已保存" error.
+	_ = fx.db.Close()
+	err := fx.svc.reloadConfig(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "修改已保存") {
+		t.Fatalf("expected saved-but-reload-failed error, got %v", err)
+	}
+	fx.svc.mu.Lock()
+	dirty := fx.svc.configDirty
+	fx.svc.mu.Unlock()
+	if !dirty {
+		t.Fatal("expected configDirty=true when regenerateLocked fails while core is running")
+	}
+}

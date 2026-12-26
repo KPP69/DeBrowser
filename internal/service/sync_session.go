@@ -353,10 +353,14 @@ func (sess *syncSession) noteFollowerFailed(id, reason string) {
 	if sess.failedFollowers == nil {
 		sess.failedFollowers = map[string]string{}
 	}
-	sess.failedFollowers[id] = reason
+	changed := false
+	if prev, exists := sess.failedFollowers[id]; !exists || prev != reason {
+		sess.failedFollowers[id] = reason
+		changed = true
+	}
 	onChange := sess.onChange
 	sess.mu.Unlock()
-	if onChange != nil {
+	if changed && onChange != nil {
 		onChange()
 	}
 }

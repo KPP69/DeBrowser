@@ -107,3 +107,30 @@ func TestGuardScrubsAuthorizationBearerHeader(t *testing.T) {
 		t.Fatalf("expected redaction marker in scrubbed text: %q", got)
 	}
 }
+
+func TestGuardScrubsURLPasswordContainingAtSign(t *testing.T) {
+	got := ScrubErrorText("dial socks5://user:p@ss@word123@proxy.example.com:1080/path?x=1 contact bob@example.com")
+	for _, leak := range []string{"user:", "p@ss", "word123"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("URL credential containing @ leaked %q in %q", leak, got)
+		}
+	}
+	if !strings.Contains(got, "socks5://***@proxy.example.com:1080/path?x=1") {
+		t.Fatalf("expected full authority userinfo scrubbed, got %q", got)
+	}
+	if !strings.Contains(got, "contact bob@example.com") {
+		t.Fatalf("trailing text after whitespace should not be swallowed, got %q", got)
+	}
+}
+
+func TestSanitizeEventScrubsTargetID(t *testing.T) {
+	ev := Event{
+		TargetID: "https://alice:s3cr@t@sub.example/feed?token=abcdef123456",
+	}
+	sanitizeEvent(&ev)
+	for _, leak := range []string{"alice", "s3cr@t", "abcdef123456"} {
+		if strings.Contains(ev.TargetID, leak) {
+			t.Fatalf("TargetID leaked credential %q: %q", leak, ev.TargetID)
+		}
+	}
+}

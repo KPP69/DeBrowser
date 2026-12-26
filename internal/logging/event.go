@@ -84,6 +84,7 @@ var sensitiveMetaKeyParts = []string{
 // sanitizeEvent scrubs free-text fields and drops sensitive metadata keys
 // before persistence without mutating the caller's metadata map.
 func sanitizeEvent(e *Event) {
+	e.TargetID = ScrubErrorText(e.TargetID)
 	e.ErrorDetail = ScrubErrorText(e.ErrorDetail)
 	e.UserMessage = ScrubErrorText(e.UserMessage)
 	if len(e.Metadata) == 0 {

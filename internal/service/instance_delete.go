@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/KPP69/DeBrowser/internal/logging"
@@ -189,10 +190,25 @@ func makeTreeWritable(p string) {
 // verifiedProfileTarget proves stored is strictly inside data/profiles, is not
 // a symlink or Windows reparse point (isReparsePoint is fail-closed), and
 // resolves via resolveFinalPath strictly inside the resolved profiles root.
+func isStrictlyWithinDir(target, root string) bool {
+	t, r := filepath.Clean(target), filepath.Clean(root)
+	if runtime.GOOS == "windows" {
+		t, r = strings.ToLower(t), strings.ToLower(r)
+	}
+	if t == r {
+		return false
+	}
+	sep := string(os.PathSeparator)
+	if !strings.HasSuffix(r, sep) {
+		r += sep
+	}
+	return strings.HasPrefix(t, r)
+}
+
 func (s *InstanceService) verifiedProfileTarget(stored string) (string, error) {
 	cleanTarget := filepath.Clean(filepath.Join(s.layout.Data, filepath.FromSlash(stored)))
 	cleanProfiles := filepath.Clean(s.layout.Profiles)
-	if cleanTarget == cleanProfiles || !strings.HasPrefix(cleanTarget, cleanProfiles+string(os.PathSeparator)) {
+	if !isStrictlyWithinDir(cleanTarget, cleanProfiles) {
 		return "", fmt.Errorf("拒绝删除：目标路径不在 profiles 目录之内")
 	}
 	info, err := os.Lstat(cleanTarget)
@@ -213,7 +229,7 @@ func (s *InstanceService) verifiedProfileTarget(stored string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("拒绝删除：无法解析目标真实路径：%w", err)
 	}
-	if resolvedTarget == resolvedProfiles || !strings.HasPrefix(resolvedTarget, resolvedProfiles+string(os.PathSeparator)) {
+	if !isStrictlyWithinDir(resolvedTarget, resolvedProfiles) {
 		return "", fmt.Errorf("拒绝删除：目标真实路径不在 profiles 目录之内")
 	}
 	return resolvedTarget, nil

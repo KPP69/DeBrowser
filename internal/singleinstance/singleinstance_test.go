@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -97,5 +99,39 @@ func TestActivationSignalRoundTrip(t *testing.T) {
 	}
 	if ok, err := ConsumeActivation(file); err != nil || ok {
 		t.Errorf("second Consume = %v, %v; want false, nil (signal handled once)", ok, err)
+	}
+}
+
+func TestConsumeActivationConcurrentNoSpuriousError(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "activate.request")
+	for iter := 0; iter < 20; iter++ {
+		if err := SignalActivation(file); err != nil {
+			t.Fatalf("iter %d Signal: %v", iter, err)
+		}
+		var winners atomic.Int32
+		var wg sync.WaitGroup
+		errs := make(chan error, 8)
+		for g := 0; g < 8; g++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ok, err := ConsumeActivation(file)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if ok {
+					winners.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("iter %d unexpected ConsumeActivation error: %v", iter, err)
+		}
+		if got := winners.Load(); got != 1 {
+			t.Fatalf("iter %d winners = %d, want 1", iter, got)
+		}
 	}
 }

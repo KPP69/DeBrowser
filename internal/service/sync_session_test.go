@@ -308,3 +308,23 @@ func TestSyncStateHasSavedPlacementsReflectsRestoreDrop(t *testing.T) {
 		t.Fatal("expected HasSavedPlacements=false after dead-identity drop")
 	}
 }
+
+func TestNoteFollowerFailedIdempotentNoRepeatNotify(t *testing.T) {
+	sess := bareSession()
+	notified := 0
+	sess.onChange = func() { notified++ }
+	w1 := newFollowerWorker("f1", nil, nil)
+	sess.followers["f1"] = w1
+
+	w1.markFailed("实例已退出或身份无法确认")
+	sess.noteFollowerFailed("f1", "实例已退出或身份无法确认")
+	sess.noteFollowerFailed("f1", "实例已退出或身份无法确认")
+	sess.noteFollowerFailed("f1", "实例已退出或身份无法确认")
+	if notified != 1 {
+		t.Fatalf("repeated identical noteFollowerFailed fired onChange %d times, want 1", notified)
+	}
+	sess.noteFollowerFailed("f1", "连接已断开")
+	if notified != 2 {
+		t.Fatalf("changed failure reason fired onChange %d times, want 2", notified)
+	}
+}
