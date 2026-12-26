@@ -293,3 +293,18 @@ func TestStopAllForShutdownGracefulAndForceFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestStartInstanceRejectedAfterShutdownBegins(t *testing.T) {
+	fl := newFakeLauncher()
+	svc, _, db := testRuntimeService(t, fl)
+	registerFakeBrowser(t, db, "reg-sd-gate", "fake-browser.exe")
+
+	inst, err := svc.CreateInstance("", CreateInstanceInput{Name: "退出后拦截启动", BrowserID: "reg-sd-gate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	StopAllInstancesForShutdown(svc, 50*time.Millisecond)
+	if err := svc.StartInstance("", inst.ID); err == nil {
+		t.Fatal("expected StartInstance to fail after StopAllInstancesForShutdown")
+	}
+}

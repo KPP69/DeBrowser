@@ -50,7 +50,7 @@ func DoWithSystemProxy(ctx context.Context, req *http.Request, timeout time.Dura
 			pcancel()
 			return nil, cloneErr
 		}
-		resp, perr := newTransportClient(resolvePCProxy, 8*time.Second, headerTimeout).Do(proxyReq)
+		resp, perr := newTransportClient(http.ProxyURL(proxyURL), 8*time.Second, headerTimeout).Do(proxyReq)
 		if perr == nil {
 			resp.Body = newIdleTimeoutBody(resp.Body, bodyIdleTimeout, pcancel)
 			return resp, nil

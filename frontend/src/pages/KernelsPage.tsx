@@ -125,7 +125,7 @@ export default function KernelsPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-medium">{b.name}</span>
                   {(b.instanceCount ?? 0) > 0 && (
-                    <span className="rounded bg-(--muted-bg) px-1.5 py-0.5 text-xs text-(--text-dim)">
+                    <span className="rounded bg-(--badge-bg) px-1.5 py-0.5 text-xs text-(--text-dim)">
                       正被 {b.instanceCount} 个实例使用
                     </span>
                   )}

@@ -120,6 +120,10 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 			return
 		}
 		lifecycle.SafeGo(log, "app.confirmClose", func() {
+			defer func() {
+				closeState.Store(2)
+				a.wails.Quit()
+			}()
 			log.Info("confirmed app close: shutting down sync, browser instances, and proxy core")
 			if err := syncService.ServiceShutdown(); err != nil {
 				log.Warn("sync shutdown during app close failed", "error", err)
@@ -128,8 +132,6 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 			if err := proxyService.ServiceShutdown(); err != nil {
 				log.Warn("proxy shutdown during app close failed", "error", err)
 			}
-			closeState.Store(2)
-			a.wails.Quit()
 		})
 	})
 

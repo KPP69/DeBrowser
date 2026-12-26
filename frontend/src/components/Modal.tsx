@@ -66,7 +66,10 @@ export function useDialogBehavior(
       }
       if (e.key !== "Tab") return;
       const list = focusables();
-      if (list.length === 0) return;
+      if (list.length === 0) {
+        e.preventDefault();
+        return;
+      }
       const firstEl = list[0];
       const lastEl = list[list.length - 1];
       if (!panel.contains(document.activeElement)) {

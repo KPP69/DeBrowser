@@ -29,13 +29,14 @@ func TestGenerateShape(t *testing.T) {
 		"tcp-concurrent: true",
 		"find-process-mode: off",
 		"sniffer:",
-		"force-dns-mapping: true",
 		"parse-pure-ip: true",
 		"override-destination: true",
+		"skip-dst-address:",
+		"192.168.0.0/16",
 		"dns:",
 		"proxy-server-nameserver:",
 		"direct-nameserver:",
-		"https://1.1.1.1/dns-query",
+		"https://dns.alidns.com/dns-query",
 		`"name": "n-aaa"`,
 		`"name": "n-bbb"`,
 		"rule-providers:",
@@ -66,7 +67,7 @@ func TestGenerateShape(t *testing.T) {
 		t.Errorf("listeners not sorted:\n%s", out)
 	}
 	// Never emit fragile global IN-NAME / MATCH,REJECT / fake-ip / DNS listener / TUN / mixed-port / proxy-groups.
-	for _, banned := range []string{"IN-NAME", "MATCH,REJECT", "proxy-groups", "fake-ip", "listen: 0.0.0.0", "mixed-port:", "tun:", "allow-lan:"} {
+	for _, banned := range []string{"IN-NAME", "MATCH,REJECT", "proxy-groups", "fake-ip", "listen: 0.0.0.0", "mixed-port:", "tun:", "allow-lan:", "1.1.1.1/dns-query", "8.8.8.8/dns-query"} {
 		if strings.Contains(out, banned) {
 			t.Errorf("generated config must not contain %q:\n%s", banned, out)
 		}

@@ -81,6 +81,7 @@ type ProxyService struct {
 	startCancel context.CancelFunc
 	startDone   chan struct{}
 	testCancel  context.CancelFunc
+	testGen     uint64
 
 	reloadMu    sync.Mutex
 	mu          sync.Mutex
@@ -235,10 +236,6 @@ func probeCoreVersion(mgr *mihomo.Manager, cl *mihomo.Client) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	return cl.Version(ctx) == nil
-}
-
-func (s *ProxyService) coreRunningLocked() bool {
-	return probeCoreVersion(s.manager, s.client())
 }
 
 // GetCoreStatus returns the current Mihomo core status, probing the control API

@@ -106,6 +106,7 @@ export default function ProxyNodePicker({
   useEffect(() => {
     if (!open) return;
     const onDoc = (e: MouseEvent) => {
+      if (!isTopLayer()) return;
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         closePicker(false);
       }

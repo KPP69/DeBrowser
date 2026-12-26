@@ -47,6 +47,10 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		return err
 	}
 	s.rtMu.Lock()
+	if s.shuttingDown {
+		s.rtMu.Unlock()
+		return fmt.Errorf("应用正在退出，无法启动实例")
+	}
 	if s.unverified[id] == unverifiedStartup {
 		s.rtMu.Unlock()
 		s.tryRecoverUnverified(c, id)
@@ -158,8 +162,19 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	w := &procWatch{proc: proc, done: make(chan struct{}), cdpPort: cdpPort}
 	s.rtMu.Lock()
 	s.procs[id] = w
+	shutting := s.shuttingDown
 	s.rtMu.Unlock()
 	s.startWatch(id, w)
+	if shutting {
+		_ = proc.CloseGracefully(abortCloseTimeout)
+		if !processExited(proc) {
+			if fc, ok := proc.(forceCloser); ok {
+				_ = fc.ForceClose(2 * time.Second)
+			}
+		}
+		s.detachWatch(id, w, false)
+		return fail(fmt.Errorf("应用正在退出，已取消启动"))
+	}
 
 	abort := func(err error) error {
 		op.Step("确认浏览器运行", logging.StatusFailed, nil)
@@ -238,6 +253,10 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	// Persist under rtMu, serialized against watchProcess so an already-exited
 	// process is never written back as running.
 	s.rtMu.Lock()
+	if s.shuttingDown {
+		s.rtMu.Unlock()
+		return abort(fmt.Errorf("应用正在退出，已取消启动"))
+	}
 	if w.exited || processExited(proc) {
 		s.rtMu.Unlock()
 		return abort(fmt.Errorf("浏览器启动后立即退出"))
@@ -320,7 +339,7 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	default:
 	}
 	s.rtMu.Lock()
-	if !w.exited {
+	if !w.exited && !s.shuttingDown {
 		w.stopAsked = false
 		delete(s.transient, id)
 	}
@@ -346,6 +365,7 @@ func StopAllInstancesForShutdown(s *InstanceService, graceTimeout time.Duration)
 		w  *procWatch
 	}
 	s.rtMu.Lock()
+	s.shuttingDown = true
 	targets := make([]target, 0, len(s.procs))
 	for id, w := range s.procs {
 		s.transient[id] = model.StatusStopping

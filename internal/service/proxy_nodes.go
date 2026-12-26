@@ -210,6 +210,8 @@ func (s *ProxyService) testNodes(nodeIDs []string) ([]NodeTestResultView, error)
 	testCtx, testCancel := context.WithCancel(context.Background())
 	s.cancelMu.Lock()
 	prevCancel := s.testCancel
+	s.testGen++
+	myGen := s.testGen
 	s.testCancel = testCancel
 	s.cancelMu.Unlock()
 	if prevCancel != nil {
@@ -218,7 +220,9 @@ func (s *ProxyService) testNodes(nodeIDs []string) ([]NodeTestResultView, error)
 	defer func() {
 		testCancel()
 		s.cancelMu.Lock()
-		s.testCancel = nil
+		if s.testGen == myGen {
+			s.testCancel = nil
+		}
 		s.cancelMu.Unlock()
 	}()
 	runNodeDelayTests(testCtx, nodeIDs, valid, delay, results)

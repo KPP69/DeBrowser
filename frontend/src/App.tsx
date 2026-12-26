@@ -177,7 +177,7 @@ export default function App() {
           />
         }
       >
-        <p className="text-[13px] leading-relaxed text-(--text-secondary)">
+        <p className="text-sm leading-relaxed text-(--text-dim)">
           确定要退出 DeBrowser 吗？退出后将同时关闭所有正在运行的浏览器实例、窗口同步和代理服务。
         </p>
       </Modal>

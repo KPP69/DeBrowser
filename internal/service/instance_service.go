@@ -41,10 +41,11 @@ type InstanceService struct {
 
 	// Runtime state guarded by rtMu: live tracked watchers, in-flight
 	// starting/stopping transitions, and StatusUnknown safety holds.
-	rtMu       sync.Mutex
-	procs      map[string]*procWatch
-	transient  map[string]model.InstanceStatus
-	unverified map[string]unverifiedKind
+	rtMu         sync.Mutex
+	shuttingDown bool
+	procs        map[string]*procWatch
+	transient    map[string]model.InstanceStatus
+	unverified   map[string]unverifiedKind
 
 	// fileLock serializes profile-folder operations (start, rename/delete,
 	// bookmark R/W) per instance; nameMu serializes instance name uniqueness.

@@ -49,7 +49,7 @@ export default function SourcesModal({
 
         <div className="mt-4">
           {sources.length === 0 ? (
-            <p className="rounded-lg border border-(--border) bg-(--bg) px-4 py-6 text-center text-sm text-(--text-faint)">
+            <p className="rounded-lg border border-(--border) bg-(--app-bg) px-4 py-6 text-center text-sm text-(--text-faint)">
               尚未添加任何代理源。点击右上角「添加代理源」导入订阅或本地配置文件。
             </p>
           ) : (
