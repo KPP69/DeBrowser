@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/runner"
@@ -357,8 +358,9 @@ func StopAllInstancesForShutdown(s *InstanceService, graceTimeout time.Duration)
 	}
 	var wg sync.WaitGroup
 	for _, t := range targets {
+		t := t
 		wg.Add(1)
-		go func(t target) {
+		lifecycle.SafeGo(s.log, "instance.stopAllForShutdown", func() {
 			defer wg.Done()
 			_ = t.w.proc.CloseGracefully(graceTimeout)
 			if !processExited(t.w.proc) {
@@ -373,7 +375,7 @@ func StopAllInstancesForShutdown(s *InstanceService, graceTimeout time.Duration)
 			case <-time.After(3 * time.Second):
 				s.log.Warn("shutdown timed out waiting for instance watcher cleanup", "id", t.id, "pid", t.w.proc.PID())
 			}
-		}(t)
+		})
 	}
 	wg.Wait()
 }
