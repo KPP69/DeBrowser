@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/database"
@@ -17,9 +18,10 @@ import (
 // DataService backs storage stats, log capacity settings, client event
 // recording, and managed directory actions surfaced on the settings page.
 type DataService struct {
-	db   *database.DB
-	logs *logging.System
-	app  *AppService
+	db    *database.DB
+	logs  *logging.System
+	app   *AppService
+	capMu sync.Mutex
 
 	// openDir opens a managed directory in the OS file manager.
 	openDir func(dir string) error
@@ -104,22 +106,33 @@ func (s *DataService) GetDataView() (DataView, error) {
 // exceeds the new limit and surfacing any cleanup failure.
 func (s *DataService) SetLogCapacity(operationID string, bytes int64) error {
 	op := beginOp(s.logs, operationID, "系统设置", "logs.set_capacity", "settings", "")
+	if s.app == nil || s.logs == nil {
+		err := fmt.Errorf("日志服务未初始化")
+		finishOp(op, err)
+		return err
+	}
 	if bytes < logging.MinCapacityBytes || bytes > logging.MaxCapacityBytes {
 		err := fmt.Errorf("日志容量必须在 %d MB 到 %d GB 之间", logging.MinCapacityBytes>>20, logging.MaxCapacityBytes>>30)
 		finishOp(op, err)
 		return err
 	}
-	if err := s.app.saveLogCapacity(bytes); err != nil {
-		finishOp(op, err)
-		return err
-	}
-	op.Step("保存容量设置", logging.StatusSuccess, nil)
+	s.capMu.Lock()
+	defer s.capMu.Unlock()
+	prevLimit := s.logs.CapacityLimit()
 	if _, err := s.logs.SetCapacityLimit(bytes); err != nil {
+		_, _ = s.logs.SetCapacityLimit(prevLimit)
 		op.Step("执行容量清理", logging.StatusFailed, nil)
 		finishOp(op, err)
 		return err
 	}
 	op.Step("执行容量清理", logging.StatusSuccess, nil)
+	if err := s.app.saveLogCapacity(bytes); err != nil {
+		_, _ = s.logs.SetCapacityLimit(prevLimit)
+		op.Step("保存容量设置", logging.StatusFailed, nil)
+		finishOp(op, err)
+		return err
+	}
+	op.Step("保存容量设置", logging.StatusSuccess, nil)
 	finishOp(op, nil)
 	return nil
 }

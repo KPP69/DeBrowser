@@ -113,6 +113,8 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 		a.wails.Event.Emit("sync:changed", nil)
 	}
 
+	lifecycle.SetDefaultLogger(log)
+
 	a.loops = append(a.loops, lifecycle.RunTicker(ctx, 10*time.Second, func() {
 		a.wails.Event.Emit(service.StatusEvent, appService.GetStatus())
 	}))

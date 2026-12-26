@@ -44,19 +44,64 @@ const Script = `
   function mods(e) {
     return { ctrl: !!e.ctrlKey, alt: !!e.altKey, shift: !!e.shiftKey, meta: !!e.metaKey };
   }
+  var THROTTLE_MS = 16;
+  var lastMoveAt = 0, moveTimer = 0, pendingMove = null;
+  function flushMove() {
+    if (moveTimer) { clearTimeout(moveTimer); moveTimer = 0; }
+    if (!pendingMove) return;
+    var ev = pendingMove; pendingMove = null;
+    lastMoveAt = Date.now();
+    send("pointermove", ev);
+  }
+  var lastWheelAt = 0, wheelTimer = 0, pendingWheel = null;
+  function flushWheel() {
+    if (wheelTimer) { clearTimeout(wheelTimer); wheelTimer = 0; }
+    if (!pendingWheel) return;
+    var ev = pendingWheel; pendingWheel = null;
+    lastWheelAt = Date.now();
+    send("wheel", ev);
+  }
   window.addEventListener("pointerdown", function (e) {
+    flushMove();
     var f = { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons };
     send("pointerdown", f);
   }, true);
   window.addEventListener("pointerup", function (e) {
+    flushMove();
     var f = { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons };
     send("pointerup", f);
   }, true);
   window.addEventListener("pointermove", function (e) {
-    send("pointermove", { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons });
+    var ev = { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons };
+    var now = Date.now();
+    if (!pendingMove && now - lastMoveAt >= THROTTLE_MS) {
+      lastMoveAt = now;
+      send("pointermove", ev);
+      return;
+    }
+    pendingMove = ev;
+    if (!moveTimer) {
+      moveTimer = setTimeout(flushMove, Math.max(1, THROTTLE_MS - (now - lastMoveAt)));
+    }
   }, true);
   window.addEventListener("wheel", function (e) {
-    send("wheel", { x: e.clientX, y: e.clientY, deltaX: e.deltaX, deltaY: e.deltaY });
+    var now = Date.now();
+    if (!pendingWheel && now - lastWheelAt >= THROTTLE_MS) {
+      lastWheelAt = now;
+      send("wheel", { x: e.clientX, y: e.clientY, deltaX: e.deltaX, deltaY: e.deltaY });
+      return;
+    }
+    if (pendingWheel) {
+      pendingWheel.x = e.clientX;
+      pendingWheel.y = e.clientY;
+      pendingWheel.deltaX += e.deltaX;
+      pendingWheel.deltaY += e.deltaY;
+    } else {
+      pendingWheel = { x: e.clientX, y: e.clientY, deltaX: e.deltaX, deltaY: e.deltaY };
+    }
+    if (!wheelTimer) {
+      wheelTimer = setTimeout(flushWheel, Math.max(1, THROTTLE_MS - (now - lastWheelAt)));
+    }
   }, true);
   window.addEventListener("keydown", function (e) {
     if (e.key === "Dead") return;

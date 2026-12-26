@@ -230,6 +230,20 @@ func (w *followerWorker) dropMapping(masterTarget string) {
 	w.mu.Unlock()
 }
 
+func (w *followerWorker) forgetFollowerTarget(followerTarget string) {
+	if followerTarget == "" {
+		return
+	}
+	w.mu.Lock()
+	for mt, ft := range w.mapping {
+		if ft == followerTarget {
+			delete(w.mapping, mt)
+		}
+	}
+	delete(w.inputs, followerTarget)
+	w.mu.Unlock()
+}
+
 // closeTargetBestEffort uses an independent short-lived context so cleanup of
 // half-created targets still completes even when the caller's ctx is canceled.
 func (w *followerWorker) closeTargetBestEffort(targetID string, forget bool) {
