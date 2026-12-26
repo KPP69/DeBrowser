@@ -248,6 +248,14 @@ test("ProxyConfigPage refresh failure uses clean Chinese error prefix", async ()
       root.render(<ProxyConfigPage />);
     });
     await flush();
+    const sourcesBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim().includes("代理源"),
+    );
+    assert.ok(sourcesBtn);
+    act(() => {
+      sourcesBtn.click();
+    });
+    await flush();
     const refreshBtn = Array.from(container.querySelectorAll("button")).find(
       (b) => b.textContent?.trim() === "更新",
     );
