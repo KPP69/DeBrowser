@@ -188,7 +188,7 @@ func TestDoWithSystemProxyBlocksHTTPSDowngradeRedirect(t *testing.T) {
 	defer tlsServer.Close()
 
 	// Exercise CheckRedirect directly via newTransportClient's CheckRedirect logic.
-	client := newTransportClient(nil, time.Second, time.Second)
+	client, _ := newTransportClient(nil, time.Second, time.Second)
 	fromReq, _ := http.NewRequest(http.MethodGet, "https://example.com/sub", nil)
 	toReq, _ := http.NewRequest(http.MethodGet, "http://example.com/sub", nil)
 	err := client.CheckRedirect(toReq, []*http.Request{fromReq})
