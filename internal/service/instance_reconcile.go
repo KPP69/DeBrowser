@@ -152,6 +152,15 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 	case verifyConfirmed:
 		w := &procWatch{proc: proc, done: make(chan struct{}), cdpPort: cdpPort, persisted: true}
 		s.rtMu.Lock()
+		if s.shuttingDown {
+			s.rtMu.Unlock()
+			return
+		}
+		if _, exists := s.procs[inst.ID]; exists {
+			delete(s.unverified, inst.ID)
+			s.rtMu.Unlock()
+			return
+		}
 		delete(s.unverified, inst.ID)
 		s.procs[inst.ID] = w
 		s.rtMu.Unlock()

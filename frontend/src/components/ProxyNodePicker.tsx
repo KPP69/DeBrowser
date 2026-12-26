@@ -112,10 +112,35 @@ export default function ProxyNodePicker({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || isImeComposing(e)) return;
       if (!isTopLayer()) return;
-      e.stopImmediatePropagation();
-      closePicker(true);
+      if (e.key === "Escape") {
+        if (isImeComposing(e)) return;
+        e.stopImmediatePropagation();
+        closePicker(true);
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const menu = menuRef.current;
+      if (!menu) return;
+      const list = Array.from(
+        menu.querySelectorAll<HTMLElement>("input:not([disabled]), button:not([disabled])"),
+      );
+      if (list.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const firstEl = list[0];
+      const lastEl = list[list.length - 1];
+      if (!menu.contains(document.activeElement)) {
+        e.preventDefault();
+        (e.shiftKey ? lastEl : firstEl).focus();
+      } else if (e.shiftKey && document.activeElement === firstEl) {
+        e.preventDefault();
+        lastEl.focus();
+      } else if (!e.shiftKey && document.activeElement === lastEl) {
+        e.preventDefault();
+        firstEl.focus();
+      }
     };
     const onScroll = (e: Event) => {
       if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {

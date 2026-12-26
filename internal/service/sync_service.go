@@ -199,7 +199,9 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	if active == "" {
 		return fail(fmt.Errorf("无法确认主实例当前显示的标签页。请先确保主实例窗口可见且只有一个活动标签页，再重试。"))
 	}
+	sess.mu.Lock()
 	sess.activeTarget = active
+	sess.mu.Unlock()
 	s.wireMaster(sess)
 
 	started := 0

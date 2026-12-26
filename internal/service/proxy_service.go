@@ -508,6 +508,7 @@ func (s *ProxyService) reloadConfig(_ context.Context) error {
 		return fmt.Errorf("核心重载配置失败（修改已保存，重启代理核心后生效）：%w", err)
 	}
 	gen := s.configGen
+	stateGen := s.stateGen
 	reloadFn := s.reloadFn
 	state := s.state
 	mgr := s.manager
@@ -544,7 +545,9 @@ func (s *ProxyService) reloadConfig(_ context.Context) error {
 
 	s.mu.Lock()
 	if rerr != nil {
-		s.configDirty = true
+		if s.stateGen == stateGen && (s.state == coreRunning || (s.manager != nil && s.manager.Running())) {
+			s.configDirty = true
+		}
 	} else if s.configGen == gen {
 		s.configDirty = false
 	}

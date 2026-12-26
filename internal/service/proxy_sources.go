@@ -261,10 +261,15 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 	// DB is the runtime source of truth; refreshing the stored file copy is
 	// best-effort and logged rather than failing the already-committed update.
 	return s.commitReplacedNodes(src, nodes, func() {
-		if err := os.MkdirAll(s.sourcesDir(), 0o750); err == nil {
-			if err := writeFileAtomic(filepath.Join(s.sourcesDir(), src.FileName), data, 0o640); err != nil {
-				s.warnLog("proxy: refresh source file copy", "source", id, "error", err)
-			}
+		if src.FileName == "" {
+			return
+		}
+		if err := os.MkdirAll(s.sourcesDir(), 0o750); err != nil {
+			s.warnLog("proxy: create sources dir", "source", id, "error", err)
+			return
+		}
+		if err := writeFileAtomic(filepath.Join(s.sourcesDir(), src.FileName), data, 0o640); err != nil {
+			s.warnLog("proxy: refresh source file copy", "source", id, "error", err)
 		}
 	})
 }

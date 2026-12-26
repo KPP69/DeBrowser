@@ -255,6 +255,16 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	s.rtMu.Lock()
 	if s.shuttingDown {
 		s.rtMu.Unlock()
+		_ = proc.CloseGracefully(abortCloseTimeout)
+		if !processExited(proc) {
+			if fc, ok := proc.(forceCloser); ok {
+				_ = fc.ForceClose(2 * time.Second)
+			}
+		}
+		if processExited(proc) {
+			s.detachWatch(id, w, false)
+			return fail(fmt.Errorf("应用正在退出，已取消启动"))
+		}
 		return abort(fmt.Errorf("应用正在退出，已取消启动"))
 	}
 	if w.exited || processExited(proc) {

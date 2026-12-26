@@ -293,7 +293,11 @@ func (s *BookmarkService) ReorderLibrary(operationID string, parentID *string, o
 }
 
 func (s *BookmarkService) reorderLibrary(parentID *string, orderedIDs []string) error {
-	return s.withLibraryTx(func(c context.Context, tx *store.Store, byID map[string]model.BookmarkNode, _ map[string][]model.BookmarkNode) error {
+	return s.withLibraryTx(func(c context.Context, tx *store.Store, byID map[string]model.BookmarkNode, children map[string][]model.BookmarkNode) error {
+		siblings := children[parentKey(parentID)]
+		if len(orderedIDs) != len(siblings) {
+			return fmt.Errorf("排序列表不完整，必须包含当前层级的全部项目")
+		}
 		seen := make(map[string]bool, len(orderedIDs))
 		for i, id := range orderedIDs {
 			if seen[id] {
@@ -401,6 +405,7 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 	}
 	sort.SliceStable(tops, func(i, j int) bool { return tops[i].SortOrder < tops[j].SortOrder })
 
+	totalBookmarks := countLibraryBookmarks(tops, children)
 	seenInst := make(map[string]bool, len(instanceIDs))
 	for _, instanceID := range instanceIDs {
 		if seenInst[instanceID] {
@@ -412,13 +417,14 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 		switch one.Status {
 		case "success":
 			result.SuccessInstances++
+			result.AddedBookmarks += one.Added
+			result.SkippedBookmarks += one.Skipped
 		case "failed":
 			result.FailedInstances++
+			result.FailedBookmarks += totalBookmarks
 		default:
 			result.SkippedInstances++
 		}
-		result.AddedBookmarks += one.Added
-		result.SkippedBookmarks += one.Skipped
 	}
 	return result, nil
 }
@@ -468,11 +474,13 @@ func (s *BookmarkService) syncToInstance(instanceID string, tops []model.Bookmar
 		return res
 	}
 	if err := chromebookmarks.Save(pdir, loaded); err != nil {
+		res.Added, res.Skipped = 0, 0
 		res.Status, res.Reason = "failed", "写入书签文件失败："+err.Error()
 		return res
 	}
 	verify, err := chromebookmarks.Load(pdir)
 	if err != nil || verify.CountBookmarks() != initialCount+res.Added {
+		res.Added, res.Skipped = 0, 0
 		res.Status, res.Reason = "failed", "写入后验证失败，书签可能未完整保存"
 		return res
 	}
@@ -503,4 +511,16 @@ func (s *BookmarkService) addLibraryNode(file *chromebookmarks.File, target map[
 	chromebookmarks.AppendChild(target, file.NewBookmark(node.Name, node.URL))
 	res.Added++
 	return true
+}
+
+func countLibraryBookmarks(tops []model.BookmarkNode, children map[string][]model.BookmarkNode) int {
+	total := 0
+	for _, node := range tops {
+		if node.Kind == model.BookmarkKindFolder {
+			total += countLibraryBookmarks(children[node.ID], children)
+		} else {
+			total++
+		}
+	}
+	return total
 }

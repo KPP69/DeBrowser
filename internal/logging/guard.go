@@ -23,6 +23,8 @@ var deniedAttrKeys = map[string]bool{
 	"credential": true, "credentials": true,
 	"config": true, "config_json": true, "configjson": true,
 	"apikey": true, "api_key": true, "api-key": true,
+	"private-key": true, "private_key": true, "privatekey": true,
+	"psk": true, "passphrase": true,
 	"vault": true, "envelope": true, "blob": true,
 	"dir": true, "path": true, "file": true, "filename": true,
 	"root": true, "datadir": true, "data_dir": true,
@@ -31,7 +33,7 @@ var deniedAttrKeys = map[string]bool{
 
 var (
 	urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/'"?#]+@`)
-	kvSecretRe    = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[-_ ]?key|authorization|proxy[-_ ]?authorization|set[-_ ]?cookie|cookie)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)`)
+	kvSecretRe    = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[-_ ]?key|private[-_ ]?key|psk|passphrase|auth|authorization|proxy[-_ ]?authorization|set[-_ ]?cookie|cookie)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)`)
 	bearerRe      = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
 	longTokenRe   = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
 )

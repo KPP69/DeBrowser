@@ -1874,7 +1874,7 @@ func checkUIPrimitivesDocumented(root string) []string {
 			continue
 		}
 		if !strings.Contains(archText, e.Name()) {
-			errs = append(errs, "docs/ARCHITECTURE.md 缺少基础 UI 原语 "+e.Name()+" 的说明，请同步更新第 5.4 节原语清单")
+			errs = append(errs, "docs/ARCHITECTURE.md 缺少基础 UI 原语 "+e.Name()+" 的说明，请同步更新第 5.3 节原语清单")
 		}
 	}
 	return errs

@@ -10,7 +10,7 @@
 // choice and no scanning or migration of data from any external
 // location — the Stage 1 Roaming auto-migration was removed in
 // Stage 5A. Shutdown is the mirror image: the app drains its
-// background loops, then the database, the instance lock and the log
+// background loops, then the database, the log and the instance lock
 // are closed in that order. Any failure before the window opens
 // aborts startup with a clear error — the app never falls back to
 // writing data into %APPDATA% or %LOCALAPPDATA%.

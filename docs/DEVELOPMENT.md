@@ -112,7 +112,7 @@ cd ..
 
 ## 7. CI
 
-CI 在 GitHub Actions 的 `windows-latest` 上运行（job `build-windows`），包含 18 个步骤：
+CI 在 GitHub Actions 的 `windows-latest` 上运行（job `build-windows`），包含 19 个步骤：
 
 1. Check out repository
 2. Set up Go 1.26.10
@@ -127,11 +127,12 @@ CI 在 GitHub Actions 的 `windows-latest` 上运行（job `build-windows`），
 11. 前端生产构建
 12. `go vet`
 13. `go test -race ./...`（含 `internal/archcheck` 架构与前端守卫）
-14. Go 短时 Fuzz 检查（5 个 `Fuzz*` 目标，均以 `-fuzztime=3000x -parallel=1` 运行）
-15. Go Benchmark 冒烟检查（`-benchtime=50ms`）
-16. 从 `build/appicon.png` 生成 `build/windows/icon.ico`
-17. `wails3 build`（Windows x64）
-18. 上传产物 `DeBrowser-windows-amd64`
+14. Real Mihomo core end-to-end test（`TestProxyCoreEndToEnd`）
+15. Go 短时 Fuzz 检查（5 个 `Fuzz*` 目标，均以 `-fuzztime=3000x -parallel=1` 运行）
+16. Go Benchmark 冒烟检查（`-benchtime=50ms`）
+17. 从 `build/appicon.png` 生成 `build/windows/icon.ico`
+18. `wails3 build`（Windows x64）
+19. 上传产物 `DeBrowser-windows-amd64`
 
 触发条件：全部分支推送（`branches: ["**"]`）、所有 Pull Request，以及手动触发（`workflow_dispatch`）；非 `main` 分支按分支自动取消旧排队运行。
 
