@@ -311,7 +311,8 @@ export default function InstancesPage() {
     }
   };
 
-  const allSelected = displayInstances.length > 0 && displayInstances.every((i) => selectedIds.has(i.id));
+  const selectableInstances = displayInstances.filter((i) => !actingIds.has(i.id));
+  const allSelected = selectableInstances.length > 0 && selectableInstances.every((i) => selectedIds.has(i.id));
   const selectionSummary = summarizeBatchSelection(displayInstances, selectedIds, actingIds);
   const closeBatchCreate = () => { if (!batchCreateBusy) { setBatchCreate(null); setBatchCreateError(null); } };
 
@@ -355,7 +356,7 @@ export default function InstancesPage() {
         actingIds={actingIds}
         proxyBindings={proxyBindings}
         onToggleSelected={(id, checked) => setSelectedIds((p) => toggleSet(p, id, checked))}
-        onToggleSelectAll={(checked) => setSelectedIds(checked ? new Set(displayInstances.filter((i) => !actingIds.has(i.id)).map((i) => i.id)) : new Set())}
+        onToggleSelectAll={(checked) => setSelectedIds(checked ? new Set(selectableInstances.map((i) => i.id)) : new Set())}
         onRunAction={runAction}
         onEdit={openEdit}
         onDelete={(inst) => setPendingDelete({ instance: inst, withProfile: false })}

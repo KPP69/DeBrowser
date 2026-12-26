@@ -55,6 +55,7 @@ export default function InstanceTable({
   onDelete,
 }: InstanceTableProps) {
   const bindingMap = new Map(proxyBindings.map((b) => [b.instanceId, b]));
+  const hasSelectable = displayInstances.some((i) => !actingIds.has(i.id));
   return (
     <SurfaceCard padding="none" className="min-h-0 flex-1 overflow-auto">
       {loading ? (
@@ -77,7 +78,7 @@ export default function InstanceTable({
                   aria-label="全选"
                   className="h-4 w-4 accent-(--accent)"
                   checked={allSelected}
-                  disabled={batchBusy}
+                  disabled={batchBusy || !hasSelectable}
                   ref={(el) => { if (el) el.indeterminate = !allSelected && selectedIds.size > 0; }}
                   onChange={(e) => onToggleSelectAll(e.target.checked)}
                 />
