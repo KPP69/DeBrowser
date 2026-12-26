@@ -114,7 +114,7 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
               run={run}
             />
           ) : (
-            <SearchTab key={tab} mode={tab} busy={busy} run={run} />
+            <SearchTab key={tab} mode={tab} busy={busy} instanceCount={instances.length} run={run} />
           )}
         </div>
       </div>
@@ -325,7 +325,7 @@ function SyncBookmarksTab(props: {
   );
 }
 
-function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean; run: RunFn }) {
+function SearchTab({ mode, busy, instanceCount, run }: { mode: "edit" | "delete"; busy: boolean; instanceCount: number; run: RunFn }) {
   const [kind, setKind] = useState<SearchKind>("bookmark");
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState<BookmarkSearchResult | null>(null);
@@ -378,9 +378,10 @@ function SearchTab({ mode, busy, run }: { mode: "edit" | "delete"; busy: boolean
     return { ok: res.failedInstances + res.failedNodes === 0, message: `${summary}：${detail}`, notified: true };
   };
 
-  const impactedInstances = (search?.groups ?? [])
+  const rawImpacted = (search?.groups ?? [])
     .filter((g) => picked.has(g.key))
     .reduce((sum, g) => sum + g.instanceCount, 0);
+  const impactedInstances = instanceCount > 0 ? Math.min(instanceCount, rawImpacted) : rawImpacted;
 
   return (
     <div className="flex flex-col gap-3">

@@ -362,8 +362,8 @@ func (sess *syncSession) noteFollowerFailed(id, reason string) {
 }
 
 func (sess *syncSession) allFollowersFailed() bool {
-	sess.mu.Lock()
-	defer sess.mu.Unlock()
+	sess.followersMu.RLock()
+	defer sess.followersMu.RUnlock()
 	if len(sess.followers) == 0 {
 		return false
 	}

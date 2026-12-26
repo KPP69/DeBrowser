@@ -147,7 +147,6 @@ export default function SyncPage() {
           if (action === "start") setStarting(true);
           if (action === "stop") setStopping(true);
         },
-
         onFinally: () => {
           inFlightRef.current = Math.max(0, inFlightRef.current - 1);
           if (action === "start") setStarting(false);
