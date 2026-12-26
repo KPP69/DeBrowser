@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Search } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { BookmarkService } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { BookmarkNode } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
-import { runOperation } from "../lib/operations";
+import { newOperationId, recordOperationFeedback, runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard, toggleSet } from "../lib/seqGuard";
-import { notifyError, notifyWarning } from "../stores/useNotificationStore";
-import { buildTree, descendantIds, folderOptions, searchVisibleIds, selectionScope, siblingIds, visibleRows } from "./bookmarksLogic";
+import { notifyError, notifySuccess, notifyWarning } from "../stores/useNotificationStore";
+import { buildTree, descendantIds, folderOptions, libraryCounts, searchVisibleIds, selectionScope, siblingIds, visibleRows } from "./bookmarksLogic";
 import SyncDialog from "./BookmarksPageSync";
 import BookmarkTree from "../components/bookmarks/BookmarkTree";
 import { CreateBookmarkDialog, EditBookmarkDialog } from "../components/bookmarks/BookmarkDialogs";
@@ -71,14 +71,17 @@ export default function BookmarksPage() {
     const all = visibleRows(tree, searchSet ? new Set<string>() : collapsed);
     return searchSet ? all.filter((r) => searchSet.has(r.node.id)) : all;
   }, [tree, collapsed, searchSet]);
+  const counts = useMemo(() => libraryCounts(nodes), [nodes]);
   const scope = useMemo(() => selectionScope(nodes, selected), [nodes, selected]);
   const folders = useMemo(() => folderOptions(nodes), [nodes]);
   const editExcludedFolderIds = useMemo(() => (editNode ? descendantIds(nodes, editNode.id) : null), [nodes, editNode]);
+  const blockedDropIds = useMemo(() => (dragId ? descendantIds(nodes, dragId) : null), [nodes, dragId]);
 
   const onDropRow = async (target: { id: string; kind: string; name: string; parentId?: string | null }, position: "before" | "into" | "after") => {
     const dragged = nodes.find((n) => n.id === dragId);
+    const blocked = dragId ? descendantIds(nodes, dragId) : null;
     setDragId(null);
-    if (!dragged || dragged.id === target.id) return;
+    if (!dragged || dragged.id === target.id || blocked?.has(target.id)) return;
     await run("drag", "拖动调整", async (opId) => {
       if (position === "into" && target.kind === "folder") {
         await BookmarkService.UpdateLibraryNode(opId, { id: dragged.id, name: dragged.name, url: dragged.url, parentId: target.id });
@@ -128,9 +131,29 @@ export default function BookmarksPage() {
         <SurfaceCard padding="none" className="flex min-w-0 flex-1 flex-col">
           <header className="flex items-center gap-2 border-b border-(--border) px-3 py-2">
             <h3 className="text-sm font-semibold">书签列表</h3>
+            {nodes.length > 0 && (
+              <span className="text-xs tabular-nums text-(--text-faint)">
+                书签 {counts.bookmarks} · 文件夹 {counts.folders}
+              </span>
+            )}
             <label className="ml-auto flex items-center gap-1.5 rounded-md border border-(--border) bg-(--input-bg) px-2 py-1">
               <Search size={13} className="shrink-0 text-(--text-faint)" />
-              <input className="w-36 bg-transparent text-xs text-(--text-main) outline-none placeholder:text-(--text-faint)" placeholder="搜索书签" value={libQuery} onChange={(e) => setLibQuery(e.target.value)} />
+              <input
+                className="w-36 bg-transparent text-xs text-(--text-main) outline-none placeholder:text-(--text-faint)"
+                placeholder="搜索书签"
+                value={libQuery}
+                onChange={(e) => setLibQuery(e.target.value)}
+              />
+              {libQuery && (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  className="shrink-0 text-(--text-faint) hover:text-(--text-main)"
+                  onClick={() => setLibQuery("")}
+                >
+                  <X size={12} />
+                </button>
+              )}
             </label>
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto p-1">
@@ -152,10 +175,13 @@ export default function BookmarksPage() {
                 collapsed={collapsed}
                 editMode={editMode}
                 busy={busy !== null}
+                dragId={dragId}
+                blockedDropIds={blockedDropIds}
                 onToggleSelect={(id) => { setDeleteArmed(false); setSelected((p) => toggleSet(p, id)); }}
                 onToggleCollapse={(id) => setCollapsed((p) => toggleSet(p, id))}
                 onEdit={(id) => { const full = nodes.find((n) => n.id === id); if (full) setEditNode(full); }}
                 onDragStart={setDragId}
+                onDragEnd={() => setDragId(null)}
                 onDrop={(target, pos) => void onDropRow(target, pos)}
               />
             )}
@@ -169,12 +195,22 @@ export default function BookmarksPage() {
           busy={busy !== null}
           onClose={() => setCreateOpen(false)}
           onSubmit={async (input) => {
-            await run("create", "新建书签资源", async (opId) => {
+            setBusy("create");
+            const opId = newOperationId();
+            try {
               await BookmarkService.CreateLibraryNode(opId, input);
+              const msg = input.kind === "folder" ? "文件夹已创建" : "书签已创建";
+              notifySuccess(msg, { operationId: opId });
+              recordOperationFeedback(opId, true, msg, "书签管理", "新建书签资源");
               setCreateOpen(false);
               await reload();
-              return input.kind === "folder" ? "文件夹已创建" : "书签已创建";
-            });
+            } catch (e) {
+              const message = errText(e);
+              recordOperationFeedback(opId, false, `新建书签资源失败：${message}`, "书签管理", "新建书签资源");
+              throw new Error(message);
+            } finally {
+              setBusy(null);
+            }
           }}
         />
       )}
@@ -186,12 +222,21 @@ export default function BookmarksPage() {
           busy={busy !== null}
           onClose={() => setEditNode(null)}
           onSubmit={async (input) => {
-            await run("edit", "编辑书签资源", async (opId) => {
+            setBusy("edit");
+            const opId = newOperationId();
+            try {
               await BookmarkService.UpdateLibraryNode(opId, input);
+              notifySuccess("已保存", { operationId: opId });
+              recordOperationFeedback(opId, true, "已保存", "书签管理", "编辑书签资源");
               setEditNode(null);
               await reload();
-              return "已保存";
-            });
+            } catch (e) {
+              const message = errText(e);
+              recordOperationFeedback(opId, false, `编辑书签资源失败：${message}`, "书签管理", "编辑书签资源");
+              throw new Error(message);
+            } finally {
+              setBusy(null);
+            }
           }}
         />
       )}

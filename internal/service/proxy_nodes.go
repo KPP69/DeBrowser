@@ -185,8 +185,9 @@ func (s *ProxyService) testNodes(nodeIDs []string) ([]NodeTestResultView, error)
 		s.mu.Unlock()
 		return nil, err
 	}
-	running, delay := s.coreRunningLocked(), s.delayNode
+	probeMgr, probeCl, delay := s.manager, s.client(), s.delayNode
 	s.mu.Unlock()
+	running := probeCoreVersion(probeMgr, probeCl)
 	if !running {
 		return nil, fmt.Errorf("代理核心未启动，无法测速。请先启动代理核心")
 	}

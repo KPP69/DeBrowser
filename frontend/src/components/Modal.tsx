@@ -185,7 +185,7 @@ export function ModalFooter({
       <Button variant="secondary" size="md" data-autofocus={autoFocusCancel ? "" : undefined} disabled={cancelDisabled} onClick={onCancel}>
         {cancelLabel}
       </Button>
-      <Button variant={danger ? "danger" : "primary"} size="md" disabled={submitDisabled} onClick={onSubmit}>
+      <Button variant={danger ? "danger" : "primary"} size="md" loading={busy} disabled={submitDisabled} onClick={onSubmit}>
         {submitLabel}
       </Button>
     </>

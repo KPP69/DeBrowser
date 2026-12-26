@@ -203,12 +203,23 @@ func planArrange(current winmgr.Placement, currentScreen, target winmgr.Rect) (*
 // starting the 300ms poll loop, so pre-existing layout is not mistaken for a
 // change and stacked onto followers.
 func (s *SyncService) startMirror(sess *syncSession) {
+	if sess.isTornDown() {
+		return
+	}
 	masterHWND, _, err := s.resolveWindow(sess.masterID)
 	if err != nil || masterHWND == 0 {
+		sess.mu.Lock()
+		sess.mirrorWarning = "未找到主控窗口，窗口位置与大小暂不同步"
+		sess.mu.Unlock()
+		s.notifyStateChange()
 		return
 	}
 	pl, scr, err := s.geometryOf(masterHWND)
 	if err != nil {
+		sess.mu.Lock()
+		sess.mirrorWarning = "无法读取主控窗口位置，窗口位置与大小暂不同步"
+		sess.mu.Unlock()
+		s.notifyStateChange()
 		return
 	}
 	sess.mu.Lock()
@@ -216,10 +227,19 @@ func (s *SyncService) startMirror(sess *syncSession) {
 	sess.lastMasterScr = &scr
 	sess.masterHWND = masterHWND
 	sess.mu.Unlock()
+	missingFollowers := 0
 	for id := range sess.followersSnapshot() {
 		if hwnd, _, err := s.resolveWindow(id); err == nil && hwnd != 0 {
 			sess.followerHWNDs[id] = hwnd
+		} else {
+			missingFollowers++
 		}
+	}
+	if missingFollowers > 0 {
+		sess.mu.Lock()
+		sess.mirrorWarning = fmt.Sprintf("有 %d 个跟随窗口暂未就绪，窗口大小同步将自动跳过", missingFollowers)
+		sess.mu.Unlock()
+		s.notifyStateChange()
 	}
 	lifecycle.SafeGo(nil, "sync.mirrorLoop", func() {
 		tick := time.NewTicker(300 * time.Millisecond)

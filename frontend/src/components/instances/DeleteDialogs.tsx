@@ -45,14 +45,16 @@ export default function DeleteDialogs({
         count={1}
         countLabel="个实例"
         details={
-          pendingDelete && !pendingDelete.withProfile ? (
+          pendingDelete ? (
             <button
               type="button"
               disabled={busy}
               onClick={onToggleWithProfile}
-              className="mt-3 text-sm text-(--danger) underline underline-offset-2 disabled:opacity-40 disabled:cursor-not-allowed"
+              className={`mt-3 text-sm underline underline-offset-2 disabled:opacity-40 disabled:cursor-not-allowed ${
+                pendingDelete.withProfile ? "text-(--text-dim)" : "text-(--danger)"
+              }`}
             >
-              改为同时删除实例文件
+              {pendingDelete.withProfile ? "改回仅删除实例（保留文件）" : "改为同时删除实例文件"}
             </button>
           ) : undefined
         }

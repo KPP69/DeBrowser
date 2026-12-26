@@ -18,12 +18,10 @@ export interface BatchCreateDialogProps {
   kernelOptions: { id: string; label: string }[];
   browsersLoaded: boolean;
   busy: boolean;
+  progressLabel?: string | null;
   error: string | null;
   maxCount: number;
   onClose: () => void;
-  // onCancel is the footer 取消 button: unlike onClose (Esc /
-  // backdrop, blocked while busy), the original dialog let the
-  // footer button close unconditionally.
   onCancel: () => void;
   onSubmit: () => void;
 }
@@ -34,6 +32,7 @@ export default function BatchCreateDialog({
   kernelOptions,
   browsersLoaded,
   busy,
+  progressLabel,
   error,
   maxCount,
   onClose,
@@ -98,7 +97,7 @@ export default function BatchCreateDialog({
         {error && <p className="text-sm text-(--danger)">{error}</p>}
       </div>
       <div className="mt-5 flex justify-end gap-2">
-        <ModalFooter busy={busy} submitLabel="创建" onCancel={onCancel} onSubmit={onSubmit} />
+        <ModalFooter busy={busy} submitLabel={progressLabel || "创建"} onCancel={onCancel} onSubmit={onSubmit} />
       </div>
     </Dialog>
   );

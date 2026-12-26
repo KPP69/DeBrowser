@@ -82,7 +82,15 @@ export default function KernelsPage() {
           size="md"
           loading={busy === "add-manual"}
           disabled={busy != null}
-          onClick={() => void run("add-manual", "browser.add_manual", async (opId) => `已添加浏览器：${(await BrowserService.AddBrowserManually(opId)).name}`)}
+          onClick={() =>
+            void run("add-manual", "browser.add_manual", async (opId) => {
+              const existingIds = new Set(browsers.map((b) => b.id));
+              const added = await BrowserService.AddBrowserManually(opId);
+              return existingIds.has(added.id)
+                ? `该内核已存在，无需重复添加：${added.name}`
+                : `已添加浏览器：${added.name}`;
+            })
+          }
         >
           {busy !== "add-manual" && <Plus size={14} />}
           添加内核
@@ -114,7 +122,14 @@ export default function KernelsPage() {
           <ul className="divide-y divide-(--border)">
             {browsers.map((b) => (
               <li key={b.id} className="flex flex-col gap-2 px-4 py-3 hover:bg-(--hover-bg)">
-                <span className="text-sm font-medium">{b.name}</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium">{b.name}</span>
+                  {(b.instanceCount ?? 0) > 0 && (
+                    <span className="rounded bg-(--muted-bg) px-1.5 py-0.5 text-xs text-(--text-dim)">
+                      正被 {b.instanceCount} 个实例使用
+                    </span>
+                  )}
+                </div>
                 <span className="break-all font-mono text-xs text-(--text-faint)" title={b.executablePath}>{b.executablePath}</span>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
@@ -130,7 +145,8 @@ export default function KernelsPage() {
                   <Button
                     variant="soft-danger"
                     size="sm"
-                    disabled={busy != null}
+                    disabled={busy != null || (b.instanceCount ?? 0) > 0}
+                    title={(b.instanceCount ?? 0) > 0 ? `正被 ${b.instanceCount} 个实例使用，请先修改对应实例的内核关联` : "移除登记"}
                     onClick={() => setPendingRemove(b)}
                   >
                     <Trash2 size={13} aria-hidden="true" /> 移除登记

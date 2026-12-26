@@ -16,6 +16,8 @@ const CREATE_TAB_OPTIONS: readonly SegmentedOption<BookmarkDialogTab>[] = [
   { value: "folder", label: "文件夹" },
 ];
 
+const HTTP_URL_RE = /^https?:\/\/\S+/i;
+
 function BookmarkFormModal(props: {
   header: ReactNode;
   isBookmark: boolean;
@@ -38,13 +40,25 @@ function BookmarkFormModal(props: {
 
   useEffect(() => { setError(null); }, [props.isBookmark]);
 
+  const handleClose = () => {
+    if (!props.busy) props.onClose();
+  };
+
   const submit = async () => {
     if (props.busy) return;
-    if (!name.trim()) { setError("请填写名称。"); return; }
-    if (props.isBookmark && !url.trim()) { setError("请填写网址。"); return; }
+    const trimmedName = name.trim();
+    if (!trimmedName) { setError("请填写名称。"); return; }
+    const trimmedUrl = url.trim();
+    if (props.isBookmark) {
+      if (!trimmedUrl) { setError("请填写网址。"); return; }
+      if (!HTTP_URL_RE.test(trimmedUrl)) {
+        setError("请输入以 http:// 或 https:// 开头的有效网址。");
+        return;
+      }
+    }
     setError(null);
     try {
-      await props.onValidSubmit({ name: name.trim(), url: props.isBookmark ? url.trim() : "", parentId: parentId || null });
+      await props.onValidSubmit({ name: trimmedName, url: props.isBookmark ? trimmedUrl : "", parentId: parentId || null });
     } catch (e) {
       setError(errText(e));
     }
@@ -55,25 +69,42 @@ function BookmarkFormModal(props: {
       open
       title=""
       hideTitle
-      onClose={props.onClose}
+      onClose={handleClose}
       onSubmit={() => void submit()}
-      footer={<ModalFooter cancelDisabled={false} submitDisabled={props.busy} submitLabel="保存" onCancel={props.onClose} onSubmit={() => void submit()} />}
+      footer={<ModalFooter busy={props.busy} submitLabel="保存" onCancel={handleClose} onSubmit={() => void submit()} />}
     >
       {props.header}
       <div className="mt-3 flex flex-col gap-3">
         <label className="flex flex-col gap-1 text-sm">
           名称
-          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder={props.namePlaceholder} />
+          <input
+            className={inputCls}
+            value={name}
+            disabled={props.busy}
+            onChange={(e) => { setName(e.target.value); setError(null); }}
+            placeholder={props.namePlaceholder}
+          />
         </label>
         {props.isBookmark && (
           <label className="flex flex-col gap-1 text-sm">
             网址
-            <input className={inputCls} value={url} onChange={(e) => setUrl(e.target.value)} placeholder={props.urlPlaceholder} />
+            <input
+              className={inputCls}
+              value={url}
+              disabled={props.busy}
+              onChange={(e) => { setUrl(e.target.value); setError(null); }}
+              placeholder={props.urlPlaceholder}
+            />
           </label>
         )}
         <label className="flex flex-col gap-1 text-sm">
           {props.folderLabel}
-          <select className={inputCls} value={parentId} onChange={(e) => setParentId(e.target.value)}>
+          <select
+            className={inputCls}
+            value={parentId}
+            disabled={props.busy}
+            onChange={(e) => { setParentId(e.target.value); setError(null); }}
+          >
             <option value="">根目录</option>
             {props.folders.map((f) => <option key={f.id} value={f.id}>{"　".repeat(f.depth)}{f.name}</option>)}
           </select>
@@ -103,7 +134,8 @@ export function CreateBookmarkDialog(props: {
             className="ml-auto"
             options={CREATE_TAB_OPTIONS}
             value={tab}
-            onChange={setTab}
+            disabled={props.busy}
+            onChange={(next) => { if (!props.busy) setTab(next); }}
           />
         </div>
       }

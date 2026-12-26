@@ -109,12 +109,14 @@ test("KernelsPage renders registered kernels with name/version and executable pa
       name: "Google Chrome 131.0.6778.86",
       executablePath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
       source: "manual",
+      instanceCount: 0,
     },
     {
       id: "edge-130",
       name: "Microsoft Edge 130.0",
       executablePath: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
       source: "manual",
+      instanceCount: 0,
     },
   ];
 
@@ -213,6 +215,7 @@ test("KernelsPage supports adding, updating path, and removing a kernel registra
         name: "Chromium 132",
         executablePath: "/opt/chromium/chrome",
         source: "manual",
+      instanceCount: 0,
       };
       browsers = [added];
       return added;
@@ -224,6 +227,7 @@ test("KernelsPage supports adding, updating path, and removing a kernel registra
         name: "Chromium 132",
         executablePath: "/opt/chromium-new/chrome",
         source: "manual",
+      instanceCount: 0,
       };
       browsers = browsers.map((b) => (b.id === id ? updated : b));
       return updated;
@@ -297,6 +301,7 @@ test("KernelsPage surfaces error toast when removing a referenced kernel fails a
     name: "Chrome Stable",
     executablePath: "/usr/bin/google-chrome",
     source: "manual",
+      instanceCount: 0,
   };
 
   handler = (methodID) => {

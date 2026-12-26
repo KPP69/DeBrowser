@@ -36,6 +36,7 @@ type BrowserView struct {
 	Name           string `json:"name"`
 	ExecutablePath string `json:"executablePath"`
 	Source         string `json:"source"` // always "manual"
+	InstanceCount  int    `json:"instanceCount"`
 }
 
 // NewBrowserService builds the service.
@@ -174,7 +175,11 @@ func (s *BrowserService) ListBrowsers() ([]BrowserView, error) {
 	}
 	out := make([]BrowserView, 0, len(bs))
 	for _, b := range bs {
-		out = append(out, manualBrowserView(b))
+		v := manualBrowserView(b)
+		if n, cerr := s.store.CountInstancesByKernelID(ctx, b.ID); cerr == nil {
+			v.InstanceCount = n
+		}
+		out = append(out, v)
 	}
 	return out, nil
 }

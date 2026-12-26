@@ -1,8 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
 import {
-  TOAST_DURATION_MS,
   itemCounts,
+  toastDurationMs,
   type AppNotification,
   type NotificationKind,
 } from "../../lib/notifications";
@@ -32,15 +32,32 @@ const TOAST_TONE_CLS: Record<NotificationKind, string> = {
 };
 
 /**
- * 为队列中的每条活跃提示维持独立的 3000ms 自动关闭定时器，
- * 即使当前只渲染最新一条，后台排队项也会按原有 FIFO 语义按时过期。
+ * 为队列中的每条活跃提示维持独立的自动关闭定时器：
+ * 错误/警告停留 7000ms，成功/信息停留 3000ms；鼠标悬停在顶栏提示条上时暂停倒计时。
  */
-function ToastTimer({ id }: { id: number }) {
+function ToastTimer({ id, kind, paused }: { id: number; kind: NotificationKind; paused: boolean }) {
   const dismissToast = useNotificationStore((s) => s.dismissToast);
+  const remainingRef = useRef<number>(toastDurationMs(kind));
+  const startedAtRef = useRef<number>(0);
+
   useEffect(() => {
-    const t = setTimeout(() => dismissToast(id), TOAST_DURATION_MS);
-    return () => clearTimeout(t);
-  }, [id, dismissToast]);
+    if (paused) return;
+    if (remainingRef.current <= 0) {
+      dismissToast(id);
+      return;
+    }
+    startedAtRef.current = Date.now();
+    const t = setTimeout(() => {
+      remainingRef.current = 0;
+      dismissToast(id);
+    }, remainingRef.current);
+    return () => {
+      clearTimeout(t);
+      const elapsed = Date.now() - startedAtRef.current;
+      remainingRef.current = Math.max(0, remainingRef.current - elapsed);
+    };
+  }, [id, paused, dismissToast]);
+
   return null;
 }
 
@@ -53,6 +70,11 @@ export default function NotificationToasts() {
   const toasts = useNotificationStore((s) => s.toasts);
   const dismissToast = useNotificationStore((s) => s.dismissToast);
   const setCenterOpen = useNotificationStore((s) => s.setCenterOpen);
+  const [hovered, setHovered] = useState(false);
+
+  useEffect(() => {
+    if (toasts.length === 0) setHovered(false);
+  }, [toasts.length]);
 
   if (toasts.length === 0) return null;
 
@@ -66,12 +88,14 @@ export default function NotificationToasts() {
   return (
     <>
       {toasts.map((record) => (
-        <ToastTimer key={record.id} id={record.id} />
+        <ToastTimer key={record.id} id={record.id} kind={record.kind} paused={hovered} />
       ))}
       <div
         key={latest.id}
         role="status"
         className={`notification-toast inline-flex h-9 max-w-[520px] min-w-0 cursor-pointer items-center gap-2 rounded-md border px-2.5 text-sm transition-colors ${TOAST_TONE_CLS[latest.kind]}`}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
         onClick={() => setCenterOpen(true)}
         title={fullTitle}
       >

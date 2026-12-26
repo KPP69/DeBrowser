@@ -18,7 +18,7 @@ import { InstanceStatus, type Instance } from "../../bindings/github.com/KPP69/D
 import type { BrowserView } from "../../bindings/github.com/KPP69/DeBrowser/internal/service/models.ts";
 
 const browsers: BrowserView[] = [
-  { id: "k1", name: "Chrome", executablePath: "C:\\Chrome\\chrome.exe", source: "manual" },
+  { id: "k1", name: "Chrome", executablePath: "C:\\Chrome\\chrome.exe", source: "manual", instanceCount: 0 },
 ];
 
 function fakeInstance(over: Partial<Instance> & { id: string; name: string }): Instance {

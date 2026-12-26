@@ -57,7 +57,7 @@ export default function InstancesPage() {
   const [formInitial, setFormInitial] = useState<FormState>(EMPTY_FORM);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete>(null);
   const [busy, setBusy] = useState(false);
-  const [actingId, setActingId] = useState<string | null>(null);
+  const [actingIds, setActingIds] = useState<Set<string>>(() => new Set());
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{ verb: string; done: number; total: number; current: string } | null>(null);
@@ -65,6 +65,7 @@ export default function InstancesPage() {
   const [batchCreate, setBatchCreate] = useState<BatchCreateState | null>(null);
   const [batchCreateError, setBatchCreateError] = useState<string | null>(null);
   const [batchCreateBusy, setBatchCreateBusy] = useState(false);
+  const [batchCreateProgress, setBatchCreateProgress] = useState<string | null>(null);
   const picker = useProfilePicker(formOpen);
 
   useEffect(() => {
@@ -82,7 +83,10 @@ export default function InstancesPage() {
 
   const openCreate = () => {
     setEditing(null);
-    setFormInitial(EMPTY_FORM);
+    setFormInitial({
+      ...EMPTY_FORM,
+      browserId: browsersLoaded && browsers.length === 1 ? browsers[0].id : "",
+    });
     setFormOpen(true);
     picker.setProfileNote(null);
   };
@@ -106,6 +110,7 @@ export default function InstancesPage() {
     const opId = newOperationId();
     const action = values.id ? "instance.update" : "instance.create";
     try {
+      const trimmedName = values.name.trim();
       let savedId = "";
       if (values.id && editing) {
         const curFolder = profileFolderOf(editing);
@@ -117,18 +122,18 @@ export default function InstancesPage() {
               : "";
         await InstanceService.UpdateInstance(opId, {
           id: values.id,
-          name: values.name.trim(),
+          name: trimmedName,
           browserId: values.browserId,
           sortOrder: editing.sortOrder,
           profileAction,
           profileName: profileAction ? values.profileName : "",
         });
-        notifySuccess(`实例已更新：${values.name}`, { operationId: opId });
-        recordOperationFeedback(opId, true, `实例已更新：${values.name}`, "浏览器实例", action);
+        notifySuccess(`实例已更新：${trimmedName}`, { operationId: opId });
+        recordOperationFeedback(opId, true, `实例已更新：${trimmedName}`, "浏览器实例", action);
         savedId = values.id;
       } else {
         const created = await InstanceService.CreateInstance(opId, {
-          name: values.name.trim(),
+          name: trimmedName,
           browserId: values.browserId,
           profileMode: values.profileMode,
           profileName: values.profileMode === "default" ? "" : values.profileName,
@@ -143,7 +148,7 @@ export default function InstancesPage() {
         try {
           if (values.proxyNodeId === "") await ProxyService.ClearBinding(bindOpId, savedId);
           else await ProxyService.SetBinding(bindOpId, savedId, values.proxyNodeId);
-          recordOperationFeedback(bindOpId, true, `实例代理已更新：${values.name}`, "代理", "proxy.binding_set");
+          recordOperationFeedback(bindOpId, true, `实例代理已更新：${trimmedName}`, "代理", "proxy.binding_set");
         } catch (bindErr) {
           const message = errText(bindErr);
           notifyError(`实例已保存，但代理设置失败：${message}`, { operationId: bindOpId, important: true });
@@ -168,9 +173,9 @@ export default function InstancesPage() {
         module: "浏览器实例",
         action: kind === "start" ? "instance.start" : "instance.stop",
         errorPrefix: `${kind === "start" ? "启动" : "关闭"}实例失败：`,
-        onStart: () => setActingId(inst.id),
+        onStart: () => setActingIds((prev) => toggleSet(prev, inst.id, true)),
         onFinally: async () => {
-          setActingId(null);
+          setActingIds((prev) => toggleSet(prev, inst.id, false));
           await refreshInstances();
         },
       },
@@ -264,7 +269,9 @@ export default function InstancesPage() {
       setBatchCreateError("请选择实例内核。");
       return;
     }
+    setBatchCreateError(null);
     setBatchCreateBusy(true);
+    setBatchCreateProgress("准备中…");
     try {
       const fresh = await InstanceService.ListInstances();
       const plan = planBatchCreate(batchCreate.prefix, Number(batchCreate.count), new Set((fresh ?? []).map((i) => i.name)));
@@ -274,7 +281,9 @@ export default function InstancesPage() {
       }
       const okNames: string[] = [];
       const failed: { name: string; reason: string }[] = [];
-      for (const name of plan.names) {
+      for (let i = 0; i < plan.names.length; i++) {
+        const name = plan.names[i];
+        setBatchCreateProgress(`创建中 (${i + 1}/${plan.names.length})…`);
         const opId = newOperationId();
         try {
           const created = await InstanceService.CreateInstance(opId, {
@@ -297,13 +306,14 @@ export default function InstancesPage() {
     } catch (err) {
       setBatchCreateError(errText(err));
     } finally {
+      setBatchCreateProgress(null);
       setBatchCreateBusy(false);
     }
   };
 
   const allSelected = displayInstances.length > 0 && displayInstances.every((i) => selectedIds.has(i.id));
   const selectionSummary = summarizeBatchSelection(displayInstances, selectedIds);
-  const closeBatchCreate = () => { if (!batchCreateBusy) setBatchCreate(null); };
+  const closeBatchCreate = () => { if (!batchCreateBusy) { setBatchCreate(null); setBatchCreateError(null); } };
 
   return (
     <PageShell variant="standard">
@@ -314,7 +324,7 @@ export default function InstancesPage() {
         pollPaused={pollPaused}
         onCreate={openCreate}
         onOpenBatchCreate={() => {
-          setBatchCreate({ prefix: "", count: "1", browserId: "" });
+          setBatchCreate({ prefix: "", count: "1", browserId: browsersLoaded && browsers.length === 1 ? browsers[0].id : "" });
           setBatchCreateError(null);
         }}
         onRunBatch={runBatch}
@@ -342,7 +352,7 @@ export default function InstancesPage() {
         allSelected={allSelected}
         batchBusy={batchBusy}
         browsersLoaded={browsersLoaded}
-        actingId={actingId}
+        actingIds={actingIds}
         proxyBindings={proxyBindings}
         onToggleSelected={(id, checked) => setSelectedIds((p) => toggleSet(p, id, checked))}
         onToggleSelectAll={(checked) => setSelectedIds(checked ? new Set(displayInstances.map((i) => i.id)) : new Set())}
@@ -389,7 +399,7 @@ export default function InstancesPage() {
 
       <DeleteDialogs
         pendingDelete={pendingDelete}
-        onToggleWithProfile={() => { if (pendingDelete) setPendingDelete({ ...pendingDelete, withProfile: true }); }}
+        onToggleWithProfile={() => { if (pendingDelete) setPendingDelete({ ...pendingDelete, withProfile: !pendingDelete.withProfile }); }}
         onConfirmSingle={() => void confirmDelete()}
         onCancelSingle={() => setPendingDelete(null)}
         busy={busy}
@@ -404,10 +414,11 @@ export default function InstancesPage() {
 
       <BatchCreateDialog
         batchCreate={batchCreate}
-        onChange={setBatchCreate}
+        onChange={(next) => { setBatchCreate(next); setBatchCreateError(null); }}
         kernelOptions={browsers.map((b) => ({ id: b.id, label: kernelLabels.get(b.id) ?? b.name }))}
         browsersLoaded={browsersLoaded}
         busy={batchCreateBusy}
+        progressLabel={batchCreateProgress}
         error={batchCreateError}
         maxCount={MAX_BATCH_CREATE}
         onClose={closeBatchCreate}

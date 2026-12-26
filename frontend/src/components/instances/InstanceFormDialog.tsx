@@ -72,6 +72,7 @@ export default function InstanceFormDialog({
   const [profileName, setProfileName] = useState(initial.profileName);
   const [proxyNodeId, setProxyNodeId] = useState(initial.proxyNodeId);
   const [error, setError] = useState<string | null>(null);
+  const [nameTouched, setNameTouched] = useState(false);
 
   useEffect(() => {
     if (appliedProfileName !== null) {
@@ -85,6 +86,7 @@ export default function InstanceFormDialog({
 
   const submit = async () => {
     if (busy) return;
+    setNameTouched(true);
     const err = !name.trim()
       ? "实例名称不能为空。"
       : !browsersLoaded
@@ -93,9 +95,13 @@ export default function InstanceFormDialog({
           ? "请选择实例内核。"
           : !editing && profileMode === "existing" && !profileName
             ? "请选择实例文件。"
-            : editing && profileMode === "swap" && !profileName
-              ? "请选择要更换的实例文件。"
-              : null;
+            : !editing && profileMode === "custom" && !profileName.trim()
+              ? "请输入自定义实例文件夹名称。"
+              : editing && profileMode === "swap" && !profileName
+                ? "请选择要更换的实例文件。"
+                : editing && profileMode === "rename" && !profileName.trim()
+                  ? "实例文件夹名称不能为空。"
+                  : null;
     if (err) {
       setError(err);
       return;
@@ -120,12 +126,12 @@ export default function InstanceFormDialog({
       <div className="mt-4 space-y-3">
         <div>
           <label className={labelCls}>实例名称</label>
-          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：工作号" />
-          {!name.trim() && <p className="mt-1 text-xs text-(--danger)">实例名称不能为空</p>}
+          <input className={inputCls} value={name} onChange={(e) => { setName(e.target.value); setNameTouched(true); setError(null); }} onBlur={() => setNameTouched(true)} placeholder="例如：工作号" />
+          {nameTouched && !name.trim() && <p className="mt-1 text-xs text-(--danger)">实例名称不能为空</p>}
         </div>
         <div>
           <label className={labelCls}>实例内核{editing ? "" : "（必选）"}</label>
-          <select className={inputCls} value={browserId} disabled={!browsersLoaded || editingRunning} onChange={(e) => setBrowserId(e.target.value)}>
+          <select className={inputCls} value={browserId} disabled={!browsersLoaded || editingRunning} onChange={(e) => { setBrowserId(e.target.value); setError(null); }}>
             <option value="">{editing ? "不选择内核" : "请选择内核"}</option>
             {browsers.map((b) => <option key={b.id} value={b.id}>{kernelLabels.get(b.id) ?? b.name}</option>)}
           </select>
@@ -168,14 +174,14 @@ export default function InstanceFormDialog({
           profileName={profileName}
           pickerBusy={pickerBusy}
           profileNote={profileNote}
-          onModeChange={(mode, nextName) => { setProfileMode(mode); setProfileName(nextName); onClearProfileNote(); }}
-          onProfileNameChange={setProfileName}
+          onModeChange={(mode, nextName) => { setProfileMode(mode); setProfileName(nextName); setError(null); onClearProfileNote(); }}
+          onProfileNameChange={(v) => { setProfileName(v); setError(null); }}
           onOpenProfilePicker={onOpenProfilePicker}
         />
         {error && <p className="text-sm text-(--danger)">{error}</p>}
       </div>
       <div className="mt-5 flex justify-end gap-2">
-        <ModalFooter cancelDisabled={false} submitDisabled={busy} submitLabel="保存" onCancel={onCancel} onSubmit={() => void submit()} />
+        <ModalFooter busy={busy} submitLabel={busy ? "保存中…" : "保存"} onCancel={onCancel} onSubmit={() => void submit()} />
       </div>
     </Dialog>
   );

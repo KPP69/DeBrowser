@@ -17,7 +17,7 @@ import { Button, ErrorState, SegmentedControl, type SegmentedOption } from "../c
 import SyncGateDialog from "../components/bookmarks/SyncGateDialog";
 import { notify, notifyError, notifyWarning } from "../stores/useNotificationStore";
 import { classifyApplyResult, classifySyncResult } from "../lib/operationResult";
-import type { NotificationItem } from "../lib/notifications";
+import type { NotificationItem, NotificationKind } from "../lib/notifications";
 import { buildTree, checkSelectedSyncInstances, visibleRows, type InstanceStatusLike } from "./bookmarksLogic";
 
 type SyncTab = "bookmarks" | "edit" | "delete";
@@ -38,6 +38,13 @@ const SYNC_SUMMARY: Record<string, string> = {
   warning: "书签同步部分完成",
   error: "书签同步失败",
   info: "书签同步未执行（全部跳过）",
+};
+
+const RESULT_TONE_CLS: Record<NotificationKind, string> = {
+  success: "text-(--ok)",
+  warning: "text-(--warn)",
+  error: "text-(--danger)",
+  info: "text-(--text-dim)",
 };
 
 // 同步弹窗：书签分发 + 跨实例聚合编辑/删除（只查已确认停止且可读的实例，不暴露实例明细）。
@@ -139,6 +146,7 @@ function SyncBookmarksTab(props: {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [instSelected, setInstSelected] = useState<ReadonlySet<string>>(new Set());
   const [instQuery, setInstQuery] = useState("");
+  const [lastResult, setLastResult] = useState<{ kind: NotificationKind; summary: string; detail: string } | null>(null);
   const [syncGate, setSyncGate] = useState<{ stage: "confirm" | "closing"; running: InstanceStatusLike[] } | null>(null);
   const closingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -164,12 +172,14 @@ function SyncBookmarksTab(props: {
       const detail =
         `成功 ${res.successInstances} 个实例 · 失败 ${res.failedInstances} · 跳过 ${res.skippedInstances}；` +
         `新增书签 ${res.addedBookmarks} · 跳过 ${res.skippedBookmarks} · 失败 ${res.failedBookmarks}`;
+      if (mountedRef.current) setLastResult({ kind, summary, detail });
       notify(kind, summary, { detail, items, operationId: opId, important: true });
       return { ok: res.failedInstances + res.failedBookmarks === 0, message: `${summary}：${detail}`, notified: true };
     });
 
   const handleStartSync = async () => {
     if (props.busy || checking) return;
+    setLastResult(null);
     onCheckingChange(true);
     try {
       const fresh = (await InstanceService.ListInstances()) ?? [];
@@ -252,7 +262,22 @@ function SyncBookmarksTab(props: {
             选择实例
             <label className="ml-auto flex items-center gap-1 rounded-md border border-(--border) bg-(--input-bg) px-1.5 py-0.5 font-normal">
               <Search size={12} className="shrink-0 text-(--text-faint)" />
-              <input className="w-20 bg-transparent text-xs text-(--text-main) outline-none placeholder:text-(--text-faint)" placeholder="搜索" value={instQuery} onChange={(e) => setInstQuery(e.target.value)} />
+              <input
+                className="w-20 bg-transparent text-xs text-(--text-main) outline-none placeholder:text-(--text-faint)"
+                placeholder="搜索"
+                value={instQuery}
+                onChange={(e) => setInstQuery(e.target.value)}
+              />
+              {instQuery && (
+                <button
+                  type="button"
+                  aria-label="清空实例筛选"
+                  className="shrink-0 text-(--text-faint) hover:text-(--text-main)"
+                  onClick={() => setInstQuery("")}
+                >
+                  <X size={11} />
+                </button>
+              )}
             </label>
           </p>
           <label className="flex items-center gap-2 border-b border-(--border) px-2 py-1 text-xs text-(--text-faint)">
@@ -302,7 +327,7 @@ function SyncBookmarksTab(props: {
       <p className="text-xs text-(--text-faint)">
         同步到所选实例的书签栏；同文件夹内网址相同的书签会跳过，同名文件夹会复用。开始同步时仅检查所选目标实例的运行状态。
       </p>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-3">
         <Button
           variant="primary"
           size="md"
@@ -312,6 +337,11 @@ function SyncBookmarksTab(props: {
         >
           开始同步
         </Button>
+        {lastResult && (
+          <p className={`text-xs ${RESULT_TONE_CLS[lastResult.kind]}`}>
+            {lastResult.summary}：{lastResult.detail}
+          </p>
+        )}
       </div>
       {syncGate && (
         <SyncGateDialog
@@ -333,6 +363,7 @@ function SearchTab({ mode, busy, instanceCount, run }: { mode: "edit" | "delete"
   const [newName, setNewName] = useState("");
   const [newUrl, setNewUrl] = useState("");
   const [armDelete, setArmDelete] = useState(false);
+  const [activeAction, setActiveAction] = useState<"search" | "edit" | null>(null);
   const searchGuard = useRef(createSeqGuard()).current;
   const lastQueryRef = useRef("");
   const lastKindRef = useRef<SearchKind>("bookmark");
@@ -344,13 +375,14 @@ function SearchTab({ mode, busy, instanceCount, run }: { mode: "edit" | "delete"
     const targetKind = kind;
     lastQueryRef.current = targetQuery;
     lastKindRef.current = targetKind;
+    setActiveAction("search");
     void run("搜索实例书签", async (opId) => {
       const res = await BookmarkService.SearchInstanceBookmarks(opId, targetQuery, targetKind);
       if (!searchGuard.isCurrent(seq)) return;
       setSearch(res);
       setPicked(new Set());
       setArmDelete(false);
-    });
+    }).finally(() => setActiveAction(null));
   };
 
   const applyAndRefresh = async (opId: string, apply: () => Promise<ApplySearchResult>): Promise<OperationOutcome | void> => {
@@ -368,6 +400,10 @@ function SearchTab({ mode, busy, instanceCount, run }: { mode: "edit" | "delete"
     notify(resultKind, summary, { detail, operationId: opId, important: true });
     setPicked(new Set());
     setArmDelete(false);
+    if (mode === "edit" && resultKind !== "error") {
+      setNewName("");
+      setNewUrl("");
+    }
     const refreshSeq = searchGuard.next();
     try {
       const fresh = await BookmarkService.SearchInstanceBookmarks(newOperationId(), lastQueryRef.current, lastKindRef.current);
@@ -376,6 +412,22 @@ function SearchTab({ mode, busy, instanceCount, run }: { mode: "edit" | "delete"
       notifyWarning(`${verb}已完成，但列表刷新失败，请重新搜索。`);
     }
     return { ok: res.failedInstances + res.failedNodes === 0, message: `${summary}：${detail}`, notified: true };
+  };
+
+  const canSubmitEdit =
+    !busy &&
+    Boolean(search) &&
+    picked.size > 0 &&
+    !(newName.trim() === "" && (kind === "folder" || newUrl.trim() === ""));
+
+  const submitEdit = () => {
+    if (!canSubmitEdit || !search) return;
+    setActiveAction("edit");
+    void run("同步编辑", (opId) =>
+      applyAndRefresh(opId, () =>
+        BookmarkService.ApplySearchEdit(opId, search.token, [...picked], newName, kind === "bookmark" ? newUrl : ""),
+      ),
+    ).finally(() => setActiveAction(null));
   };
 
   const rawImpacted = (search?.groups ?? [])
@@ -408,8 +460,18 @@ function SearchTab({ mode, busy, instanceCount, run }: { mode: "edit" | "delete"
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !isImeComposing(e) && !busy) doSearch(); }}
           />
+          {query && (
+            <button
+              type="button"
+              aria-label="清空搜索"
+              className="shrink-0 text-(--text-faint) hover:text-(--text-main)"
+              onClick={() => setQuery("")}
+            >
+              <X size={13} />
+            </button>
+          )}
         </label>
-        <Button variant="primary" size="md" disabled={busy} onClick={doSearch}>
+        <Button variant="primary" size="md" loading={busy && activeAction === "search"} disabled={busy} onClick={doSearch}>
           搜索
         </Button>
       </div>
@@ -465,12 +527,24 @@ function SearchTab({ mode, busy, instanceCount, run }: { mode: "edit" | "delete"
           <div className="flex gap-2">
             <label className="flex flex-1 flex-col gap-1 text-sm">
               替换为名称
-              <input className={inputCls} value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="留空表示不修改名称" />
+              <input
+                className={inputCls}
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter" && !isImeComposing(e)) submitEdit(); }}
+                placeholder="留空表示不修改名称"
+              />
             </label>
             {kind === "bookmark" && (
               <label className="flex flex-1 flex-col gap-1 text-sm">
                 替换为网址
-                <input className={inputCls} value={newUrl} onChange={(e) => setNewUrl(e.target.value)} placeholder="留空表示不修改网址" />
+                <input
+                  className={inputCls}
+                  value={newUrl}
+                  onChange={(e) => setNewUrl(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter" && !isImeComposing(e)) submitEdit(); }}
+                  placeholder="留空表示不修改网址"
+                />
               </label>
             )}
           </div>
@@ -478,14 +552,9 @@ function SearchTab({ mode, busy, instanceCount, run }: { mode: "edit" | "delete"
             <Button
               variant="primary"
               size="md"
-              disabled={busy || (newName.trim() === "" && (kind === "folder" || newUrl.trim() === ""))}
-              onClick={() =>
-                void run("同步编辑", (opId) =>
-                  applyAndRefresh(opId, () =>
-                    BookmarkService.ApplySearchEdit(opId, search.token, [...picked], newName, kind === "bookmark" ? newUrl : ""),
-                  ),
-                )
-              }
+              loading={busy && activeAction === "edit"}
+              disabled={!canSubmitEdit}
+              onClick={submitEdit}
             >
               确认修改所选 {picked.size} 项
             </Button>

@@ -110,3 +110,15 @@ test("syncPhaseTone and syncParticipantTone return semantic tones", () => {
   assert.equal(syncParticipantTone(null, true), "accent");
   assert.equal(syncParticipantTone(null, false), "neutral");
 });
+
+test("active session selection restores followers from active participants on reload", () => {
+  const sel = refreshSelection(
+    { masterId: "", followerIds: [] },
+    cands,
+    true,
+    "a",
+    ["a", "b"],
+  );
+  assert.equal(sel.masterId, "a");
+  assert.deepEqual(sel.followerIds, ["b"]);
+});

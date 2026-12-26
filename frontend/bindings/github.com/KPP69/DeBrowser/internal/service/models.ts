@@ -60,6 +60,7 @@ export interface BrowserView {
      * always "manual"
      */
     "source": string;
+    "instanceCount": number;
 }
 
 /**
@@ -255,6 +256,9 @@ export interface SyncStateView {
     "masterId": string;
     "participants": SyncParticipantView[] | null;
     "hasSavedPlacements": boolean;
+    "pauseReason": string;
+    "lastStopReason": string;
+    "mirrorWarning": string;
 }
 
 /**

@@ -81,11 +81,15 @@ export default function SyncPage() {
       hasStateRef.current = true;
       setStatusError(null);
       refreshFailedRef.current = false;
+      const sessionFollowers = (st.participants ?? [])
+        .filter((p) => p.role === "follower")
+        .map((p) => p.instanceId);
       const nextSel = refreshSelection(
         selectionRef.current,
         list.map((c) => ({ instanceId: c.instanceId, cdpAvailable: c.cdpAvailable })),
         st.phaseCode !== "stopped",
         st.masterId,
+        sessionFollowers,
       );
       if (
         nextSel.masterId !== selectionRef.current.masterId ||
@@ -253,66 +257,89 @@ export default function SyncPage() {
         )}
         {state === null && !statusError && <LoadingState label="正在加载同步状态…" />}
 
-        <SurfaceCard>
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <h2 className="text-sm font-medium text-(--text-main)">同步控制</h2>
-            <StatusBadge live tone={syncPhaseTone(phaseCode, starting)} label={starting ? "启动中" : (state?.phase ?? "已停止")} />
-          </div>
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left text-(--text-faint)">
-                <th className="py-1 pr-2 font-normal">实例</th>
-                <th className="py-1 pr-2 font-normal">内核</th>
-                <th className="py-1 pr-2 font-normal">主控</th>
-                <th className="py-1 pr-2 font-normal">跟随</th>
-                <th className="py-1 font-normal">同步状态</th>
-              </tr>
-            </thead>
-            <tbody>
-              {candidates.map((c) => {
-                const participant = state?.participants?.find((p) => p.instanceId === c.instanceId);
-                const statusText = participant
-                  ? participant.status + (participant.reason ? `（${participant.reason}）` : "")
-                  : c.cdpAvailable ? "可同步" : c.reason;
-                const tone = syncParticipantTone(participant?.status ?? null, c.cdpAvailable);
-                return (
-                  <tr key={c.instanceId} className="border-t border-(--border)">
-                    <td className="py-1.5 pr-2 text-(--text-main)">{c.name}</td>
-                    <td className="py-1.5 pr-2 text-(--text-dim)">{c.kernelName || "—"}</td>
-                    <td className="py-1.5 pr-2">
-                      <input
-                        type="radio"
-                        name="sync-master"
-                        disabled={sessionActive || !c.cdpAvailable}
-                        checked={selection.masterId === c.instanceId}
-                        onChange={() => setSelection({ masterId: c.instanceId, followerIds: selectionRef.current.followerIds.filter((f) => f !== c.instanceId) })}
-                      />
-                    </td>
-                    <td className="py-1.5 pr-2">
-                      <input
-                        type="checkbox"
-                        disabled={sessionActive || !c.cdpAvailable || selection.masterId === c.instanceId}
-                        checked={selection.followerIds.includes(c.instanceId)}
-                        onChange={(e) => toggleFollower(c.instanceId, e.target.checked)}
-                      />
-                    </td>
-                    <td className="py-1.5">
-                      <span className={`inline-flex items-center gap-1.5 text-xs ${TONE_TEXT_CLS[tone]}`}>
-                        <StatusDot tone={tone} />
-                        {statusText}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-              {candidates.length === 0 && state !== null && (
-                <tr>
-                  <td colSpan={5} className="py-3 text-(--text-faint)">尚无浏览器实例。请先在「浏览器实例」中创建并启动实例。</td>
+        {state !== null && (
+          <SurfaceCard>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="text-sm font-medium text-(--text-main)">同步控制</h2>
+              <StatusBadge live tone={syncPhaseTone(phaseCode, starting)} label={starting ? "启动中" : (state.phase ?? "已停止")} />
+            </div>
+            {phaseCode === "paused" && state.pauseReason && (
+              <div className="mb-3 rounded-md border border-[color-mix(in_srgb,var(--warn)_35%,transparent)] bg-(--warn-bg) px-3 py-2 text-xs text-(--warn)">
+                暂停原因：{state.pauseReason}
+              </div>
+            )}
+            {phaseCode === "stopped" && state.lastStopReason && (
+              <div className="mb-3 rounded-md border border-(--border-strong) bg-(--hover-bg) px-3 py-2 text-xs text-(--text-dim)">
+                上次同步已自动停止：{state.lastStopReason}
+              </div>
+            )}
+            {state.mirrorWarning && (
+              <div className="mb-3 rounded-md border border-[color-mix(in_srgb,var(--warn)_35%,transparent)] bg-(--warn-bg) px-3 py-2 text-xs text-(--warn)">
+                同步提示：{state.mirrorWarning}
+              </div>
+            )}
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-(--text-faint)">
+                  <th className="py-1 pr-2 font-normal">实例</th>
+                  <th className="py-1 pr-2 font-normal">内核</th>
+                  <th className="py-1 pr-2 font-normal">主控</th>
+                  <th className="py-1 pr-2 font-normal">跟随</th>
+                  <th className="py-1 font-normal">同步状态</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
-        </SurfaceCard>
+              </thead>
+              <tbody>
+                {candidates.map((c) => {
+                  const participant = state.participants?.find((p) => p.instanceId === c.instanceId);
+                  const statusText = participant
+                    ? participant.status + (participant.reason ? `（${participant.reason}）` : "")
+                    : c.cdpAvailable ? "可同步" : c.reason;
+                  const tone = syncParticipantTone(participant?.status ?? null, c.cdpAvailable);
+                  return (
+                    <tr key={c.instanceId} className="border-t border-(--border)">
+                      <td className="py-1.5 pr-2 text-(--text-main)">{c.name}</td>
+                      <td className="py-1.5 pr-2 text-(--text-dim)">{c.kernelName || "—"}</td>
+                      <td className="pr-2">
+                        <label className="flex cursor-pointer items-center py-1.5">
+                          <input
+                            type="radio"
+                            name="sync-master"
+                            aria-label={`设 ${c.name} 为主控`}
+                            disabled={sessionActive || !c.cdpAvailable}
+                            checked={selection.masterId === c.instanceId}
+                            onChange={() => setSelection({ masterId: c.instanceId, followerIds: selectionRef.current.followerIds.filter((f) => f !== c.instanceId) })}
+                          />
+                        </label>
+                      </td>
+                      <td className="pr-2">
+                        <label className="flex cursor-pointer items-center py-1.5">
+                          <input
+                            type="checkbox"
+                            aria-label={`勾选 ${c.name} 为跟随`}
+                            disabled={sessionActive || !c.cdpAvailable || selection.masterId === c.instanceId}
+                            checked={selection.followerIds.includes(c.instanceId)}
+                            onChange={(e) => toggleFollower(c.instanceId, e.target.checked)}
+                          />
+                        </label>
+                      </td>
+                      <td className="py-1.5">
+                        <span className={`inline-flex items-center gap-1.5 text-xs ${TONE_TEXT_CLS[tone]}`}>
+                          <StatusDot tone={tone} />
+                          {statusText}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {candidates.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="py-3 text-(--text-faint)">尚无浏览器实例。请先在「浏览器实例」中创建并启动实例。</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </SurfaceCard>
+        )}
 
         <SurfaceCard className="text-sm leading-relaxed text-(--text-dim)">
           <h2 className="mb-2 text-sm font-medium text-(--text-main)">使用说明</h2>

@@ -17,6 +17,7 @@ export interface BindingCardProps {
   nodes: NodeView[];
   testResults: Record<string, NodeTestResultView>;
   testing: boolean;
+  coreRunning: boolean;
   // 页面正忙（任意操作进行中）：测速与节点选择禁用。
   disabled: boolean;
   onTest: () => void;
@@ -29,12 +30,19 @@ export default function BindingCard({
   nodes,
   testResults,
   testing,
+  coreRunning,
   disabled,
   onTest,
   instances,
   bindingByInstance,
   onChangeBinding,
 }: BindingCardProps) {
+  const testTitle = !coreRunning
+    ? "请先启动代理核心"
+    : nodes.length === 0
+      ? "暂无可测速节点"
+      : undefined;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 min-[1150px]:flex-row">
       {/* 代理节点卡片：标题栏（标题 + 测速）固定，
@@ -46,7 +54,8 @@ export default function BindingCard({
             variant="secondary"
             size="sm"
             loading={testing}
-            disabled={testing || disabled || nodes.length === 0}
+            disabled={testing || disabled || !coreRunning || nodes.length === 0}
+            title={testTitle}
             onClick={onTest}
             className="w-20 justify-center"
           >

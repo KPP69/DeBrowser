@@ -15,18 +15,20 @@ export interface SyncSelection {
 // refreshSelection reconciles the user's selection with the
 // latest candidate list after a poll: entries whose instance
 // vanished or lost sync capability are dropped, the master is
-// never its own follower, and a running session's selection
-// is left untouched (the session owns it).
+// never its own follower, and when a session is active its
+// master/followers come from the active session participants.
 export function refreshSelection(
   prev: SyncSelection,
   candidates: SyncCandidateLike[],
   sessionActive: boolean,
   sessionMasterId: string,
+  sessionFollowerIds?: readonly string[],
 ): SyncSelection {
   if (sessionActive) {
+    const followers = sessionFollowerIds ?? prev.followerIds;
     return {
       masterId: sessionMasterId,
-      followerIds: prev.followerIds.filter((id) => id !== sessionMasterId),
+      followerIds: followers.filter((id) => id !== sessionMasterId),
     };
   }
   const capable = new Set(

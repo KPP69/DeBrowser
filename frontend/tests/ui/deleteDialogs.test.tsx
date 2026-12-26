@@ -93,6 +93,7 @@ test("single delete with profile warns it is unrecoverable", () => {
     assert.ok(text.includes("此操作不可恢复"), "impact warns unrecoverable");
     assert.ok(text.includes("确认删除实例及实例文件"), "confirm label is destructive");
     assert.ok(!text.includes("改为同时删除实例文件"), "no toggle once destructive");
+    assert.ok(text.includes("改回仅删除实例（保留文件）"), "reverse toggle back to keep-profile offered");
   } finally {
     cleanup(root, container);
   }

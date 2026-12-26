@@ -196,13 +196,15 @@ func (s *ProxyService) proxyPortForInstance(instanceID string) (int, error) {
 	}
 	s.mu.Lock()
 	starting := s.state == coreStarting
-	running := false
+	var probeMgr *mihomo.Manager
+	var probeCl *mihomo.Client
 	if !starting {
 		if err := s.initCoreLocked(); err == nil {
-			running = s.coreRunningLocked()
+			probeMgr, probeCl = s.manager, s.client()
 		}
 	}
 	s.mu.Unlock()
+	running := !starting && probeCoreVersion(probeMgr, probeCl)
 	if starting {
 		return 0, fmt.Errorf("实例「%s」已绑定代理节点，但代理核心正在启动中，请稍候再试", instName)
 	}

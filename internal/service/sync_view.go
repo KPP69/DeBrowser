@@ -16,6 +16,9 @@ type SyncStateView struct {
 	MasterID           string                `json:"masterId"`
 	Participants       []SyncParticipantView `json:"participants"`
 	HasSavedPlacements bool                  `json:"hasSavedPlacements"`
+	PauseReason        string                `json:"pauseReason"`
+	LastStopReason     string                `json:"lastStopReason"`
+	MirrorWarning      string                `json:"mirrorWarning"`
 }
 
 // SyncCandidate is one instance's synchronization capability.

@@ -5,6 +5,8 @@ import {
   MAX_NOTIFICATIONS,
   MAX_VISIBLE_TOASTS,
   TOAST_DURATION_MS,
+  TOAST_ERROR_DURATION_MS,
+  toastDurationMs,
   formatNotificationTime,
   itemCounts,
   pushNotification,
@@ -76,6 +78,11 @@ test("toast list is FIFO capped at 3: the 4th displaces the 1st", () => {
 
 test("toast duration constant is a unified 3 seconds", () => {
   assert.equal(TOAST_DURATION_MS, 3000);
+  assert.equal(TOAST_ERROR_DURATION_MS, 7000);
+  assert.equal(toastDurationMs("success"), 3000);
+  assert.equal(toastDurationMs("info"), 3000);
+  assert.equal(toastDurationMs("warning"), 7000);
+  assert.equal(toastDurationMs("error"), 7000);
 });
 
 // ---------- 统一发布（store 层） ----------

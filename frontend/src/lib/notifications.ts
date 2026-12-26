@@ -5,7 +5,7 @@
 //   不写入数据库或文件，不做持久化。
 // - 顶栏反馈提示条：重点提醒。业务调用点发布通知时通过
 //   important 明确标记重点，重点通知在进入通知台的同时
-//   触发顶栏反馈槽；普通通知只进入通知台。每条提示条的 3 秒
+//   触发顶栏反馈槽；普通通知只进入通知台。每条提示条的
 //   展示计时由顶栏反馈槽组件自身管理，本模块不维护任何全局
 //   时间状态。
 //
@@ -22,8 +22,16 @@ export const MAX_NOTIFICATIONS = 80;
 /** 顶栏反馈槽队列保留的最大条数（先进先出）。 */
 export const MAX_VISIBLE_TOASTS = 3;
 
-/** 每条顶栏反馈提示条的统一显示时长（毫秒），由顶栏反馈槽组件自行计时。 */
+/** 普通重点提示条（成功/信息）的默认显示时长（毫秒）。 */
 export const TOAST_DURATION_MS = 3000;
+
+/** 错误/警告提示条的显示时长（毫秒），方便用户完整阅读原因。 */
+export const TOAST_ERROR_DURATION_MS = 7000;
+
+/** 按通知类型返回顶栏提示条自动关闭时长（毫秒）。 */
+export function toastDurationMs(kind: NotificationKind): number {
+  return kind === "error" || kind === "warning" ? TOAST_ERROR_DURATION_MS : TOAST_DURATION_MS;
+}
 
 /** 批量操作中的逐项结果（成功 / 失败 / 跳过及原因）。 */
 export interface NotificationItem {

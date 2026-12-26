@@ -228,13 +228,17 @@ func (s *ProxyService) client() *mihomo.Client {
 	return mihomo.NewClient(proxyControllerPort, s.secret)
 }
 
-func (s *ProxyService) coreRunningLocked() bool {
-	if s.manager == nil || !s.manager.Running() {
+func probeCoreVersion(mgr *mihomo.Manager, cl *mihomo.Client) bool {
+	if mgr == nil || !mgr.Running() {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return s.client().Version(ctx) == nil
+	return cl.Version(ctx) == nil
+}
+
+func (s *ProxyService) coreRunningLocked() bool {
+	return probeCoreVersion(s.manager, s.client())
 }
 
 // GetCoreStatus returns the current Mihomo core status, probing the control API
@@ -320,7 +324,17 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 		finishOp(op, err)
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
 	}
-	if s.coreRunningLocked() {
+	probeMgr, probeCl := s.manager, s.client()
+	s.mu.Unlock()
+	alreadyRunning := probeCoreVersion(probeMgr, probeCl)
+	s.mu.Lock()
+	if s.state == coreStarting {
+		s.mu.Unlock()
+		err := fmt.Errorf("代理核心正在启动中，请稍候")
+		finishOp(op, err)
+		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+	}
+	if alreadyRunning {
 		s.state = coreRunning
 		s.stateGen++
 		s.mu.Unlock()

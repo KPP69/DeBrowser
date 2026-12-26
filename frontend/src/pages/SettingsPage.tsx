@@ -9,8 +9,8 @@ import { Modal, ModalFooter } from "../components/Modal";
 import { Button, ErrorState, PageShell, SegmentedControl, SurfaceCard } from "../components/ui";
 import { useAppStore } from "../stores/useAppStore";
 import { usePageRefresh } from "../hooks/usePageRefresh";
-import { notifyError } from "../stores/useNotificationStore";
-import { runOperation } from "../lib/operations";
+import { notifyError, notifySuccess } from "../stores/useNotificationStore";
+import { newOperationId, recordOperationFeedback, runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
 import { THEMES, type Theme } from "../lib/theme";
@@ -20,6 +20,7 @@ type DirectoryTarget = "root" | "data" | "profiles" | "logs";
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
+const MAX_CUSTOM_CAPACITY_MB = 1024 * 1024; // 1 TB
 
 const CAPACITY_PRESETS = [
   { label: "30 MB", bytes: 30 * MB },
@@ -62,6 +63,7 @@ export default function SettingsPage() {
   const [capError, setCapError] = useState<string | null>(null);
   const [capSaving, setCapSaving] = useState(false);
 
+  const customInputRef = useRef<HTMLInputElement | null>(null);
   const refreshGuard = useRef(createSeqGuard()).current;
 
   const refresh = useCallback(() => {
@@ -131,7 +133,7 @@ export default function SettingsPage() {
     setCapacityDialog(true);
   }, [view]);
 
-  const confirmCapacity = useCallback(() => {
+  const confirmCapacity = useCallback(async () => {
     if (capSaving) return;
     let bytes: number;
     if (capChoice === "custom") {
@@ -140,30 +142,31 @@ export default function SettingsPage() {
         setCapError("自定义容量至少为 1 MB。");
         return;
       }
+      if (mb > MAX_CUSTOM_CAPACITY_MB) {
+        setCapError("自定义容量不能超过 1 TB（1048576 MB）。");
+        return;
+      }
       bytes = Math.round(mb * MB);
     } else {
       bytes = capChoice;
     }
-    void runOperation(
-      {
-        module: "系统设置",
-        action: "logs.set_capacity",
-        errorPrefix: "设置失败：",
-        onStart: () => {
-          setCapSaving(true);
-          setCapError(null);
-        },
-        onSuccess: () => {
-          setCapacityDialog(false);
-          refresh();
-        },
-        onFinally: () => setCapSaving(false),
-      },
-      async (opId) => {
-        await DataService.SetLogCapacity(opId, bytes);
-        return `日志容量已设置为 ${formatCapacity(bytes)}。`;
-      },
-    );
+    setCapSaving(true);
+    setCapError(null);
+    const opId = newOperationId();
+    try {
+      await DataService.SetLogCapacity(opId, bytes);
+      const msg = `日志容量已设置为 ${formatCapacity(bytes)}。`;
+      notifySuccess(msg, { operationId: opId });
+      recordOperationFeedback(opId, true, msg, "系统设置", "logs.set_capacity");
+      setCapacityDialog(false);
+      refresh();
+    } catch (err: unknown) {
+      const message = `设置失败：${errText(err)}`;
+      setCapError(message);
+      recordOperationFeedback(opId, false, message, "系统设置", "logs.set_capacity");
+    } finally {
+      setCapSaving(false);
+    }
   }, [capChoice, capCustomMB, capSaving, refresh]);
 
   const hasCleanupErrors = view?.logHasCleanupErrors ?? false;
@@ -229,10 +232,11 @@ export default function SettingsPage() {
             <Button
               variant="secondary"
               size="sm"
+              loading={openingDir === "profiles"}
               onClick={() => void openDirectory("profiles")}
               disabled={openingDir !== null}
             >
-              <FolderOpen size={14} />
+              {openingDir !== "profiles" && <FolderOpen size={14} />}
               打开目录
             </Button>
           </div>
@@ -251,10 +255,11 @@ export default function SettingsPage() {
             <Button
               variant="secondary"
               size="sm"
+              loading={openingDir === "data"}
               onClick={() => void openDirectory("data")}
               disabled={openingDir !== null}
             >
-              <FolderOpen size={14} />
+              {openingDir !== "data" && <FolderOpen size={14} />}
               打开目录
             </Button>
           </div>
@@ -276,10 +281,11 @@ export default function SettingsPage() {
                 <Button
                   variant="secondary"
                   size="sm"
+                  loading={openingDir === "logs"}
                   onClick={() => void openDirectory("logs")}
                   disabled={openingDir !== null}
                 >
-                  <FolderOpen size={14} />
+                  {openingDir !== "logs" && <FolderOpen size={14} />}
                   打开目录
                 </Button>
                 <Button variant="secondary" size="sm" onClick={openCapacityDialog} disabled={!view}>
@@ -306,10 +312,11 @@ export default function SettingsPage() {
             <Button
               variant="secondary"
               size="sm"
+              loading={openingDir === "root"}
               onClick={() => void openDirectory("root")}
               disabled={openingDir !== null}
             >
-              <FolderOpen size={14} />
+              {openingDir !== "root" && <FolderOpen size={14} />}
               打开程序目录
             </Button>
           </div>
@@ -321,13 +328,13 @@ export default function SettingsPage() {
           open
           title="日志存储容量"
           onClose={closeCapacity}
-          onSubmit={confirmCapacity}
+          onSubmit={() => void confirmCapacity()}
           footer={
             <ModalFooter
               busy={capSaving}
               submitLabel={capSaving ? "正在保存…" : "保存"}
               onCancel={closeCapacity}
-              onSubmit={confirmCapacity}
+              onSubmit={() => void confirmCapacity()}
             />
           }
         >
@@ -347,32 +354,44 @@ export default function SettingsPage() {
           </div>
           <div className="mt-4 space-y-2">
             {CAPACITY_PRESETS.map((preset) => (
-              <label key={preset.bytes} className="flex items-center gap-2 text-sm text-(--text-main)">
+              <label key={preset.bytes} className="flex cursor-pointer items-center gap-2 text-sm text-(--text-main)">
                 <input
                   type="radio"
                   name="log-capacity"
+                  disabled={capSaving}
                   checked={capChoice === preset.bytes}
-                  onChange={() => setCapChoice(preset.bytes)}
+                  onChange={() => {
+                    setCapChoice(preset.bytes);
+                    setCapError(null);
+                  }}
                 />
                 {preset.label}
               </label>
             ))}
-            <label className="flex items-center gap-2 text-sm text-(--text-main)">
+            <label className="flex cursor-pointer items-center gap-2 text-sm text-(--text-main)">
               <input
                 type="radio"
                 name="log-capacity"
+                disabled={capSaving}
                 checked={capChoice === "custom"}
-                onChange={() => setCapChoice("custom")}
+                onChange={() => {
+                  setCapChoice("custom");
+                  setCapError(null);
+                  requestAnimationFrame(() => customInputRef.current?.focus());
+                }}
               />
               自定义
               <input
+                ref={customInputRef}
                 type="text"
                 inputMode="numeric"
+                disabled={capSaving}
                 className={`${inputCls} max-w-24 font-mono tabular-nums`}
                 value={capCustomMB}
                 onChange={(e) => {
                   setCapCustomMB(e.target.value);
                   setCapChoice("custom");
+                  setCapError(null);
                 }}
                 placeholder="容量"
               />

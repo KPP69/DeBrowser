@@ -21,8 +21,9 @@ type SyncService struct {
 	Auditor       *logging.System
 	OnStateChange func()
 
-	mu   sync.Mutex
-	sess *syncSession
+	mu             sync.Mutex
+	sess           *syncSession
+	lastStopReason string
 
 	savedMu         sync.Mutex
 	savedPlacements map[uintptr]savedWindow
@@ -132,6 +133,7 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 		onChange:      s.notifyStateChange,
 	}
 	s.sess = sess
+	s.lastStopReason = ""
 	s.mu.Unlock()
 
 	fail := func(err error) (SyncStateView, error) {
@@ -317,6 +319,7 @@ func (s *SyncService) teardown(sess *syncSession, reason string) {
 	s.mu.Lock()
 	if s.sess == sess {
 		s.sess = nil
+		s.lastStopReason = reason
 	}
 	s.mu.Unlock()
 
@@ -388,13 +391,17 @@ func (s *SyncService) hasSavedPlacements() bool {
 
 func (s *SyncService) state() SyncStateView {
 	saved := s.hasSavedPlacements()
-	sess := s.current()
+	s.mu.Lock()
+	sess := s.sess
+	lastStop := s.lastStopReason
+	s.mu.Unlock()
 	if sess == nil {
 		return SyncStateView{
 			Phase:              "已停止",
 			PhaseCode:          syncStopped,
 			Participants:       []SyncParticipantView{},
 			HasSavedPlacements: saved,
+			LastStopReason:     lastStop,
 		}
 	}
 	names := map[string]string{}
@@ -404,11 +411,20 @@ func (s *SyncService) state() SyncStateView {
 		}
 	}
 	code, label := sess.phaseStatus()
+	pauseReason := ""
+	if code == "paused" {
+		pauseReason = sess.pauseReasonText()
+	}
+	sess.mu.Lock()
+	mirrorWarning := sess.mirrorWarning
+	sess.mu.Unlock()
 	view := SyncStateView{
 		Phase:              label,
 		PhaseCode:          code,
 		MasterID:           sess.masterID,
 		HasSavedPlacements: saved,
+		PauseReason:        pauseReason,
+		MirrorWarning:      mirrorWarning,
 		Participants: []SyncParticipantView{{
 			InstanceID: sess.masterID, Name: names[sess.masterID], Role: "master", Status: label,
 		}},

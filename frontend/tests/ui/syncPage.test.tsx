@@ -51,6 +51,9 @@ const STOPPED_STATE: SyncStateView = {
   masterId: "",
   participants: [],
   hasSavedPlacements: false,
+  pauseReason: "",
+  lastStopReason: "",
+  mirrorWarning: "",
 };
 
 async function flush(times = 6) {
@@ -228,6 +231,9 @@ test("SyncPage renders active running session with master/follower status and su
       },
     ],
     hasSavedPlacements: false,
+  pauseReason: "",
+  lastStopReason: "",
+  mirrorWarning: "",
   };
 
   handler = (methodID) => {
@@ -336,6 +342,9 @@ test("SyncPage selects master & follower, starts sync, and stops sync", async ()
           })),
         ],
         hasSavedPlacements: false,
+  pauseReason: "",
+  lastStopReason: "",
+  mirrorWarning: "",
       };
       return syncState;
     }

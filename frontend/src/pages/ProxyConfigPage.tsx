@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Layers, Play, Square } from "lucide-react";
+import { Layers, Play, RotateCw, Square } from "lucide-react";
 import {
   InstanceService,
   ProxyService,
@@ -106,7 +106,7 @@ export default function ProxyConfigPage() {
     void reload().then((msg) => { if (msg) notifyError(`加载代理配置失败：${msg}`); });
   }, [reload]);
 
-  usePageRefresh("proxyconfig", reload);
+  usePageRefresh("proxyconfig", reloadWithNotify);
   useEffect(() => { reloadWithNotify(); }, [reloadWithNotify]);
 
   const reloadStatus = useCallback(async () => {
@@ -154,7 +154,11 @@ export default function ProxyConfigPage() {
         ignoreError,
         important,
         onStart: () => setBusy(key),
-        onFinally: async () => { await reload(); setBusy(null); },
+        onFinally: async () => {
+          const msg = await reload();
+          if (msg) notifyError(`刷新代理配置失败：${msg}`);
+          setBusy(null);
+        },
       },
       fn,
     );
@@ -162,7 +166,7 @@ export default function ProxyConfigPage() {
 
   const runTest = async () => {
     const nodeIds = nodes.map((n) => n.id);
-    if (testing || nodeIds.length === 0) return;
+    if (testing || !status?.running || nodeIds.length === 0) return;
     await runOperation(
       { module: "代理", action: "proxy.node_test", errorPrefix: "测速失败：", important: true, onStart: () => setTesting(true), onFinally: () => setTesting(false) },
       async (opId) => {
@@ -232,7 +236,8 @@ export default function ProxyConfigPage() {
           coreInFlightRef.current = Math.max(0, coreInFlightRef.current - 1);
           if (meta.isStop) setCoreStopping(false);
           else setCoreStarting(false);
-          await reload();
+          const msg = await reload();
+          if (msg) notifyError(`刷新代理配置失败：${msg}`);
           if (coreInFlightRef.current === 0) setBusy(null);
         },
       },
@@ -240,6 +245,22 @@ export default function ProxyConfigPage() {
         if (meta.isStop) await ProxyService.StopCore(opId);
         else await ProxyService.StartCore(opId);
       },
+    );
+  };
+
+  const restartCore = () => {
+    if (busy !== null) return;
+    void run(
+      "restart",
+      "proxy.core_restart",
+      "代理核心已重启",
+      async (opId) => {
+        await ProxyService.StopCore(opId);
+        await ProxyService.StartCore(opId);
+      },
+      "重启代理核心失败：",
+      undefined,
+      true,
     );
   };
 
@@ -264,7 +285,8 @@ export default function ProxyConfigPage() {
         throw new Error(message);
       }
     } finally {
-      await reload();
+      const msg = await reload();
+      if (msg) notifyError(`刷新代理配置失败：${msg}`);
       setBusy(null);
     }
   };
@@ -325,13 +347,27 @@ export default function ProxyConfigPage() {
           className="ml-1"
         />
         {statusDisplay.errorMessage && (
-          <StatusBadge
-            tone="danger"
-            label={statusDisplay.errorMessage}
-            showDot={false}
-            title={statusDisplay.errorMessage}
-            className="max-w-md truncate"
-          />
+          <>
+            <StatusBadge
+              tone="danger"
+              label={statusDisplay.errorMessage}
+              showDot={false}
+              title={statusDisplay.errorMessage}
+              className="max-w-md truncate"
+            />
+            {status?.running && (
+              <Button
+                variant="soft-danger"
+                size="sm"
+                loading={busy === "restart"}
+                disabled={busy !== null}
+                onClick={restartCore}
+              >
+                {busy !== "restart" && <RotateCw size={13} />}
+                重启核心
+              </Button>
+            )}
+          </>
         )}
       </div>
 
@@ -349,6 +385,7 @@ export default function ProxyConfigPage() {
           nodes={nodes}
           testResults={testResults}
           testing={testing}
+          coreRunning={Boolean(status?.running)}
           disabled={busy !== null}
           onTest={() => void runTest()}
           instances={instances}

@@ -30,9 +30,10 @@ type syncSession struct {
 	// dialogs tracks open JS dialogs per scope/targetID ("master/<tid>" or
 	// "<followerID>/<tid>") so closing one dialog or dropping one tab/follower
 	// clears only its own pause entry without unpausing other open dialogs.
-	dialogs    map[string]struct{}
-	tornDown   bool
-	failReason string
+	dialogs       map[string]struct{}
+	tornDown      bool
+	failReason    string
+	mirrorWarning string
 
 	viewportRefreshing atomic.Bool
 
