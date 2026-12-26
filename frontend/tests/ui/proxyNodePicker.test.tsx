@@ -94,7 +94,7 @@ test("ProxyNodePicker closes on external scroll, ignores internal scroll, and cl
     const input = container.querySelector("input") as HTMLInputElement;
     assert.ok(input);
     act(() => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
       setter?.call(input, "SG");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
