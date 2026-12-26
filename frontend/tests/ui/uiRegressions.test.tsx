@@ -269,7 +269,16 @@ test("D6-P1-3 & N4: SyncPage falls back to first monitor when none is primary an
         return [{ instanceId: "i1", name: "实例1", kernelName: "Chrome", running: true, cdpAvailable: true, reason: "" }];
       }
       if (methodID === GET_SYNC_STATE_ID) {
-        return { phase: "已停止", phaseCode: "stopped", masterId: "", participants: [] };
+        return {
+          phase: "已停止",
+          phaseCode: "stopped",
+          masterId: "",
+          participants: [],
+          hasSavedPlacements: false,
+          pauseReason: "",
+          lastStopReason: "",
+          mirrorWarning: "",
+        };
       }
       if (methodID === ARRANGE_SYNC_WINDOWS_ID) {
         arrangeCalls.push(callArgs);

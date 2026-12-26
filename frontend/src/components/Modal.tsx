@@ -154,6 +154,7 @@ export function Modal({
   onSubmit,
   busy = false,
   zIndex,
+  maxWidth = "max-w-md",
 }: {
   open: boolean;
   title: string;
@@ -165,6 +166,7 @@ export function Modal({
   onSubmit?: () => void;
   busy?: boolean;
   zIndex?: number;
+  maxWidth?: string;
 }) {
   const autoId = useId();
   const titleId = labelledBy ?? autoId;
@@ -175,7 +177,7 @@ export function Modal({
         aria-modal="true"
         aria-labelledby={hideTitle ? undefined : titleId}
         aria-label={hideTitle ? (title || undefined) : undefined}
-        className="w-full max-w-md rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl"
+        className={`w-full ${maxWidth} rounded-xl border border-(--border) bg-(--panel-bg) p-5 shadow-xl`}
       >
         {!hideTitle && <h3 id={titleId} className="text-base font-semibold">{title}</h3>}
         <div className={hideTitle ? "" : "mt-3"}>{children}</div>
@@ -211,7 +213,7 @@ export function ModalFooter({
       <Button variant="secondary" size="md" data-autofocus={autoFocusCancel ? "" : undefined} disabled={cancelDisabled} onClick={onCancel}>
         {cancelLabel}
       </Button>
-      <Button variant={danger ? "danger" : "primary"} size="md" disabled={submitDisabled} onClick={onSubmit}>
+      <Button variant={danger ? "danger" : "primary"} size="md" loading={busy} disabled={submitDisabled} onClick={onSubmit}>
         {submitLabel}
       </Button>
     </>

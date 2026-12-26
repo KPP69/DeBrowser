@@ -50,6 +50,10 @@ const STOPPED_STATE: SyncStateView = {
   phaseCode: "stopped",
   masterId: "",
   participants: [],
+  hasSavedPlacements: false,
+  pauseReason: "",
+  lastStopReason: "",
+  mirrorWarning: "",
 };
 
 async function flush(times = 6) {
@@ -215,6 +219,10 @@ test("SyncPage renders active running session with master/follower status and su
     phase: "同步中",
     phaseCode: "running",
     masterId: "inst-1",
+    hasSavedPlacements: false,
+    pauseReason: "",
+    lastStopReason: "",
+    mirrorWarning: "",
     participants: [
       { instanceId: "inst-1", name: "主控号", role: "master", status: "同步中", reason: "" },
       { instanceId: "inst-2", name: "跟随号 1", role: "follower", status: "同步中", reason: "" },
@@ -323,6 +331,10 @@ test("SyncPage selects master & follower, starts sync, and stops sync", async ()
         phase: "同步中",
         phaseCode: "running",
         masterId,
+        hasSavedPlacements: false,
+        pauseReason: "",
+        lastStopReason: "",
+        mirrorWarning: "",
         participants: [
           { instanceId: masterId, name: "实例一", role: "master", status: "同步中", reason: "" },
           ...followerIds.map((id) => ({

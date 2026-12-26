@@ -111,7 +111,11 @@ export default function InstanceTable({
                   </td>
                   <td className="px-4 py-2.5 font-medium">{inst.name}</td>
                   <td className="px-4 py-2.5 text-center text-(--text-dim)">
-                    {binding ? `${binding.nodeName}（${binding.sourceName}）` : "未设置"}
+                    {binding
+                      ? binding.nodeId
+                        ? `${binding.nodeName}（${binding.sourceName}）`
+                        : <span className="text-(--warn)">节点已失效</span>
+                      : "未设置"}
                   </td>
                   <td className="px-4 py-2.5 text-center text-(--text-dim)">
                     <span title={inst.kernelExecutablePath || undefined}>

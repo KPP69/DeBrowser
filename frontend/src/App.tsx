@@ -218,7 +218,7 @@ export default function App() {
         open={closeConfirmOpen}
         title="确认退出"
         impact="确认退出 DeBrowser 吗？"
-        note={slowShutdown ? "正在等待后台服务安全退出…" : "退出后将关闭主程序并停止内置代理内核。"}
+        note={slowShutdown ? "正在等待后台服务安全退出…" : "退出后将关闭主程序、所有运行中的浏览器实例、窗口同步和代理服务。"}
         confirmLabel={closing ? "正在退出..." : "确认退出"}
         cancelLabel="取消"
         danger

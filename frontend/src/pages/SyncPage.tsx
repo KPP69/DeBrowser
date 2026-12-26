@@ -20,6 +20,7 @@ import {
   type SyncSelection,
 } from "./syncLogic";
 import {
+  AlertBanner,
   Button,
   ErrorState,
   LoadingState,
@@ -40,7 +41,6 @@ export default function SyncPage() {
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [windowsArranged, setWindowsArranged] = useState(false);
   const inFlightRef = useRef(0);
   const startingRef = useRef(false);
   const stoppingRef = useRef(false);
@@ -153,8 +153,7 @@ export default function SyncPage() {
           if (action === "stop") setStopping(true);
         },
         onSuccess: () => {
-          if (action === "arrange") setWindowsArranged(true);
-          if (action === "restore") setWindowsArranged(false);
+          // 窗口排列状态由后端 SyncStateView.hasSavedPlacements 驱动。
         },
         onFinally: () => {
           inFlightRef.current = Math.max(0, inFlightRef.current - 1);
@@ -181,6 +180,7 @@ export default function SyncPage() {
 
   const arrangeIds = [...(selection.masterId ? [selection.masterId] : []), ...selection.followerIds];
   const hasValidMonitor = monitors.length > 0 && monitors.some((m) => m.id === monitorId);
+  const hasSavedPlacements = Boolean(state?.hasSavedPlacements);
 
   return (
     <PageShell variant="standard">
@@ -238,7 +238,7 @@ export default function SyncPage() {
           <Button
             variant="secondary"
             size="md"
-            disabled={busy || !windowsArranged}
+            disabled={busy || !hasSavedPlacements}
             onClick={() => void run("restore", (op) => SyncService.RestoreSyncWindows(op), "窗口已恢复")}
           >
             <RotateCcw size={14} /> 恢复窗口
@@ -274,6 +274,16 @@ export default function SyncPage() {
           </SurfaceCard>
         )}
         {state === null && !statusError && <LoadingState label="正在加载同步状态…" />}
+
+        {state !== null && phaseCode === "paused" && state.pauseReason && (
+          <AlertBanner tone="warn">同步已暂停：{state.pauseReason}</AlertBanner>
+        )}
+        {state !== null && phaseCode === "stopped" && state.lastStopReason && (
+          <AlertBanner tone="danger">上次同步已中断：{state.lastStopReason}</AlertBanner>
+        )}
+        {state !== null && sessionActive && state.mirrorWarning && (
+          <AlertBanner tone="warn">{state.mirrorWarning}</AlertBanner>
+        )}
 
         {state !== null && (
         <SurfaceCard>

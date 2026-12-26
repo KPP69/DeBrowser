@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Play, Plus, Square } from "lucide-react";
+import { Play, Square } from "lucide-react";
 import {
   InstanceService,
   ProxyService,
@@ -17,13 +17,13 @@ import { AppEvents, subscribeEvent } from "../lib/events";
 import { useExclusiveAction } from "../hooks/useAsyncAction";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import AddSourceDialog, { type AddSourceTab } from "../components/proxy/AddSourceDialog";
-import SourceCard from "../components/proxy/SourceCard";
+import SourcesModal from "../components/proxy/SourcesModal";
 import BindingCard from "../components/proxy/BindingCard";
 import DeleteSourceDialog from "../components/proxy/DeleteSourceDialog";
 import { PICKER_CANCELLED } from "../lib/constants";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
-import { coreStatusTone, coreToggleMeta, describeCoreStatus, isCoreStarting, isCoreToggleDisabled } from "./proxyLogic";
+import { coreStatusTone, coreToggleMeta, describeCoreStatus, isCoreStarting, isCoreToggleDisabled, sourceHealthTone } from "./proxyLogic";
 import { Button, ErrorState, LoadingState, PageShell, StatusBadge } from "../components/ui";
 
 // 代理配置：核心启停、代理源管理、节点测速与实例绑定（与实例页共用 ProxyService 绑定关系）。
@@ -42,6 +42,7 @@ export default function ProxyConfigPage() {
   const coreInFlightRef = useRef(0);
   const coreStartingRef = useRef(false);
   const coreStoppingRef = useRef(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [confirmDeleteSource, setConfirmDeleteSource] = useState<SourceView | null>(null);
   const [testResults, setTestResults] = useState<Record<string, NodeTestResultView>>({});
@@ -268,6 +269,8 @@ export default function ProxyConfigPage() {
   const coreToggleDisabled = isCoreToggleDisabled(busy, status, coreStarting, coreStopping);
   const coreLoading = busy === "core" && (!startingNow || coreStopping);
   const statusDisplay = describeCoreStatus(status, coreStarting);
+  const srcTone = sourceHealthTone(sources);
+  const srcDotClass = srcTone === "ok" ? "bg-(--ok)" : srcTone === "danger" ? "bg-(--danger)" : "bg-(--text-faint)";
 
   return (
     <PageShell variant="workspace">
@@ -282,8 +285,9 @@ export default function ProxyConfigPage() {
           {!coreLoading && (coreMeta.isStop ? <Square size={14} /> : <Play size={14} />)}
           {coreMeta.buttonLabel}
         </Button>
-        <Button variant="secondary" size="md" disabled={busy !== null} onClick={() => setAddOpen(true)}>
-          <Plus size={14} /> 添加
+        <Button variant="secondary" size="md" disabled={busy !== null} onClick={() => setSourcesOpen(true)}>
+          代理源
+          <span aria-hidden="true" className={`inline-block h-2 w-2 rounded-full ${srcDotClass}`} />
         </Button>
         <StatusBadge
           live
@@ -313,7 +317,6 @@ export default function ProxyConfigPage() {
         />
       ) : (
         <>
-          <SourceCard sources={sources} disabled={busy !== null} onRefresh={updateSource} onRequestDelete={setConfirmDeleteSource} />
           <BindingCard
             nodes={nodes}
             testResults={testResults}
@@ -326,6 +329,16 @@ export default function ProxyConfigPage() {
           />
         </>
       )}
+
+      <SourcesModal
+        open={sourcesOpen}
+        sources={sources}
+        disabled={busy !== null}
+        onClose={() => setSourcesOpen(false)}
+        onAdd={() => setAddOpen(true)}
+        onRefresh={updateSource}
+        onRequestDelete={setConfirmDeleteSource}
+      />
 
       {addOpen && (
         <AddSourceDialog open busy={busy !== null} submitting={busy === "add"} onClose={() => setAddOpen(false)} onSubmit={submitAdd} />

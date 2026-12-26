@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppWindow, FolderOpen, Plus, Trash2 } from "lucide-react";
-import { BrowserService, type BrowserView } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
+import { BrowserService, InstanceService, type BrowserView } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { notifyError, notifyWarning } from "../stores/useNotificationStore";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
@@ -13,6 +13,7 @@ import { AlertBanner, Button, EmptyState, ErrorState, LoadingState, PageShell, S
 // 浏览器内核：纯路径登记，不做探测/验证/下载。
 export default function KernelsPage() {
   const [browsers, setBrowsers] = useState<BrowserView[]>([]);
+  const [usageCounts, setUsageCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const action = useExclusiveAction();
   const busy = action.busyKey;
@@ -25,9 +26,20 @@ export default function KernelsPage() {
   const reload = useCallback(async (): Promise<string | null> => {
     const seq = reloadGuard.next();
     try {
-      const list = await BrowserService.ListBrowsers();
+      const [browsersRes, instancesRes] = await Promise.allSettled([
+        BrowserService.ListBrowsers(),
+        InstanceService.ListInstances(),
+      ]);
+      if (browsersRes.status === "rejected") throw browsersRes.reason;
       if (!reloadGuard.isCurrent(seq)) return null;
-      setBrowsers(list ?? []);
+      setBrowsers(browsersRes.value ?? []);
+      if (instancesRes.status === "fulfilled") {
+        const counts: Record<string, number> = {};
+        for (const inst of instancesRes.value ?? []) {
+          if (inst.kernelId) counts[inst.kernelId] = (counts[inst.kernelId] ?? 0) + 1;
+        }
+        setUsageCounts(counts);
+      }
       loadedRef.current = true;
       setLoadError(null);
       setRefreshError(null);
@@ -117,7 +129,14 @@ export default function KernelsPage() {
           <ul className="divide-y divide-(--border)">
             {browsers.map((b) => (
               <li key={b.id} className="flex flex-col gap-2 px-4 py-3 hover:bg-(--hover-bg)">
-                <span className="text-sm font-medium">{b.name}</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium">{b.name}</span>
+                  {(usageCounts[b.id] ?? 0) > 0 && (
+                    <span className="rounded-md bg-(--bg-subtle) px-2 py-0.5 text-xs text-(--text-dim)">
+                      已关联 {usageCounts[b.id]} 个实例
+                    </span>
+                  )}
+                </div>
                 <span className="break-all font-mono text-xs text-(--text-faint)" title={b.executablePath}>{b.executablePath}</span>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button

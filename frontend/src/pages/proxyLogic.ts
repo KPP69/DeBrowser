@@ -102,3 +102,9 @@ export function coreStatusTone(
   if (status && status.message) return "danger";
   return "neutral";
 }
+
+export function sourceHealthTone(sources: readonly { nodeCount: number }[]): StatusTone {
+  if (sources.length === 0) return "neutral";
+  if (sources.some((s) => s.nodeCount <= 0)) return "danger";
+  return "ok";
+}

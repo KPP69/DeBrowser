@@ -59,9 +59,10 @@ function BookmarkFormModal(props: {
       open
       title={props.isBookmark ? "书签表单" : "文件夹表单"}
       hideTitle
+      busy={props.busy}
       onClose={handleClose}
       onSubmit={() => void submit()}
-      footer={<ModalFooter cancelDisabled={props.busy} submitDisabled={props.busy} submitLabel="保存" onCancel={handleClose} onSubmit={() => void submit()} />}
+      footer={<ModalFooter busy={props.busy} cancelDisabled={props.busy} submitDisabled={props.busy} submitLabel="保存" onCancel={handleClose} onSubmit={() => void submit()} />}
     >
       {props.header}
       <div className="mt-3 flex flex-col gap-3">

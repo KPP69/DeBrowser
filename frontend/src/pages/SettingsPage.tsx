@@ -153,23 +153,25 @@ export default function SettingsPage() {
     } else {
       bytes = capChoice;
     }
-    void capAction.run(
-      "capacity",
-      {
-        module: "系统设置",
-        action: "logs.set_capacity",
-        errorPrefix: "设置失败：",
-        onStart: () => setCapError(null),
-        onSuccess: () => {
+    setCapError(null);
+    void capAction
+      .runModal(
+        "capacity",
+        {
+          module: "系统设置",
+          action: "logs.set_capacity",
+          errorPrefix: "设置失败：",
+        },
+        async (opId) => {
+          await DataService.SetLogCapacity(opId, bytes);
           setCapacityDialog(false);
           refresh();
+          return `日志容量已设置为 ${formatCapacity(bytes)}。`;
         },
-      },
-      async (opId) => {
-        await DataService.SetLogCapacity(opId, bytes);
-        return `日志容量已设置为 ${formatCapacity(bytes)}。`;
-      },
-    );
+      )
+      .catch((err: unknown) => {
+        setCapError(errText(err));
+      });
   }, [capAction, capChoice, capCustomMB, refresh]);
 
   const savingTheme = themeAction.busy;
