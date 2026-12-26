@@ -405,7 +405,7 @@ func (s *BookmarkService) syncBookmarks(nodeIDs []string, instanceIDs []string) 
 	}
 	sort.SliceStable(tops, func(i, j int) bool { return tops[i].SortOrder < tops[j].SortOrder })
 
-	totalBookmarks := countLibraryBookmarks(tops, children)
+	totalBookmarks := countLibraryBookmarks(tops, children, map[string]bool{})
 	seenInst := make(map[string]bool, len(instanceIDs))
 	for _, instanceID := range instanceIDs {
 		if seenInst[instanceID] {
@@ -464,8 +464,9 @@ func (s *BookmarkService) syncToInstance(instanceID string, tops []model.Bookmar
 	initialCount := loaded.CountBookmarks()
 	bar := loaded.EnsureBookmarkBar()
 	changed := false
+	visited := map[string]bool{}
 	for _, top := range tops {
-		if s.addLibraryNode(loaded, bar, top, children, &res) {
+		if s.addLibraryNode(loaded, bar, top, children, visited, &res) {
 			changed = true
 		}
 	}
@@ -488,8 +489,13 @@ func (s *BookmarkService) syncToInstance(instanceID string, tops []model.Bookmar
 	return res
 }
 
-func (s *BookmarkService) addLibraryNode(file *chromebookmarks.File, target map[string]any, node model.BookmarkNode, children map[string][]model.BookmarkNode, res *SyncInstanceResult) bool {
+func (s *BookmarkService) addLibraryNode(file *chromebookmarks.File, target map[string]any, node model.BookmarkNode, children map[string][]model.BookmarkNode, visited map[string]bool, res *SyncInstanceResult) bool {
 	if node.Kind == model.BookmarkKindFolder {
+		if visited[node.ID] {
+			return false
+		}
+		visited[node.ID] = true
+		defer delete(visited, node.ID)
 		changed := false
 		folder := chromebookmarks.FindChildFolder(target, node.Name)
 		if folder == nil {
@@ -498,7 +504,7 @@ func (s *BookmarkService) addLibraryNode(file *chromebookmarks.File, target map[
 			changed = true
 		}
 		for _, child := range children[node.ID] {
-			if s.addLibraryNode(file, folder, child, children, res) {
+			if s.addLibraryNode(file, folder, child, children, visited, res) {
 				changed = true
 			}
 		}
@@ -513,11 +519,16 @@ func (s *BookmarkService) addLibraryNode(file *chromebookmarks.File, target map[
 	return true
 }
 
-func countLibraryBookmarks(tops []model.BookmarkNode, children map[string][]model.BookmarkNode) int {
+func countLibraryBookmarks(tops []model.BookmarkNode, children map[string][]model.BookmarkNode, visited map[string]bool) int {
 	total := 0
 	for _, node := range tops {
 		if node.Kind == model.BookmarkKindFolder {
-			total += countLibraryBookmarks(children[node.ID], children)
+			if visited[node.ID] {
+				continue
+			}
+			visited[node.ID] = true
+			total += countLibraryBookmarks(children[node.ID], children, visited)
+			delete(visited, node.ID)
 		} else {
 			total++
 		}

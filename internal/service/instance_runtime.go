@@ -165,17 +165,6 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	shutting := s.shuttingDown
 	s.rtMu.Unlock()
 	s.startWatch(id, w)
-	if shutting {
-		_ = proc.CloseGracefully(abortCloseTimeout)
-		if !processExited(proc) {
-			if fc, ok := proc.(forceCloser); ok {
-				_ = fc.ForceClose(2 * time.Second)
-			}
-		}
-		s.detachWatch(id, w, false)
-		return fail(fmt.Errorf("应用正在退出，已取消启动"))
-	}
-
 	abort := func(err error) error {
 		op.Step("确认浏览器运行", logging.StatusFailed, nil)
 		if confirmChildExited(proc) {
@@ -212,6 +201,22 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 			return fail(err)
 		}
 		return fail(fmt.Errorf("无法确认浏览器进程是否已退出，实例已进入无法确认状态：%w", err))
+	}
+	cancelForShutdown := func() error {
+		_ = proc.CloseGracefully(abortCloseTimeout)
+		if !processExited(proc) {
+			if fc, ok := proc.(forceCloser); ok {
+				_ = fc.ForceClose(2 * time.Second)
+			}
+		}
+		if processExited(proc) {
+			s.detachWatch(id, w, false)
+			return fail(fmt.Errorf("应用正在退出，已取消启动"))
+		}
+		return abort(fmt.Errorf("应用正在退出，已取消启动"))
+	}
+	if shutting {
+		return cancelForShutdown()
 	}
 	select {
 	case <-proc.Exited():
@@ -255,17 +260,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	s.rtMu.Lock()
 	if s.shuttingDown {
 		s.rtMu.Unlock()
-		_ = proc.CloseGracefully(abortCloseTimeout)
-		if !processExited(proc) {
-			if fc, ok := proc.(forceCloser); ok {
-				_ = fc.ForceClose(2 * time.Second)
-			}
-		}
-		if processExited(proc) {
-			s.detachWatch(id, w, false)
-			return fail(fmt.Errorf("应用正在退出，已取消启动"))
-		}
-		return abort(fmt.Errorf("应用正在退出，已取消启动"))
+		return cancelForShutdown()
 	}
 	if w.exited || processExited(proc) {
 		s.rtMu.Unlock()

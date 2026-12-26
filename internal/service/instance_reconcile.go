@@ -169,9 +169,15 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		s.noteReconcile(inst.ID, "启动时重新识别运行中的实例", logging.StatusSuccess, "")
 		s.log.Info("re-attached to running browser instance", "id", inst.ID, "pid", rt.PID, "cdpPort", cdpPort)
 	case verifyGone, verifyNotOurs:
+		s.rtMu.Lock()
+		if s.shuttingDown || s.procs[inst.ID] != nil || s.transient[inst.ID] != "" {
+			s.rtMu.Unlock()
+			return
+		}
 		_ = s.store.DeleteInstanceRuntime(c, rt.InstanceID)
 		_ = s.store.SetInstanceStatus(c, inst.ID, model.StatusStopped)
-		s.clearUnverifiedMark(inst.ID)
+		delete(s.unverified, inst.ID)
+		s.rtMu.Unlock()
 		action := "启动时确认实例已关闭"
 		if outcome == verifyNotOurs {
 			action = "启动时确认原记录进程已不属于该实例"
@@ -182,6 +188,10 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		// Keep runtime record and persisted status intact; mark unverifiedStartup so
 		// effective status is StatusUnknown until lazy recovery or next startup.
 		s.rtMu.Lock()
+		if s.shuttingDown || s.procs[inst.ID] != nil || s.transient[inst.ID] != "" {
+			s.rtMu.Unlock()
+			return
+		}
 		s.unverified[inst.ID] = unverifiedStartup
 		s.rtMu.Unlock()
 		s.noteReconcile(inst.ID, "启动时无法确认实例运行状态", logging.StatusFailed, "进程身份无法确认，已进入安全保持状态")
