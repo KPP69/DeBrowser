@@ -2,11 +2,15 @@ package mihomo
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -14,55 +18,82 @@ import (
 // deterministically without touching the Windows registry.
 var systemProxyLookupFn = readSystemProxyURL
 
+// proxyHeaderTimeoutCap limits how long a configured proxy gets to connect and
+// return response headers before falling back to direct. Body streaming uses
+// the full caller timeout plus an idle-read guard.
+var proxyHeaderTimeoutCap = 20 * time.Second
+
+// bodyIdleTimeout aborts a stalled response body stream that delivers zero
+// bytes for this duration while letting slow but active transfers finish.
+var bodyIdleTimeout = 30 * time.Second
+
+var errHTTPSDowngrade = errors.New("refusing HTTPS to HTTP redirect downgrade")
+
 // DoWithSystemProxy executes req following the PC's active network path:
 //  1. Environment proxy (HTTP_PROXY / HTTPS_PROXY / ALL_PROXY) if set;
 //  2. Windows manual system proxy (Internet Settings registry) if enabled;
 //  3. Direct connection otherwise (which naturally traverses an active TUN).
 //
-// If a configured proxy is dead, stalls, or returns a proxy-layer error
-// (407/502/503/504) while ctx is still live, it falls back once to direct.
+// If a configured proxy is unreachable or stalls at the transport layer while
+// ctx is still live, it falls back once to direct. HTTP status responses
+// (including 407/502/503/504) are returned directly without bypassing the proxy.
 func DoWithSystemProxy(ctx context.Context, req *http.Request, timeout time.Duration) (*http.Response, error) {
 	proxyURL, err := resolvePCProxy(req)
 	if err == nil && proxyURL != nil {
-		proxyTimeout := timeout
-		if proxyTimeout <= 0 || proxyTimeout > 20*time.Second {
-			proxyTimeout = 20 * time.Second
+		headerTimeout := proxyHeaderTimeoutCap
+		if timeout > 0 && timeout < headerTimeout {
+			headerTimeout = timeout
 		}
-		pctx, pcancel := context.WithTimeout(ctx, proxyTimeout)
-		proxyReq := req.Clone(pctx)
-		resp, perr := newTransportClient(http.ProxyURL(proxyURL), 8*time.Second, 12*time.Second).Do(proxyReq)
-		if perr == nil && !isProxyFailureStatus(resp.StatusCode) {
-			// Keep pctx alive until the caller finishes reading resp.Body.
-			resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: pcancel}
+		pctx, pcancel := contextWithOptionalTimeout(ctx, timeout)
+		proxyReq, cloneErr := cloneRequestWithBody(req, pctx)
+		if cloneErr != nil {
+			pcancel()
+			return nil, cloneErr
+		}
+		resp, perr := newTransportClient(resolvePCProxy, 8*time.Second, headerTimeout).Do(proxyReq)
+		if perr == nil {
+			resp.Body = newIdleTimeoutBody(resp.Body, bodyIdleTimeout, pcancel)
 			return resp, nil
 		}
-		if resp != nil && resp.Body != nil {
-			_ = resp.Body.Close()
-		}
 		pcancel()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if ctx.Err() != nil || errors.Is(perr, errHTTPSDowngrade) {
+			return nil, perr
 		}
-		// Stale/unreachable manual proxy or proxy-layer failure: fall back once to direct.
+		// Unreachable/stalled proxy at transport layer: fall back once to direct.
 	}
 
-	dctx := ctx
-	var dcancel context.CancelFunc
-	if timeout > 0 {
-		dctx, dcancel = context.WithTimeout(ctx, timeout)
+	dctx, dcancel := contextWithOptionalTimeout(ctx, timeout)
+	directReq, cloneErr := cloneRequestWithBody(req, dctx)
+	if cloneErr != nil {
+		dcancel()
+		return nil, cloneErr
 	}
-	directReq := req.Clone(dctx)
 	resp, derr := newTransportClient(nil, 15*time.Second, 30*time.Second).Do(directReq)
 	if derr != nil {
-		if dcancel != nil {
-			dcancel()
-		}
+		dcancel()
 		return nil, derr
 	}
-	if dcancel != nil {
-		resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: dcancel}
-	}
+	resp.Body = newIdleTimeoutBody(resp.Body, bodyIdleTimeout, dcancel)
 	return resp, nil
+}
+
+func contextWithOptionalTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout > 0 {
+		return context.WithTimeout(parent, timeout)
+	}
+	return context.WithCancel(parent)
+}
+
+func cloneRequestWithBody(req *http.Request, ctx context.Context) (*http.Request, error) {
+	cloned := req.Clone(ctx)
+	if req.GetBody != nil {
+		body, err := req.GetBody()
+		if err != nil {
+			return nil, err
+		}
+		cloned.Body = body
+	}
+	return cloned, nil
 }
 
 func resolvePCProxy(req *http.Request) (*url.URL, error) {
@@ -84,24 +115,58 @@ func newTransportClient(proxyFn func(*http.Request) (*url.URL, error), dialTimeo
 		ForceAttemptHTTP2:     true,
 		DisableKeepAlives:     true,
 	}
-	return &http.Client{Transport: tr}
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return fmt.Errorf("%w: %s -> %s", errHTTPSDowngrade, via[len(via)-1].URL.Scheme, req.URL.Scheme)
+			}
+			return nil
+		},
+	}
 }
 
-func isProxyFailureStatus(code int) bool {
-	return code == http.StatusProxyAuthRequired ||
-		code == http.StatusBadGateway ||
-		code == http.StatusServiceUnavailable ||
-		code == http.StatusGatewayTimeout
+type idleTimeoutBody struct {
+	rc      io.ReadCloser
+	cancel  context.CancelFunc
+	idle    time.Duration
+	mu      sync.Mutex
+	timer   *time.Timer
+	stopped bool
 }
 
-type cancelOnClose struct {
-	io.ReadCloser
-	cancel context.CancelFunc
+func newIdleTimeoutBody(rc io.ReadCloser, idle time.Duration, cancel context.CancelFunc) io.ReadCloser {
+	b := &idleTimeoutBody{rc: rc, cancel: cancel, idle: idle}
+	if idle > 0 {
+		b.timer = time.AfterFunc(idle, cancel)
+	}
+	return b
 }
 
-func (c *cancelOnClose) Close() error {
-	err := c.ReadCloser.Close()
-	c.cancel()
+func (b *idleTimeoutBody) Read(p []byte) (int, error) {
+	n, err := b.rc.Read(p)
+	if n > 0 && b.idle > 0 {
+		b.mu.Lock()
+		if !b.stopped && b.timer != nil {
+			b.timer.Reset(b.idle)
+		}
+		b.mu.Unlock()
+	}
+	return n, err
+}
+
+func (b *idleTimeoutBody) Close() error {
+	b.mu.Lock()
+	b.stopped = true
+	if b.timer != nil {
+		b.timer.Stop()
+	}
+	b.mu.Unlock()
+	err := b.rc.Close()
+	b.cancel()
 	return err
 }
 
@@ -162,12 +227,12 @@ func parseProxyEndpoint(raw, defaultScheme string) (*url.URL, error) {
 	return u, nil
 }
 
-// matchesProxyOverride reports whether host matches a Windows ProxyOverride
-// semicolon-separated bypass list (supporting exact hosts, "<local>", and
-// simple "*" prefix/suffix wildcards such as "127.*" or "*.local").
-func matchesProxyOverride(override, host string) bool {
-	host = strings.ToLower(strings.TrimSpace(host))
-	if override == "" || host == "" {
+// matchesProxyOverride reports whether hostPort matches a Windows ProxyOverride
+// semicolon-separated bypass list (supporting exact hosts, host:port, "<local>",
+// IPv6 literals, and "*" wildcards).
+func matchesProxyOverride(override, hostPort string) bool {
+	reqHost, reqPort := splitOverrideHostPort(hostPort)
+	if override == "" || reqHost == "" {
 		return false
 	}
 	for _, rule := range strings.Split(override, ";") {
@@ -176,20 +241,69 @@ func matchesProxyOverride(override, host string) bool {
 			continue
 		}
 		if rule == "<local>" {
-			if !strings.Contains(host, ".") {
+			if isLocalOverrideHost(reqHost) {
 				return true
 			}
 			continue
 		}
-		if rule == host {
-			return true
+		ruleHost, rulePort := splitOverrideHostPort(rule)
+		if rulePort != "" {
+			if reqPort == "" || !wildcardMatch(rulePort, reqPort) {
+				continue
+			}
 		}
-		if strings.HasPrefix(rule, "*") && strings.HasSuffix(host, rule[1:]) {
-			return true
-		}
-		if strings.HasSuffix(rule, "*") && strings.HasPrefix(host, rule[:len(rule)-1]) {
+		if wildcardMatch(ruleHost, reqHost) {
 			return true
 		}
 	}
 	return false
+}
+
+func splitOverrideHostPort(raw string) (host, port string) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return "", ""
+	}
+	if h, p, err := net.SplitHostPort(s); err == nil {
+		return strings.Trim(h, "[]"), p
+	}
+	return strings.Trim(s, "[]"), ""
+}
+
+func isLocalOverrideHost(host string) bool {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast()
+	}
+	return !strings.Contains(host, ".")
+}
+
+func wildcardMatch(pattern, target string) bool {
+	if pattern == target {
+		return true
+	}
+	if !strings.Contains(pattern, "*") {
+		return false
+	}
+	pi, ti := 0, 0
+	starIdx, matchIdx := -1, 0
+	for ti < len(target) {
+		if pi < len(pattern) && pattern[pi] == target[ti] {
+			pi++
+			ti++
+		} else if pi < len(pattern) && pattern[pi] == '*' {
+			starIdx = pi
+			matchIdx = ti
+			pi++
+		} else if starIdx != -1 {
+			pi = starIdx + 1
+			matchIdx++
+			ti = matchIdx
+		} else {
+			return false
+		}
+	}
+	for pi < len(pattern) && pattern[pi] == '*' {
+		pi++
+	}
+	return pi == len(pattern)
 }

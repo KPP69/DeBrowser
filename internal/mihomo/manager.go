@@ -120,7 +120,7 @@ func EnsureBinary(ctx context.Context, workdir string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := DoWithSystemProxy(ctx, req, 90*time.Second)
+	resp, err := DoWithSystemProxy(ctx, req, 5*time.Minute)
 	if err != nil {
 		return fmt.Errorf("下载 Mihomo 核心失败：%w", err)
 	}
@@ -145,8 +145,23 @@ func EnsureBinary(ctx context.Context, workdir string) error {
 	if err := os.MkdirAll(workdir, 0o750); err != nil {
 		return err
 	}
-	tmp := bin + ".tmp"
-	if err := os.WriteFile(tmp, exe, 0o750); err != nil {
+	tmpFile, err := os.CreateTemp(workdir, "mihomo-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := tmpFile.Name()
+	if _, err := tmpFile.Write(exe); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := tmpFile.Chmod(0o750); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, bin); err != nil {

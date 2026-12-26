@@ -89,14 +89,22 @@ func (s *InstanceService) watchProcess(instanceID string, w *procWatch) {
 		}
 		c, cancel := ctx()
 		defer cancel()
-		_ = s.store.DeleteInstanceRuntime(c, instanceID)
+		delErr := s.store.DeleteInstanceRuntime(c, instanceID)
 		code := w.proc.ExitCode()
 		status, action, recStatus := model.StatusStopped, "浏览器进程已退出", logging.StatusSuccess
 		if code != 0 && !stopAsked {
 			status, action, recStatus = model.StatusError, "浏览器进程异常退出", logging.StatusFailed
 		}
-		_ = s.store.SetInstanceStatus(c, instanceID, status)
-		s.clearUnverifiedMark(instanceID)
+		setErr := s.store.SetInstanceStatus(c, instanceID, status)
+		if delErr != nil || setErr != nil {
+			s.log.Warn("browser exit DB cleanup failed; retaining unverified hold",
+				"instance", instanceID, "deleteRuntimeErr", delErr, "setStatusErr", setErr)
+			s.rtMu.Lock()
+			s.unverified[instanceID] = unverifiedStartup
+			s.rtMu.Unlock()
+		} else {
+			s.clearUnverifiedMark(instanceID)
+		}
 		if s.Auditor != nil {
 			s.Auditor.RecordRuntime("浏览器实例", action, recStatus, map[string]string{
 				"instance_id": instanceID,

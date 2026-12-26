@@ -333,6 +333,8 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 		switch s.effectiveStatus(current) {
 		case model.StatusRunning, model.StatusStarting, model.StatusStopping:
 			return model.Instance{}, fmt.Errorf("实例正在运行，不能更换内核")
+		case model.StatusUnknown:
+			return model.Instance{}, fmt.Errorf("实例运行状态无法确认，暂不能更换内核")
 		}
 	}
 

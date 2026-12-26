@@ -30,7 +30,7 @@ func readSystemProxyURL(req *http.Request) (*url.URL, error) {
 		return nil, nil
 	}
 	override, _, _ := k.GetStringValue("ProxyOverride")
-	if matchesProxyOverride(override, req.URL.Hostname()) {
+	if matchesProxyOverride(override, req.URL.Host) {
 		return nil, nil
 	}
 	return parseWindowsProxyServer(server, req.URL.Scheme)

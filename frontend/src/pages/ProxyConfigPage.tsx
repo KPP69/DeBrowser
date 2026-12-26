@@ -73,7 +73,19 @@ export default function ProxyConfigPage() {
         lastStatusRef.current = JSON.stringify(st);
         setStatus(st);
       }
-      setSources(srcs ?? []);
+      const nextSources = srcs ?? [];
+      setSources(nextSources);
+      setFailedSourceIds((prev) => {
+        if (prev.size === 0) return prev;
+        const valid = new Set(nextSources.map((s) => s.id));
+        let changed = false;
+        const next = new Set<string>();
+        for (const id of prev) {
+          if (valid.has(id)) next.add(id);
+          else changed = true;
+        }
+        return changed ? next : prev;
+      });
       setNodes(nds ?? []);
       setBindings(bds ?? []);
       setInstances(insts ?? []);
@@ -367,9 +379,8 @@ export default function ProxyConfigPage() {
         source={confirmDeleteSource}
         busy={busy !== null}
         zIndex={30}
-        onCancel={() => setConfirmDeleteSource(null)}
+        onCancel={() => { if (busy === null) setConfirmDeleteSource(null); }}
         onConfirm={(src) => {
-          setConfirmDeleteSource(null);
           void run(
             `delete-${src.id}`,
             "proxy.source_delete",
@@ -377,6 +388,7 @@ export default function ProxyConfigPage() {
             async (opId) => {
               await ProxyService.DeleteSource(opId, src.id);
               markSourceFailed(src.id, false);
+              setConfirmDeleteSource(null);
             },
             `删除代理配置「${src.name}」失败：`,
           );

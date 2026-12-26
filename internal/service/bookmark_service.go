@@ -457,8 +457,15 @@ func (s *BookmarkService) syncToInstance(instanceID string, tops []model.Bookmar
 	}
 	initialCount := loaded.CountBookmarks()
 	bar := loaded.EnsureBookmarkBar()
+	changed := false
 	for _, top := range tops {
-		s.addLibraryNode(loaded, bar, top, children, &res)
+		if s.addLibraryNode(loaded, bar, top, children, &res) {
+			changed = true
+		}
+	}
+	if !changed {
+		res.Status = "success"
+		return res
 	}
 	if err := chromebookmarks.Save(pdir, loaded); err != nil {
 		res.Status, res.Reason = "failed", "写入书签文件失败："+err.Error()
@@ -473,22 +480,27 @@ func (s *BookmarkService) syncToInstance(instanceID string, tops []model.Bookmar
 	return res
 }
 
-func (s *BookmarkService) addLibraryNode(file *chromebookmarks.File, target map[string]any, node model.BookmarkNode, children map[string][]model.BookmarkNode, res *SyncInstanceResult) {
+func (s *BookmarkService) addLibraryNode(file *chromebookmarks.File, target map[string]any, node model.BookmarkNode, children map[string][]model.BookmarkNode, res *SyncInstanceResult) bool {
 	if node.Kind == model.BookmarkKindFolder {
+		changed := false
 		folder := chromebookmarks.FindChildFolder(target, node.Name)
 		if folder == nil {
 			folder = file.NewFolder(node.Name)
 			chromebookmarks.AppendChild(target, folder)
+			changed = true
 		}
 		for _, child := range children[node.ID] {
-			s.addLibraryNode(file, folder, child, children, res)
+			if s.addLibraryNode(file, folder, child, children, res) {
+				changed = true
+			}
 		}
-		return
+		return changed
 	}
 	if chromebookmarks.ChildHasURL(target, node.URL) {
 		res.Skipped++
-		return
+		return false
 	}
 	chromebookmarks.AppendChild(target, file.NewBookmark(node.Name, node.URL))
 	res.Added++
+	return true
 }

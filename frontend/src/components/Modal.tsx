@@ -83,7 +83,9 @@ export function useDialogBehavior(
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
-      previous?.focus?.();
+      if (previous && previous.isConnected && !previous.hasAttribute("disabled")) {
+        previous.focus();
+      }
     };
   }, [open, containerRef]);
 }

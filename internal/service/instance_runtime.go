@@ -181,9 +181,17 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		// If detachWatch reports alreadyExited, the watcher observed the exit before
 		// w.persisted was set and skipped DB cleanup; clear the just-written hold here.
 		if s.detachWatch(id, w, true) {
-			_ = s.store.DeleteInstanceRuntime(c, id)
-			_ = s.store.SetInstanceStatus(c, id, model.StatusStopped)
-			s.clearUnverifiedMark(id)
+			delErr := s.store.DeleteInstanceRuntime(c, id)
+			setErr := s.store.SetInstanceStatus(c, id, model.StatusStopped)
+			if delErr != nil || setErr != nil {
+				s.log.Warn("start abort DB cleanup failed; retaining unverified hold",
+					"instance", id, "deleteRuntimeErr", delErr, "setStatusErr", setErr)
+				s.rtMu.Lock()
+				s.unverified[id] = unverifiedStartup
+				s.rtMu.Unlock()
+			} else {
+				s.clearUnverifiedMark(id)
+			}
 			return fail(err)
 		}
 		return fail(fmt.Errorf("无法确认浏览器进程是否已退出，实例已进入无法确认状态：%w", err))

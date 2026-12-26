@@ -47,6 +47,17 @@ export default function ProxyNodePicker({
     return nodes.filter((n) => n.name.toLowerCase().includes(q));
   }, [nodes, query]);
 
+  const closePicker = useCallback((restoreFocus = false) => {
+    setOpen(false);
+    setQuery("");
+    if (restoreFocus) {
+      const btn = triggerRef.current;
+      if (btn && btn.isConnected && !btn.disabled) {
+        btn.focus();
+      }
+    }
+  }, []);
+
   const updatePosition = useCallback(() => {
     const btn = triggerRef.current;
     if (!btn) return;
@@ -96,20 +107,20 @@ export default function ProxyNodePicker({
     if (!open) return;
     const onDoc = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false);
+        closePicker(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || isImeComposing(e)) return;
       if (!isTopLayer()) return;
       e.stopImmediatePropagation();
-      setOpen(false);
+      closePicker(true);
     };
     const onScroll = (e: Event) => {
       if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
         return;
       }
-      updatePosition();
+      closePicker(false);
     };
     document.addEventListener("mousedown", onDoc);
     document.addEventListener("keydown", onKey);
@@ -121,11 +132,10 @@ export default function ProxyNodePicker({
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", onScroll, true);
     };
-  }, [open, isTopLayer, updatePosition]);
+  }, [open, isTopLayer, updatePosition, closePicker]);
 
   const choose = (nodeId: string) => {
-    setOpen(false);
-    setQuery("");
+    closePicker(true);
     onChange(nodeId);
   };
 
@@ -141,7 +151,7 @@ export default function ProxyNodePicker({
         aria-label={ariaLabel}
         aria-expanded={open}
         className="flex w-full items-center gap-2 rounded-md border border-(--border) bg-(--input-bg) px-2.5 py-1.5 text-left text-sm text-(--text-main) outline-none transition enabled:hover:bg-(--hover-bg) disabled:opacity-40 disabled:cursor-not-allowed"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => (open ? closePicker(false) : setOpen(true))}
       >
         <span className="min-w-0 flex-1 truncate">{selected ? selected.name : "未设置"}</span>
         <ChevronDown size={14} className="shrink-0 text-(--text-faint)" />

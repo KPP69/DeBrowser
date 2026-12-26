@@ -2,10 +2,12 @@ package mihomo
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,24 +42,29 @@ func TestParseWindowsProxyServer(t *testing.T) {
 }
 
 func TestMatchesProxyOverride(t *testing.T) {
-	override := "localhost;127.*;*.local;<local>"
-	for _, host := range []string{"localhost", "127.0.0.1", "printer.local", "intranet"} {
+	override := "localhost;127.*;*.local;api.*.corp:8443;<local>"
+	for _, host := range []string{"localhost", "127.0.0.1", "printer.local", "intranet", "[::1]:8080", "api.cn.corp:8443"} {
 		if !matchesProxyOverride(override, host) {
 			t.Errorf("expected %q to match override %q", host, override)
 		}
 	}
-	for _, host := range []string{"github.com", "sub.example.com", "10.0.0.1"} {
+	for _, host := range []string{"github.com", "sub.example.com", "10.0.0.1", "2001:4860:4860::8888", "[2606:4700:4700::1111]:443", "api.cn.corp:443"} {
 		if matchesProxyOverride(override, host) {
 			t.Errorf("expected %q NOT to match override %q", host, override)
 		}
 	}
 }
 
-func TestDoWithSystemProxyUsesProxyAndFallsBackToDirect(t *testing.T) {
+func TestDoWithSystemProxyUsesProxyAndFallsBackOnlyOnTransportError(t *testing.T) {
+	directHits := 0
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits++
 		_, _ = w.Write([]byte("DIRECT-OK"))
 	}))
 	defer target.Close()
+
+	origLookup := systemProxyLookupFn
+	t.Cleanup(func() { systemProxyLookupFn = origLookup })
 
 	// 1. Live proxy serves the request.
 	proxyHit := false
@@ -66,9 +73,6 @@ func TestDoWithSystemProxyUsesProxyAndFallsBackToDirect(t *testing.T) {
 		_, _ = w.Write([]byte("PROXY-OK"))
 	}))
 	defer liveProxy.Close()
-
-	origLookup := systemProxyLookupFn
-	t.Cleanup(func() { systemProxyLookupFn = origLookup })
 
 	liveURL, _ := url.Parse(liveProxy.URL)
 	systemProxyLookupFn = func(_ *http.Request) (*url.URL, error) { return liveURL, nil }
@@ -80,30 +84,34 @@ func TestDoWithSystemProxyUsesProxyAndFallsBackToDirect(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if !proxyHit || string(body) != "PROXY-OK" {
-		t.Fatalf("expected live proxy hit, proxyHit=%v body=%q", proxyHit, string(body))
+	if !proxyHit || string(body) != "PROXY-OK" || directHits != 0 {
+		t.Fatalf("expected live proxy hit without direct hit, proxyHit=%v directHits=%d body=%q", proxyHit, directHits, string(body))
 	}
 
-	// 2. Proxy returns 502 Bad Gateway -> falls back once to direct.
-	badProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
-	}))
-	defer badProxy.Close()
-	badURL, _ := url.Parse(badProxy.URL)
-	systemProxyLookupFn = func(_ *http.Request) (*url.URL, error) { return badURL, nil }
+	// 2. Proxy returns 407 or 502 -> MUST NOT fall back to direct (prevents leaking subscription URLs).
+	for _, code := range []int{http.StatusProxyAuthRequired, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		statusProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+		}))
+		statusURL, _ := url.Parse(statusProxy.URL)
+		systemProxyLookupFn = func(_ *http.Request) (*url.URL, error) { return statusURL, nil }
 
-	req2, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, target.URL, nil)
-	resp2, err := DoWithSystemProxy(context.Background(), req2, 5*time.Second)
-	if err != nil {
-		t.Fatalf("fallback on 502: %v", err)
-	}
-	body2, _ := io.ReadAll(resp2.Body)
-	_ = resp2.Body.Close()
-	if string(body2) != "DIRECT-OK" {
-		t.Fatalf("expected DIRECT-OK fallback on 502, got %q", string(body2))
+		reqStatus, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, target.URL, nil)
+		respStatus, err := DoWithSystemProxy(context.Background(), reqStatus, 5*time.Second)
+		statusProxy.Close()
+		if err != nil {
+			t.Fatalf("status %d returned unexpected err: %v", code, err)
+		}
+		_ = respStatus.Body.Close()
+		if respStatus.StatusCode != code {
+			t.Fatalf("expected status %d directly from proxy, got %d", code, respStatus.StatusCode)
+		}
+		if directHits != 0 {
+			t.Fatalf("status %d must never bypass proxy to direct (directHits=%d)", code, directHits)
+		}
 	}
 
-	// 3. Dead/unreachable proxy -> falls back once to direct.
+	// 3. Dead/unreachable proxy (transport error) -> falls back once to direct.
 	deadURL, _ := url.Parse("http://127.0.0.1:1")
 	systemProxyLookupFn = func(_ *http.Request) (*url.URL, error) { return deadURL, nil }
 
@@ -114,7 +122,80 @@ func TestDoWithSystemProxyUsesProxyAndFallsBackToDirect(t *testing.T) {
 	}
 	body3, _ := io.ReadAll(resp3.Body)
 	_ = resp3.Body.Close()
-	if string(body3) != "DIRECT-OK" {
-		t.Fatalf("expected DIRECT-OK fallback on dead proxy, got %q", string(body3))
+	if string(body3) != "DIRECT-OK" || directHits != 1 {
+		t.Fatalf("expected DIRECT-OK fallback on dead proxy, directHits=%d body=%q", directHits, string(body3))
+	}
+}
+
+func TestDoWithSystemProxyAllowsSlowBodyBeyondHeaderCap(t *testing.T) {
+	origHeaderCap := proxyHeaderTimeoutCap
+	origIdle := bodyIdleTimeout
+	origLookup := systemProxyLookupFn
+	t.Cleanup(func() {
+		proxyHeaderTimeoutCap = origHeaderCap
+		bodyIdleTimeout = origIdle
+		systemProxyLookupFn = origLookup
+	})
+
+	// Simulate a fast response header followed by a body stream that takes longer
+	// than proxyHeaderTimeoutCap while still making steady progress.
+	proxyHeaderTimeoutCap = 120 * time.Millisecond
+	bodyIdleTimeout = 500 * time.Millisecond
+
+	slowProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher, _ := w.(http.Flusher)
+		w.WriteHeader(http.StatusOK)
+		if flusher != nil {
+			flusher.Flush()
+		}
+		for range 4 {
+			time.Sleep(60 * time.Millisecond)
+			_, _ = w.Write([]byte("chunk-"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}))
+	defer slowProxy.Close()
+
+	proxyURL, _ := url.Parse(slowProxy.URL)
+	systemProxyLookupFn = func(_ *http.Request) (*url.URL, error) { return proxyURL, nil }
+
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://example.invalid/file.zip", nil)
+	resp, err := DoWithSystemProxy(context.Background(), req, 3*time.Second)
+	if err != nil {
+		t.Fatalf("slow streaming via proxy failed: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatalf("reading slow body failed: %v", err)
+	}
+	if string(body) != "chunk-chunk-chunk-chunk-" {
+		t.Fatalf("unexpected body %q", string(body))
+	}
+}
+
+func TestDoWithSystemProxyBlocksHTTPSDowngradeRedirect(t *testing.T) {
+	plainTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("PLAINTEXT"))
+	}))
+	defer plainTarget.Close()
+
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plainTarget.URL, http.StatusFound)
+	}))
+	defer tlsServer.Close()
+
+	// Exercise CheckRedirect directly via newTransportClient's CheckRedirect logic.
+	client := newTransportClient(nil, time.Second, time.Second)
+	fromReq, _ := http.NewRequest(http.MethodGet, "https://example.com/sub", nil)
+	toReq, _ := http.NewRequest(http.MethodGet, "http://example.com/sub", nil)
+	err := client.CheckRedirect(toReq, []*http.Request{fromReq})
+	if !errors.Is(err, errHTTPSDowngrade) {
+		t.Fatalf("expected errHTTPSDowngrade, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "https -> http") {
+		t.Fatalf("expected downgrade details in error, got %v", err)
 	}
 }
