@@ -275,7 +275,7 @@ func TestStopAllForShutdownGracefulAndForceFallback(t *testing.T) {
 	svc.rtMu.Unlock()
 	stubbornProc.closeErr = fmt.Errorf("blocked by beforeunload confirm")
 
-	svc.StopAllForShutdown(50 * time.Millisecond)
+	StopAllInstancesForShutdown(svc, 50*time.Millisecond)
 
 	if graceProc.closes != 1 || graceProc.forceCloses != 0 {
 		t.Fatalf("graceful proc closes=%d forceCloses=%d, want 1 and 0", graceProc.closes, graceProc.forceCloses)

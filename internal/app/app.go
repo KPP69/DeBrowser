@@ -124,7 +124,7 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 			if err := syncService.ServiceShutdown(); err != nil {
 				log.Warn("sync shutdown during app close failed", "error", err)
 			}
-			instanceService.StopAllForShutdown(5 * time.Second)
+			service.StopAllInstancesForShutdown(instanceService, 5*time.Second)
 			if err := proxyService.ServiceShutdown(); err != nil {
 				log.Warn("proxy shutdown during app close failed", "error", err)
 			}

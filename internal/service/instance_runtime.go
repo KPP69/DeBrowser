@@ -332,13 +332,14 @@ type forceCloser interface {
 	ForceClose(timeout time.Duration) error
 }
 
-// StopAllForShutdown closes every DeBrowser-tracked browser instance in
-// parallel during an explicit full-application exit: first sending a normal
+// StopAllInstancesForShutdown closes every DeBrowser-tracked browser instance
+// in parallel during an explicit full-application exit: first sending a normal
 // graceful close (waiting up to graceTimeout so Chromium flushes tabs and
 // cookies), then falling back to an identity-verified ForceClose for any
 // stubborn instance still open (such as one blocked by a webpage beforeunload
-// confirmation dialog).
-func (s *InstanceService) StopAllForShutdown(graceTimeout time.Duration) {
+// confirmation dialog). Kept as a package function so Wails does not expose it
+// as a frontend RPC binding.
+func StopAllInstancesForShutdown(s *InstanceService, graceTimeout time.Duration) {
 	type target struct {
 		id string
 		w  *procWatch
