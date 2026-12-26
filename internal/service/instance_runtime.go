@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/logging"
@@ -325,6 +326,55 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	s.rtMu.Unlock()
 	op.Step("关闭浏览器", logging.StatusFailed, nil)
 	return fmt.Errorf("关闭未完成：浏览器未能正常退出，实例仍在运行")
+}
+
+type forceCloser interface {
+	ForceClose(timeout time.Duration) error
+}
+
+// StopAllForShutdown closes every DeBrowser-tracked browser instance in
+// parallel during an explicit full-application exit: first sending a normal
+// graceful close (waiting up to graceTimeout so Chromium flushes tabs and
+// cookies), then falling back to an identity-verified ForceClose for any
+// stubborn instance still open (such as one blocked by a webpage beforeunload
+// confirmation dialog).
+func (s *InstanceService) StopAllForShutdown(graceTimeout time.Duration) {
+	type target struct {
+		id string
+		w  *procWatch
+	}
+	s.rtMu.Lock()
+	targets := make([]target, 0, len(s.procs))
+	for id, w := range s.procs {
+		s.transient[id] = model.StatusStopping
+		w.stopAsked = true
+		targets = append(targets, target{id: id, w: w})
+	}
+	s.rtMu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
+	var wg sync.WaitGroup
+	for _, t := range targets {
+		wg.Add(1)
+		go func(t target) {
+			defer wg.Done()
+			_ = t.w.proc.CloseGracefully(graceTimeout)
+			if !processExited(t.w.proc) {
+				if fc, ok := t.w.proc.(forceCloser); ok {
+					if err := fc.ForceClose(2 * time.Second); err != nil {
+						s.log.Warn("shutdown force-close failed", "id", t.id, "pid", t.w.proc.PID(), "error", err)
+					}
+				}
+			}
+			select {
+			case <-t.w.done:
+			case <-time.After(3 * time.Second):
+				s.log.Warn("shutdown timed out waiting for instance watcher cleanup", "id", t.id, "pid", t.w.proc.PID())
+			}
+		}(t)
+	}
+	wg.Wait()
 }
 
 // safeStartURL rejects CLI flag injection (leading '-'), ASCII control bytes

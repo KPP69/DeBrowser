@@ -250,6 +250,47 @@ func (p *winProcess) CloseGracefully(timeout time.Duration) error {
 	}
 }
 
+// ForceClose terminates this tracked browser process only after verifying its
+// OS creation timestamp still matches p.createdAt, so a recycled PID is never
+// touched. Used exclusively as a fallback during full DeBrowser shutdown when
+// a graceful WM_CLOSE is blocked (for example by a webpage beforeunload modal).
+func (p *winProcess) ForceClose(timeout time.Duration) error {
+	select {
+	case <-p.exited:
+		return nil
+	default:
+	}
+	h, err := openProcessWithAccess(p.pid, windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE)
+	if err != nil {
+		if errors.Is(err, ErrProcessGone) {
+			select {
+			case <-p.exited:
+			case <-time.After(timeout):
+			}
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	created, err := processCreatedAt(h)
+	if err != nil {
+		return fmt.Errorf("runner: verify creation time of %d before force close: %w", p.pid, err)
+	}
+	if created != p.createdAt {
+		return ErrIdentityMismatch
+	}
+	termErr := windows.TerminateProcess(h, 1)
+	select {
+	case <-p.exited:
+		return nil
+	case <-time.After(timeout):
+		if termErr != nil {
+			return fmt.Errorf("runner: terminate process %d: %w", p.pid, termErr)
+		}
+		return fmt.Errorf("runner: process %d did not exit within %s after force close", p.pid, timeout)
+	}
+}
+
 // --- Command line reading (NtQueryInformationProcess -> PEB).
 //
 // Reading another process's command line on Windows goes through

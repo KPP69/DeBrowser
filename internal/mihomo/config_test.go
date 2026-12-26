@@ -24,9 +24,18 @@ func TestGenerateShape(t *testing.T) {
 	for _, want := range []string{
 		"external-controller: 127.0.0.1:19097",
 		`secret: "s3cret"`,
+		"ipv6: false",
 		"unified-delay: true",
 		"tcp-concurrent: true",
 		"find-process-mode: off",
+		"sniffer:",
+		"force-dns-mapping: true",
+		"parse-pure-ip: true",
+		"override-destination: true",
+		"dns:",
+		"proxy-server-nameserver:",
+		"direct-nameserver:",
+		"https://1.1.1.1/dns-query",
 		`"name": "n-aaa"`,
 		`"name": "n-bbb"`,
 		"rule-providers:",
@@ -56,8 +65,8 @@ func TestGenerateShape(t *testing.T) {
 	if strings.Index(out, "port: 21001") > strings.Index(out, "port: 21002") {
 		t.Errorf("listeners not sorted:\n%s", out)
 	}
-	// Never emit fragile global IN-NAME / MATCH,REJECT / DNS hijacking / proxy-groups.
-	for _, banned := range []string{"IN-NAME", "MATCH,REJECT", "proxy-groups", "dns:", "tun:", "allow-lan:"} {
+	// Never emit fragile global IN-NAME / MATCH,REJECT / fake-ip / DNS listener / TUN / mixed-port / proxy-groups.
+	for _, banned := range []string{"IN-NAME", "MATCH,REJECT", "proxy-groups", "fake-ip", "listen: 0.0.0.0", "mixed-port:", "tun:", "allow-lan:"} {
 		if strings.Contains(out, banned) {
 			t.Errorf("generated config must not contain %q:\n%s", banned, out)
 		}
@@ -71,9 +80,12 @@ func TestGenerateShape(t *testing.T) {
 func TestGenerateEmpty(t *testing.T) {
 	out := Generate(nil, nil, 19097, "x")
 	for _, want := range []string{
+		"ipv6: false",
 		"unified-delay: true",
 		"tcp-concurrent: true",
 		"find-process-mode: off",
+		"sniffer:",
+		"dns:",
 		"proxies: []",
 		"listeners: []",
 	} {

@@ -4,6 +4,8 @@ export const AppEvents = {
   InstancesChanged: "instances:changed",
   ProxyChanged: "proxy:changed",
   SyncChanged: "sync:changed",
+  AppCloseRequested: "app:close_requested",
+  AppConfirmClose: "app:confirm_close",
 } as const;
 
 /**
@@ -18,5 +20,16 @@ export function subscribeEvent(eventName: string, handler: () => void): () => vo
     });
   } catch {
     return () => {};
+  }
+}
+
+/**
+ * Emit a custom event to the backend safely (no-op outside Wails runtime).
+ */
+export function emitEvent(eventName: string): void {
+  try {
+    void Events.Emit(eventName, null);
+  } catch {
+    // ignore outside Wails runtime
   }
 }

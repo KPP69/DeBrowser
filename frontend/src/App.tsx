@@ -13,10 +13,12 @@ import { AppStatus } from "../bindings/events";
 import Sidebar from "./components/layout/Sidebar";
 import TopBar from "./components/layout/TopBar";
 import NotificationCenter from "./components/notifications/NotificationCenter";
+import { Modal, ModalFooter } from "./components/Modal";
 import InstancesPage from "./pages/InstancesPage";
 import { LoadingState } from "./components/ui";
 import { useAppStore, type PageKey } from "./stores/useAppStore";
 import { notifyError } from "./stores/useNotificationStore";
+import { AppEvents, emitEvent, subscribeEvent } from "./lib/events";
 import { recordPageNavigation } from "./lib/operations";
 import { isTheme } from "./lib/theme";
 
@@ -47,6 +49,26 @@ export default function App() {
   const mainRef = useRef<HTMLElement | null>(null);
   const scrollPositions = useRef<Partial<Record<PageKey, number>>>({});
   const [visited, setVisited] = useState<Set<PageKey>>(() => new Set([page]));
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const [closing, setClosing] = useState(false);
+
+  useEffect(() => {
+    return subscribeEvent(AppEvents.AppCloseRequested, () => {
+      setCloseConfirmOpen(true);
+    });
+  }, []);
+
+  const handleCancelClose = useCallback(() => {
+    if (!closing) {
+      setCloseConfirmOpen(false);
+    }
+  }, [closing]);
+
+  const handleConfirmClose = useCallback(() => {
+    if (closing) return;
+    setClosing(true);
+    emitEvent(AppEvents.AppConfirmClose);
+  }, [closing]);
   useEffect(() => {
     setVisited((prev) => (prev.has(page) ? prev : new Set(prev).add(page)));
   }, [page]);
@@ -138,6 +160,27 @@ export default function App() {
         </main>
       </div>
       <NotificationCenter />
+      <Modal
+        open={closeConfirmOpen}
+        title="确认退出 DeBrowser"
+        zIndex={60}
+        onClose={handleCancelClose}
+        onSubmit={handleConfirmClose}
+        footer={
+          <ModalFooter
+            cancelLabel="取消"
+            submitLabel={closing ? "正在关闭…" : "确认退出"}
+            danger
+            busy={closing}
+            onCancel={handleCancelClose}
+            onSubmit={handleConfirmClose}
+          />
+        }
+      >
+        <p className="text-[13px] leading-relaxed text-(--text-secondary)">
+          确定要退出 DeBrowser 吗？退出后将同时关闭所有正在运行的浏览器实例、窗口同步和代理服务。
+        </p>
+      </Modal>
     </div>
   );
 }

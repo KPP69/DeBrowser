@@ -244,3 +244,52 @@ func TestIsStrictlyWithinDir(t *testing.T) {
 		}
 	}
 }
+
+func TestStopAllForShutdownGracefulAndForceFallback(t *testing.T) {
+	fl := newFakeLauncher()
+	svc, _, db := testRuntimeService(t, fl)
+	registerFakeBrowser(t, db, "reg-all-sd", "fake-browser.exe")
+
+	origSettle := startSettleDelay
+	startSettleDelay = 10 * time.Millisecond
+	t.Cleanup(func() { startSettleDelay = origSettle })
+
+	graceInst, err := svc.CreateInstance("", CreateInstanceInput{Name: "正常退出实例", BrowserID: "reg-all-sd"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubbornInst, err := svc.CreateInstance("", CreateInstanceInput{Name: "顽固弹窗实例", BrowserID: "reg-all-sd"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.StartInstance("", graceInst.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.StartInstance("", stubbornInst.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	svc.rtMu.Lock()
+	graceProc := svc.procs[graceInst.ID].proc.(*fakeProcess)
+	stubbornProc := svc.procs[stubbornInst.ID].proc.(*fakeProcess)
+	svc.rtMu.Unlock()
+	stubbornProc.closeErr = fmt.Errorf("blocked by beforeunload confirm")
+
+	svc.StopAllForShutdown(50 * time.Millisecond)
+
+	if graceProc.closes != 1 || graceProc.forceCloses != 0 {
+		t.Fatalf("graceful proc closes=%d forceCloses=%d, want 1 and 0", graceProc.closes, graceProc.forceCloses)
+	}
+	if stubbornProc.closes != 1 || stubbornProc.forceCloses != 1 {
+		t.Fatalf("stubborn proc closes=%d forceCloses=%d, want 1 and 1", stubbornProc.closes, stubbornProc.forceCloses)
+	}
+	for _, id := range []string{graceInst.ID, stubbornInst.ID} {
+		inst, err := svc.store.GetInstance(context.Background(), id)
+		if err != nil {
+			t.Fatalf("GetInstance(%s): %v", id, err)
+		}
+		if inst.Status != model.StatusStopped {
+			t.Fatalf("instance %s status=%q, want %q", id, inst.Status, model.StatusStopped)
+		}
+	}
+}

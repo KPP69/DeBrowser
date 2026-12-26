@@ -25,13 +25,14 @@ import (
 // child processes separately (instance_runtime_real_test.go).
 
 type fakeProcess struct {
-	pid      int
-	created  int64
-	exited   chan struct{}
-	exitOnce sync.Once
-	code     int
-	closeErr error
-	closes   int
+	pid         int
+	created     int64
+	exited      chan struct{}
+	exitOnce    sync.Once
+	code        int
+	closeErr    error
+	closes      int
+	forceCloses int
 	// closeExits makes CloseGracefully end the process even
 	// while returning closeErr (a close error racing a real
 	// exit). closeDelay makes the close take that long before
@@ -60,6 +61,12 @@ func (p *fakeProcess) CloseGracefully(time.Duration) error {
 		return p.closeErr
 	}
 	p.exit(0)
+	return nil
+}
+
+func (p *fakeProcess) ForceClose(time.Duration) error {
+	p.forceCloses++
+	p.exit(1)
 	return nil
 }
 

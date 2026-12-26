@@ -14,9 +14,11 @@ import (
 	"context"
 	"io/fs"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/lifecycle"
@@ -95,6 +97,40 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 		MinHeight:        640,
 		BackgroundColour: application.NewRGB(15, 17, 21),
 		URL:              "/",
+	})
+
+	// Always ask the user to confirm before closing DeBrowser so accidental
+	// clicks never tear down active sessions; once confirmed, cleanly shut down
+	// window sync, all DeBrowser-managed browser instances, and the built-in
+	// proxy core before quitting Wails.
+	var closeState atomic.Int32 // 0 = open, 1 = shuttingDown, 2 = readyToQuit
+	a.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		switch closeState.Load() {
+		case 0:
+			e.Cancel()
+			a.wails.Event.Emit("app:close_requested", nil)
+		case 1:
+			e.Cancel()
+		case 2:
+			return
+		}
+	})
+	a.wails.Event.On("app:confirm_close", func(_ *application.CustomEvent) {
+		if !closeState.CompareAndSwap(0, 1) {
+			return
+		}
+		lifecycle.SafeGo(log, "app.confirmClose", func() {
+			log.Info("confirmed app close: shutting down sync, browser instances, and proxy core")
+			if err := syncService.ServiceShutdown(); err != nil {
+				log.Warn("sync shutdown during app close failed", "error", err)
+			}
+			instanceService.StopAllForShutdown(5 * time.Second)
+			if err := proxyService.ServiceShutdown(); err != nil {
+				log.Warn("proxy shutdown during app close failed", "error", err)
+			}
+			closeState.Store(2)
+			a.wails.Quit()
+		})
 	})
 
 	// Emit a fresh status snapshot on the typed event channel every
