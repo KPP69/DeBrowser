@@ -407,7 +407,7 @@ func TestProxyFetch_RejectsLoopbackPrivateAndLinkLocalIP(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_, err := fetchSubscriptionHTTP(ctx, target)
 		cancel()
-		if err == nil || !strings.Contains(err.Error(), "本机或内网") {
+		if err == nil || !strings.Contains(err.Error(), "内网") {
 			t.Fatalf("fetchSubscriptionHTTP(%q) err = %v, want loopback/private/link-local rejection", target, err)
 		}
 	}

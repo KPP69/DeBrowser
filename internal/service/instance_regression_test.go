@@ -611,10 +611,11 @@ func TestPR2B_RequireAtRestRejectsResidualRuntimeAndUnknownKernelChange(t *testi
 	if err := svc.DeleteInstanceAndProfile("", inst.ID); err == nil {
 		t.Fatal("DeleteInstanceAndProfile allowed despite residual instance_runtime row")
 	}
+	// Metadata-only kernel change stays allowed (takes effect on next launch; per 7ed2327).
 	if _, err := svc.UpdateInstance("", UpdateInstanceInput{
 		ID: inst.ID, Name: inst.Name, BrowserID: "reg-b",
-	}); err == nil {
-		t.Fatal("UpdateInstance kernel change allowed despite residual instance_runtime row")
+	}); err != nil {
+		t.Fatalf("UpdateInstance kernel metadata change refused: %v", err)
 	}
 	if _, err := svc.UpdateInstance("", UpdateInstanceInput{
 		ID: inst.ID, Name: inst.Name, BrowserID: "reg-a", ProfileAction: ProfileActionRename, ProfileName: "renamed-dir",

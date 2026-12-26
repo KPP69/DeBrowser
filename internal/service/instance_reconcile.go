@@ -223,7 +223,7 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		return
 	}
 	s.rtMu.Lock()
-	alreadyActive := s.shuttingDown || s.procs[inst.ID] != nil || s.transient[inst.ID] != ""
+	alreadyActive := s.procs[inst.ID] != nil || s.transient[inst.ID] != ""
 	s.rtMu.Unlock()
 	if alreadyActive {
 		return

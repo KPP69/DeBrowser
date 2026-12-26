@@ -1511,10 +1511,10 @@ func TestStartAbortCloseFailsProcessAliveHoldsUnknown(t *testing.T) {
 	if err := svc.DeleteInstanceAndProfile("", inst.ID); err == nil {
 		t.Error("delete-with-profile allowed while exit unconfirmed")
 	}
-	// Kernel and profile changes are frozen while exit is unconfirmed (D3-P1-1);
-	// name-only edits keeping the same kernel stay available.
-	if _, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: "中止无法确认退出", BrowserID: "reg-b"}); err == nil {
-		t.Error("kernel change allowed while exit unconfirmed")
+	// Metadata-only kernel and name edits stay available while exit is unconfirmed
+	// (takes effect on next launch; per 7ed2327), whereas profile dir edits remain frozen.
+	if _, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: "中止无法确认退出", BrowserID: "reg-b"}); err != nil {
+		t.Errorf("kernel metadata edit refused while exit unconfirmed: %v", err)
 	}
 	upd := UpdateInstanceInput{ID: inst.ID, Name: "中止无法确认退出", BrowserID: "reg-a"}
 	if _, err := svc.UpdateInstance("", upd); err != nil {
