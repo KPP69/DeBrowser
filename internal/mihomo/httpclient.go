@@ -50,12 +50,17 @@ func DoWithSystemProxy(ctx context.Context, req *http.Request, timeout time.Dura
 			pcancel()
 			return nil, cloneErr
 		}
-		resp, perr := newTransportClient(http.ProxyURL(proxyURL), 8*time.Second, headerTimeout).Do(proxyReq)
+		proxyClient, proxyTr := newTransportClient(http.ProxyURL(proxyURL), 8*time.Second, headerTimeout)
+		resp, perr := proxyClient.Do(proxyReq)
 		if perr == nil {
-			resp.Body = newIdleTimeoutBody(resp.Body, bodyIdleTimeout, pcancel)
+			resp.Body = newIdleTimeoutBody(resp.Body, bodyIdleTimeout, func() {
+				pcancel()
+				proxyTr.CloseIdleConnections()
+			})
 			return resp, nil
 		}
 		pcancel()
+		proxyTr.CloseIdleConnections()
 		if ctx.Err() != nil || errors.Is(perr, errHTTPSDowngrade) {
 			return nil, perr
 		}
@@ -68,12 +73,17 @@ func DoWithSystemProxy(ctx context.Context, req *http.Request, timeout time.Dura
 		dcancel()
 		return nil, cloneErr
 	}
-	resp, derr := newTransportClient(nil, 15*time.Second, 30*time.Second).Do(directReq)
+	directClient, directTr := newTransportClient(nil, 15*time.Second, 30*time.Second)
+	resp, derr := directClient.Do(directReq)
 	if derr != nil {
 		dcancel()
+		directTr.CloseIdleConnections()
 		return nil, derr
 	}
-	resp.Body = newIdleTimeoutBody(resp.Body, bodyIdleTimeout, dcancel)
+	resp.Body = newIdleTimeoutBody(resp.Body, bodyIdleTimeout, func() {
+		dcancel()
+		directTr.CloseIdleConnections()
+	})
 	return resp, nil
 }
 
@@ -103,7 +113,7 @@ func resolvePCProxy(req *http.Request) (*url.URL, error) {
 	return systemProxyLookupFn(req)
 }
 
-func newTransportClient(proxyFn func(*http.Request) (*url.URL, error), dialTimeout, headerTimeout time.Duration) *http.Client {
+func newTransportClient(proxyFn func(*http.Request) (*url.URL, error), dialTimeout, headerTimeout time.Duration) (*http.Client, *http.Transport) {
 	tr := &http.Transport{
 		Proxy: proxyFn,
 		DialContext: (&net.Dialer{
@@ -126,7 +136,7 @@ func newTransportClient(proxyFn func(*http.Request) (*url.URL, error), dialTimeo
 			}
 			return nil
 		},
-	}
+	}, tr
 }
 
 type idleTimeoutBody struct {

@@ -143,8 +143,12 @@ func commandLineUsesDir(commandLine, absDir string) bool {
 func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRuntime) {
 	inst, err := s.store.GetInstance(c, rt.InstanceID)
 	if err != nil {
-		_ = s.store.DeleteInstanceRuntime(c, rt.InstanceID)
-		s.clearUnverifiedMark(rt.InstanceID)
+		if errors.Is(err, store.ErrNotFound) {
+			_ = s.store.DeleteInstanceRuntime(c, rt.InstanceID)
+			s.clearUnverifiedMark(rt.InstanceID)
+		} else {
+			s.log.Warn("instance lookup failed during reconcile; retaining hold", "id", rt.InstanceID, "error", err)
+		}
 		return
 	}
 	outcome, proc, cdpPort := s.verifyRecordedProcess(rt)
@@ -152,7 +156,7 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 	case verifyConfirmed:
 		w := &procWatch{proc: proc, done: make(chan struct{}), cdpPort: cdpPort, persisted: true}
 		s.rtMu.Lock()
-		if s.shuttingDown {
+		if s.shuttingDown || s.transient[inst.ID] != "" {
 			s.rtMu.Unlock()
 			return
 		}
@@ -174,8 +178,16 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 			s.rtMu.Unlock()
 			return
 		}
-		_ = s.store.DeleteInstanceRuntime(c, rt.InstanceID)
-		_ = s.store.SetInstanceStatus(c, inst.ID, model.StatusStopped)
+		delErr := s.store.DeleteInstanceRuntime(c, rt.InstanceID)
+		setErr := s.store.SetInstanceStatus(c, inst.ID, model.StatusStopped)
+		if delErr != nil || setErr != nil {
+			s.unverified[inst.ID] = unverifiedStartup
+			s.rtMu.Unlock()
+			s.log.Warn("reconcile DB cleanup failed; retaining unverified hold",
+				"id", inst.ID, "deleteRuntimeErr", delErr, "setStatusErr", setErr)
+			s.noteReconcile(inst.ID, "清理实例旧运行记录失败", logging.StatusFailed, "数据库更新失败，已保留安全保持状态")
+			return
+		}
 		delete(s.unverified, inst.ID)
 		s.rtMu.Unlock()
 		action := "启动时确认实例已关闭"
