@@ -77,6 +77,23 @@ type syncSession struct {
 	followerHWNDs map[string]followerWinRef
 	lastMasterPl  *winmgr.Placement
 	lastMasterScr *winmgr.Rect
+	mirrorWarning string
+}
+
+func (sess *syncSession) setMirrorWarning(msg string) {
+	sess.mu.Lock()
+	changed := sess.mirrorWarning != msg
+	sess.mirrorWarning = msg
+	sess.mu.Unlock()
+	if changed {
+		sess.notifyChange()
+	}
+}
+
+func (sess *syncSession) mirrorWarningText() string {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.mirrorWarning
 }
 
 func (sess *syncSession) pausedLocked() bool {

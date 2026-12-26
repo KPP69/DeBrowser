@@ -103,7 +103,7 @@ func (s *DataService) GetDataView() (DataView, error) {
 		DatabaseStatus: status.Database,
 		ProfilesBytes:  dirRegularFileBytes(s.app.cfg.Layout.Profiles),
 	}
-	for _, suffix := range []string{"", "-wal"} {
+	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if fi, err := os.Stat(s.app.cfg.Layout.DatabaseFile + suffix); err == nil {
 			view.DatabaseBytes += fi.Size()
 		}
@@ -114,9 +114,11 @@ func (s *DataService) GetDataView() (DataView, error) {
 		defer func() { _ = st.Close() }()
 	}
 	if st != nil {
-		if n, err := st.CountInstances(ctx); err == nil {
-			view.InstanceCount = n
+		n, err := st.CountInstances(ctx)
+		if err != nil {
+			return DataView{}, fmt.Errorf("统计实例数量失败：%w", err)
 		}
+		view.InstanceCount = n
 	}
 	var usedBytes int64
 	for _, st := range s.logs.Stats() {

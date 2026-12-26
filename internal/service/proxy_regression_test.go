@@ -369,10 +369,11 @@ func TestProxyFetch_CheckRedirectRejectsDowngradeAndUnsafeTargets(t *testing.T) 
 }
 
 func TestProxyFetch_RejectsLoopbackPrivateAndLinkLocalIP(t *testing.T) {
+	// Loopback (127.0.0.1 / ::1) and Fake-IP (198.18.0.0/15) are intentionally
+	// allowed so local subscription converters and TUN/Fake-IP proxies work;
+	// RFC1918 private LAN, link-local, IMDS, unspecified, and reserved ranges
+	// remain fail-closed.
 	targets := []string{
-		"http://127.0.0.1/sub.yaml",
-		"http://[::1]/sub.yaml",
-		"http://[::ffff:127.0.0.1]/sub.yaml",
 		"http://0.0.0.0/sub.yaml",
 		"http://0.1.2.3/sub.yaml",
 		"http://[::ffff:0.1.2.3]/sub.yaml",
@@ -382,7 +383,6 @@ func TestProxyFetch_RejectsLoopbackPrivateAndLinkLocalIP(t *testing.T) {
 		"http://100.100.100.200/latest/meta-data/",
 		"http://172.16.0.1/sub.yaml",
 		"http://192.168.1.1/sub.yaml",
-		"http://198.18.0.1/sub.yaml",
 		"http://240.0.0.1/sub.yaml",
 		"http://255.255.255.255/sub.yaml",
 		"http://[64:ff9b::127.0.0.1]/sub.yaml",
@@ -608,13 +608,18 @@ func TestPR3A_WithInstanceAtRestBlocksRunningMutations(t *testing.T) {
 		t.Fatalf("SetBinding while stopped: %v", err)
 	}
 
-	// Mark instance running in memory (transient/proc) -> ALL proxy mutations must fail closed!
+	// Mark instance running in memory (transient/proc):
+	// - live node switch on an existing binding (same ListenPort) succeeds;
+	// - RefreshSource keeping the bound node succeeds, while removing it fails;
+	// - ClearBinding and DeleteSource remain fail-closed while running.
 	instSvc.rtMu.Lock()
 	instSvc.transient[inst.ID] = model.StatusStarting
 	instSvc.rtMu.Unlock()
 
-	if _, err := proxySvc.SetBinding("op", inst.ID, nodes[1].ID); err == nil {
-		t.Error("D4-P1-6: SetBinding succeeded while instance is starting")
+	if bv, err := proxySvc.SetBinding("op", inst.ID, nodes[1].ID); err != nil {
+		t.Errorf("live SetBinding on existing binding failed while starting: %v", err)
+	} else if bv.NodeID != nodes[1].ID {
+		t.Errorf("live SetBinding node = %q, want %q", bv.NodeID, nodes[1].ID)
 	}
 	if err := proxySvc.ClearBinding("op", inst.ID); err == nil {
 		t.Error("D4-P1-6: ClearBinding succeeded while instance is starting")
@@ -622,8 +627,14 @@ func TestPR3A_WithInstanceAtRestBlocksRunningMutations(t *testing.T) {
 	if err := proxySvc.DeleteSource("op", src.ID); err == nil {
 		t.Error("D4-P1-6: DeleteSource succeeded while bound instance is starting")
 	}
+	if _, err := proxySvc.RefreshSource("op", src.ID); err != nil {
+		t.Errorf("non-removing RefreshSource failed while bound instance is starting: %v", err)
+	}
+	proxySvc.fetchSubscription = func(context.Context, string) ([]byte, error) {
+		return []byte("proxies:\n  - {name: only-new, type: ss, server: 1.2.3.4, port: 443, cipher: aes-128-gcm, password: p}\n"), nil
+	}
 	if _, err := proxySvc.RefreshSource("op", src.ID); err == nil {
-		t.Error("D4-P1-6: RefreshSource succeeded while bound instance is starting")
+		t.Error("D4-P1-6: RefreshSource removing bound node succeeded while bound instance is starting")
 	}
 
 	// Once stopped again, mutations succeed cleanly.

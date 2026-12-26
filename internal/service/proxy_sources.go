@@ -235,6 +235,39 @@ func boundInstancesForSource(ctx context.Context, st *store.Store, sourceID stri
 	return ids, nil
 }
 
+// removedBoundInstancesForSource returns instance IDs currently bound to nodes
+// of sourceID whose names are absent from newNames (and will therefore be
+// deleted by replaceNodesTx, setting instance_proxy_bindings.node_id to NULL).
+func removedBoundInstancesForSource(ctx context.Context, st *store.Store, sourceID string, newNames map[string]struct{}) ([]string, error) {
+	nodes, err := st.ListProxyNodesOfSource(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	if len(nodes) == 0 {
+		return nil, nil
+	}
+	removedNodeIDs := make(map[string]struct{})
+	for _, n := range nodes {
+		if _, keep := newNames[n.Name]; !keep {
+			removedNodeIDs[n.ID] = struct{}{}
+		}
+	}
+	if len(removedNodeIDs) == 0 {
+		return nil, nil
+	}
+	bindings, err := st.ListProxyBindings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, b := range bindings {
+		if _, gone := removedNodeIDs[b.NodeID]; gone {
+			ids = append(ids, b.InstanceID)
+		}
+	}
+	return ids, nil
+}
+
 func (s *ProxyService) commitReplacedNodes(src model.ProxySource, nodes []parsedNode, afterReplace func()) (SourceView, error) {
 	ctx, cancel := proxyDBCtx()
 	defer cancel()
@@ -245,17 +278,23 @@ func (s *ProxyService) commitReplacedNodes(src model.ProxySource, nodes []parsed
 		}
 	}()
 
-	affected, err := boundInstancesForSource(ctx, s.store, src.ID)
+	newNames := make(map[string]struct{}, len(nodes))
+	for _, n := range nodes {
+		newNames[n.name] = struct{}{}
+	}
+	// Only instances whose bound node is actually removed need to be at rest;
+	// kept nodes preserve their ID and ListenPort and hot-reload live.
+	removedBound, err := removedBoundInstancesForSource(ctx, s.store, src.ID, newNames)
 	if err != nil {
 		return SourceView{}, err
 	}
-	lockedSet := make(map[string]struct{}, len(affected))
-	for _, id := range affected {
+	lockedSet := make(map[string]struct{}, len(removedBound))
+	for _, id := range removedBound {
 		lockedSet[id] = struct{}{}
 	}
 
 	run := func() error {
-		if err := s.replaceNodesTx(ctx, src.ID, nodes, lockedSet); err != nil {
+		if err := s.replaceNodesTx(ctx, src.ID, nodes, newNames, lockedSet); err != nil {
 			return err
 		}
 		changed = true
@@ -265,8 +304,8 @@ func (s *ProxyService) commitReplacedNodes(src model.ProxySource, nodes []parsed
 		return s.markDesiredAndReload(ctx)
 	}
 
-	if s.withInstancesAtRest != nil && len(affected) > 0 {
-		if err := s.withInstancesAtRest(ctx, affected, "更新代理配置", func([]model.Instance) error {
+	if s.withInstancesAtRest != nil && len(removedBound) > 0 {
+		if err := s.withInstancesAtRest(ctx, removedBound, "更新代理配置", func([]model.Instance) error {
 			return run()
 		}); err != nil {
 			return SourceView{}, err
@@ -333,7 +372,7 @@ func (s *ProxyService) refreshSource(id string) (SourceView, error) {
 // replaceNodesTx reconciles one source's nodes in a single transaction,
 // re-verifying the source still exists (preventing RefreshSource vs DeleteSource
 // race) and rejecting concurrent newly-bound unlocked instances.
-func (s *ProxyService) replaceNodesTx(ctx context.Context, sourceID string, nodes []parsedNode, lockedSet map[string]struct{}) error {
+func (s *ProxyService) replaceNodesTx(ctx context.Context, sourceID string, nodes []parsedNode, newNames map[string]struct{}, lockedSet map[string]struct{}) error {
 	return s.store.WithTx(ctx, func(tx *store.Store) error {
 		if _, err := tx.GetProxySource(ctx, sourceID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -342,13 +381,13 @@ func (s *ProxyService) replaceNodesTx(ctx context.Context, sourceID string, node
 			return err
 		}
 		if s.withInstancesAtRest != nil {
-			nowBound, err := boundInstancesForSource(ctx, tx, sourceID)
+			nowRemoved, err := removedBoundInstancesForSource(ctx, tx, sourceID, newNames)
 			if err != nil {
 				return err
 			}
-			for _, id := range nowBound {
+			for _, id := range nowRemoved {
 				if _, ok := lockedSet[id]; !ok {
-					return fmt.Errorf("更新期间有新实例绑定到此配置，请重试")
+					return fmt.Errorf("更新期间有新实例绑定到将被删除的节点，请重试")
 				}
 			}
 		}

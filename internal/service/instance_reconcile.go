@@ -206,7 +206,7 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 			return
 		}
 		s.rtMu.Lock()
-		skip := s.procs[rt.InstanceID] != nil || s.transient[rt.InstanceID] != "" || s.unverified[rt.InstanceID] == unverifiedSession
+		skip := s.shuttingDown || s.procs[rt.InstanceID] != nil || s.transient[rt.InstanceID] != "" || s.unverified[rt.InstanceID] == unverifiedSession
 		s.rtMu.Unlock()
 		if skip {
 			return
@@ -223,7 +223,7 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		return
 	}
 	s.rtMu.Lock()
-	alreadyActive := s.procs[inst.ID] != nil || s.transient[inst.ID] != ""
+	alreadyActive := s.shuttingDown || s.procs[inst.ID] != nil || s.transient[inst.ID] != ""
 	s.rtMu.Unlock()
 	if alreadyActive {
 		return
@@ -231,12 +231,19 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 	outcome, proc, cdpPort := s.verifyRecordedProcess(rt)
 	switch outcome {
 	case verifyConfirmed:
+		s.rtMu.Lock()
+		canAdopt := !s.shuttingDown && s.procs[inst.ID] == nil && s.transient[inst.ID] == ""
+		s.rtMu.Unlock()
+		if !canAdopt {
+			_ = proc.Close()
+			return
+		}
 		if err := s.store.SetInstanceStatus(c, inst.ID, model.StatusRunning); err != nil {
 			s.log.Warn("failed to persist running status during reconciliation", "id", inst.ID, "err", err)
 		}
 		w := &procWatch{proc: proc, done: make(chan struct{}), cdpPort: cdpPort, persisted: true}
 		s.rtMu.Lock()
-		if s.procs[inst.ID] != nil || s.transient[inst.ID] != "" || !s.startWatchLocked(inst.ID, w) {
+		if s.shuttingDown || s.procs[inst.ID] != nil || s.transient[inst.ID] != "" || !s.startWatchLocked(inst.ID, w) {
 			s.rtMu.Unlock()
 			_ = proc.Close()
 			return
@@ -248,7 +255,7 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		s.log.Info("re-attached to running browser instance", "id", inst.ID, "pid", rt.PID, "cdpPort", cdpPort)
 	case verifyGone, verifyNotOurs:
 		s.rtMu.Lock()
-		skip := s.procs[inst.ID] != nil || s.transient[inst.ID] != "" || s.unverified[inst.ID] == unverifiedSession
+		skip := s.shuttingDown || s.procs[inst.ID] != nil || s.transient[inst.ID] != "" || s.unverified[inst.ID] == unverifiedSession
 		s.rtMu.Unlock()
 		if skip {
 			return
@@ -277,7 +284,7 @@ func (s *InstanceService) reconcileOne(c context.Context, rt model.InstanceRunti
 		// Keep runtime record and persisted status intact; mark unverifiedStartup so
 		// effective status is StatusUnknown until lazy recovery or next startup.
 		s.rtMu.Lock()
-		if s.procs[inst.ID] != nil || s.transient[inst.ID] != "" || s.unverified[inst.ID] == unverifiedSession {
+		if s.shuttingDown || s.procs[inst.ID] != nil || s.transient[inst.ID] != "" || s.unverified[inst.ID] == unverifiedSession {
 			s.rtMu.Unlock()
 			return
 		}

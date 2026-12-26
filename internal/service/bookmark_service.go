@@ -300,7 +300,11 @@ func (s *BookmarkService) ReorderLibrary(operationID string, parentID *string, o
 }
 
 func (s *BookmarkService) reorderLibrary(parentID *string, orderedIDs []string) error {
-	return s.withLibraryTx(func(c context.Context, tx *store.Store, byID map[string]model.BookmarkNode, _ map[string][]model.BookmarkNode) error {
+	return s.withLibraryTx(func(c context.Context, tx *store.Store, byID map[string]model.BookmarkNode, children map[string][]model.BookmarkNode) error {
+		siblings := children[parentKey(parentID)]
+		if len(orderedIDs) != len(siblings) {
+			return fmt.Errorf("排序列表不完整，请刷新后重试")
+		}
 		seen := make(map[string]bool, len(orderedIDs))
 		for i, id := range orderedIDs {
 			if seen[id] {
@@ -638,6 +642,7 @@ func (s *BookmarkService) addLibraryNode(
 		return
 	}
 	visited[node.ID] = true
+	defer delete(visited, node.ID)
 	idx := getFolderChildrenIndex(folderCache, target)
 	if node.Kind == model.BookmarkKindFolder {
 		folder := idx.folders[node.Name]

@@ -496,11 +496,14 @@ func (s *ProxyService) testNodes(nodeIDs []string) ([]NodeTestResultView, error)
 		s.mu.Unlock()
 		return nil, err
 	}
-	state, mgr, cl, delay, hasStartHook := s.state, s.manager, s.httpClient, s.delayNode, s.startCoreFn != nil
+	state, applied, desired, mgr, cl, delay, hasStartHook := s.state, s.appliedGen, s.desiredGen, s.manager, s.httpClient, s.delayNode, s.startCoreFn != nil
 	s.mu.Unlock()
 
 	if state != coreRunning || !s.probeCoreHealthy(mgr, cl, hasStartHook) {
 		return nil, fmt.Errorf("代理核心未启动，无法测速。请先启动代理核心")
+	}
+	if applied != desired {
+		return nil, fmt.Errorf("代理配置待重载，请先重启代理核心后再测速")
 	}
 
 	ctx, cancel := proxyDBCtx()

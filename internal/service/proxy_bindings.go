@@ -90,6 +90,16 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 	ctx, cancel := proxyDBCtx()
 	defer cancel()
 
+	// Switching nodes on an already-bound instance keeps the same ListenPort so
+	// Mihomo can hot-reload live without stopping a running browser. Creating a
+	// brand-new binding still requires the instance to be at rest because
+	// Chromium only reads --proxy-server at launch.
+	existingBefore, berr := s.store.GetProxyBinding(ctx, instanceID)
+	liveSwitch := berr == nil && existingBefore.ListenPort > 0
+	if berr != nil && !errors.Is(berr, store.ErrNotFound) {
+		return BindingView{}, fmt.Errorf("读取实例现有代理绑定失败，已中止设置：%w", berr)
+	}
+
 	var (
 		port    int
 		node    model.ProxyNode
@@ -105,9 +115,15 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 				return fmt.Errorf("代理节点不存在")
 			}
 			node = n
-			if existing, err := tx.GetProxyBinding(ctx, instanceID); err == nil {
-				port = existing.ListenPort
+			if cur, err := tx.GetProxyBinding(ctx, instanceID); err == nil {
+				if liveSwitch && cur.ListenPort != existingBefore.ListenPort {
+					return fmt.Errorf("实例代理绑定已变更，请重试")
+				}
+				port = cur.ListenPort
 			} else if errors.Is(err, store.ErrNotFound) {
+				if liveSwitch {
+					return fmt.Errorf("实例代理绑定已变更，请重试")
+				}
 				p, err := allocateFreePort(ctx, tx)
 				if err != nil {
 					return err
@@ -133,7 +149,7 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 
 	// Acquire InstanceService fileLock + verify AtRest BEFORE ProxyService locks
 	// (strict Level 2 -> Level 7 reloadMu -> Level 8 s.mu DAG).
-	if s.withInstanceAtRest != nil {
+	if s.withInstanceAtRest != nil && !liveSwitch {
 		if err := s.withInstanceAtRest(ctx, instanceID, "修改代理绑定", func(model.Instance) error {
 			return run()
 		}); err != nil {

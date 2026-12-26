@@ -144,12 +144,17 @@ func TestCrossModuleE2E_FullStackAndRestartRecovery(t *testing.T) {
 		t.Fatalf("config.yaml missing bound node %s (err=%v)", coreNodeName(nodes[0].ID), err)
 	}
 
-	// 4. Verify AtRest blocks proxy mutation while instance is starting.
+	// 4. Verify live node switch works while running, whereas ClearBinding is blocked.
 	s1.Instance.rtMu.Lock()
 	s1.Instance.transient[inst.ID] = model.StatusStarting
 	s1.Instance.rtMu.Unlock()
-	if _, err := s1.Proxy.SetBinding("op-e2e-blocked", inst.ID, nodes[1].ID); err == nil {
-		t.Fatal("SetBinding succeeded while instance was starting")
+	if switched, err := s1.Proxy.SetBinding("op-e2e-live-switch", inst.ID, nodes[1].ID); err != nil {
+		t.Fatalf("live SetBinding failed while instance was starting: %v", err)
+	} else if switched.ListenPort != binding.ListenPort {
+		t.Fatalf("live SetBinding changed port %d -> %d", binding.ListenPort, switched.ListenPort)
+	}
+	if err := s1.Proxy.ClearBinding("op-e2e-blocked", inst.ID); err == nil {
+		t.Fatal("ClearBinding succeeded while instance was starting")
 	}
 	s1.Instance.rtMu.Lock()
 	delete(s1.Instance.transient, inst.ID)

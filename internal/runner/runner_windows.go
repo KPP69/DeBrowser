@@ -293,11 +293,68 @@ func (p *winProcess) CloseGracefully(timeout time.Duration) error {
 		_, _, _ = procPostMessage.Call(hwnd, wmClose, 0, 0)
 	}
 	p.handleMu.RUnlock()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case <-p.exited:
 		return nil
-	case <-time.After(timeout):
+	case <-timer.C:
 		return fmt.Errorf("runner: process %d did not exit within %s of the close request", p.pid, timeout)
+	}
+}
+
+// ForceClose terminates only the exact tracked process after verifying its
+// creation timestamp matches p.createdAt, used strictly as a last-resort
+// fallback during application exit after CloseGracefully times out.
+func (p *winProcess) ForceClose(timeout time.Duration) error {
+	p.handleMu.RLock()
+	select {
+	case <-p.exited:
+		p.handleMu.RUnlock()
+		return nil
+	default:
+	}
+	if p.handlesClosed {
+		p.handleMu.RUnlock()
+		return ErrProcessGone
+	}
+	termH, err := openProcessWithAccess(p.pid, windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION)
+	if err != nil {
+		p.handleMu.RUnlock()
+		if errors.Is(err, ErrProcessGone) {
+			return nil
+		}
+		return err
+	}
+	created, cerr := processCreatedAt(termH)
+	if cerr != nil {
+		_ = windows.CloseHandle(termH)
+		p.handleMu.RUnlock()
+		return fmt.Errorf("runner: verify creation time before force close %d: %w", p.pid, cerr)
+	}
+	if created != p.createdAt {
+		_ = windows.CloseHandle(termH)
+		p.handleMu.RUnlock()
+		return ErrIdentityMismatch
+	}
+	terr := windows.TerminateProcess(termH, 1)
+	_ = windows.CloseHandle(termH)
+	p.handleMu.RUnlock()
+	if terr != nil {
+		select {
+		case <-p.exited:
+			return nil
+		default:
+		}
+		return fmt.Errorf("runner: terminate process %d: %w", p.pid, terr)
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-p.exited:
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("runner: process %d did not exit within %s after force close", p.pid, timeout)
 	}
 }
 

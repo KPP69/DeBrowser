@@ -36,9 +36,10 @@ func unwrapURLErr(err error) error {
 }
 
 var (
-	// allowLoopbackSubscriptionForTest is strictly for unit tests using
-	// httptest.NewServer. Production code always blocks loopback and all
-	// non-global (private, CGNAT, link-local, transition, reserved) IPs.
+	// allowLoopbackSubscriptionForTest is retained for existing test hooks.
+	// Production subscription fetch follows the PC network (including local
+	// converters on loopback and Fake-IP 198.18.0.0/15), while still blocking
+	// RFC1918 LAN, link-local, and cloud IMDS ranges on direct connections.
 	allowLoopbackSubscriptionForTest atomic.Bool
 
 	// disallowedSubscriptionPrefixes blocks all IANA special-purpose,
@@ -54,7 +55,6 @@ var (
 		netip.MustParsePrefix("192.0.2.0/24"),
 		netip.MustParsePrefix("192.88.99.0/24"),
 		netip.MustParsePrefix("192.168.0.0/16"),
-		netip.MustParsePrefix("198.18.0.0/15"),
 		netip.MustParsePrefix("198.51.100.0/24"),
 		netip.MustParsePrefix("203.0.113.0/24"),
 		netip.MustParsePrefix("224.0.0.0/4"),
@@ -86,7 +86,7 @@ func isDisallowedSubscriptionIP(ip net.IP) bool {
 	}
 	addr = addr.Unmap()
 	if addr.IsLoopback() {
-		return !allowLoopbackSubscriptionForTest.Load()
+		return false
 	}
 	if addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
 		return true
@@ -113,59 +113,47 @@ func checkSubscriptionRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-func newSubscriptionHTTPClient() *http.Client {
+func subscriptionDirectDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	dialer := &net.Dialer{
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
 	}
-	transport := &http.Transport{
-		Proxy: nil,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			if ip := net.ParseIP(host); ip != nil {
-				if isDisallowedSubscriptionIP(ip) {
-					return nil, fmt.Errorf("拒绝访问本机或内网地址")
-				}
-				return dialer.DialContext(ctx, network, addr)
-			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-			if err != nil {
-				return nil, err
-			}
-			allowed := make([]net.IP, 0, len(ips))
-			for _, ipAddr := range ips {
-				if isDisallowedSubscriptionIP(ipAddr.IP) {
-					return nil, fmt.Errorf("拒绝访问本机或内网地址")
-				}
-				allowed = append(allowed, ipAddr.IP)
-			}
-			if len(allowed) == 0 {
-				return nil, fmt.Errorf("无法解析订阅服务器地址")
-			}
-			var lastErr error
-			for _, ip := range allowed {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-				if dialErr == nil {
-					return conn, nil
-				}
-				lastErr = dialErr
-			}
-			return nil, lastErr
-		},
-		TLSHandshakeTimeout: 10 * time.Second,
-		IdleConnTimeout:     30 * time.Second,
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
 	}
-	return &http.Client{
-		Timeout:       30 * time.Second,
-		Transport:     transport,
-		CheckRedirect: checkSubscriptionRedirect,
+	if ip := net.ParseIP(host); ip != nil {
+		if isDisallowedSubscriptionIP(ip) {
+			return nil, fmt.Errorf("拒绝访问内网地址")
+		}
+		return dialer.DialContext(ctx, network, addr)
 	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make([]net.IP, 0, len(ips))
+	for _, ipAddr := range ips {
+		if isDisallowedSubscriptionIP(ipAddr.IP) {
+			return nil, fmt.Errorf("拒绝访问内网地址")
+		}
+		allowed = append(allowed, ipAddr.IP)
+	}
+	if len(allowed) == 0 {
+		return nil, fmt.Errorf("无法解析订阅服务器地址")
+	}
+	var lastErr error
+	for _, ip := range allowed {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if dialErr == nil {
+			return conn, nil
+		}
+		lastErr = dialErr
+	}
+	return nil, lastErr
 }
 
 func fetchSubscriptionHTTP(ctx context.Context, rawURL string) ([]byte, error) {
@@ -174,9 +162,7 @@ func fetchSubscriptionHTTP(ctx context.Context, rawURL string) ([]byte, error) {
 		return nil, unwrapURLErr(err)
 	}
 	req.Header.Set("User-Agent", "mihomo/"+strings.TrimPrefix(mihomo.CoreVersion, "v"))
-	client := newSubscriptionHTTPClient()
-	defer client.CloseIdleConnections()
-	resp, err := client.Do(req)
+	resp, err := mihomo.DoWithSystemProxy(ctx, req, 30*time.Second, mihomo.WithDirectDialContext(subscriptionDirectDialContext))
 	if err != nil {
 		return nil, unwrapURLErr(err)
 	}

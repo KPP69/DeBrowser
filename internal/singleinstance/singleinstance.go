@@ -63,8 +63,6 @@ func (e *AlreadyRunningError) Unwrap() error { return ErrAlreadyRunning }
 // and only ever releases THIS process's lock — it cannot disturb a
 // later owner, because it never touches the file by path.
 type Lock struct {
-	path string
-	pid  int
 	file *os.File
 	once sync.Once
 	err  error
@@ -96,7 +94,7 @@ func Acquire(lockFile string) (*Lock, error) {
 	_ = f.Truncate(0)
 	_, _ = f.WriteAt([]byte(fmt.Sprintf("%d\n%d\n", pid, time.Now().UnixNano())), 0)
 	_ = f.Sync()
-	return &Lock{path: lockFile, pid: pid, file: f}, nil
+	return &Lock{file: f}, nil
 }
 
 // Release unlocks and closes the lock file. The file itself is left

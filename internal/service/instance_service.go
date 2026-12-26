@@ -374,8 +374,17 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 		// Lock order: fileLock -> nameMu -> kernelMu -> rtMu.
 		s.kernelMu.RLock()
 		defer s.kernelMu.RUnlock()
-		if err := s.requireInstanceAtRest(c, current, "更换内核"); err != nil {
-			return model.Instance{}, err
+		// StatusUnknown allows intentional KernelID metadata edits (e.g. repairing
+		// a deleted/broken kernel association), while running/locked instances are blocked.
+		state, aerr := s.checkInstanceAtRest(c, current)
+		if aerr != nil {
+			return model.Instance{}, aerr
+		}
+		switch state {
+		case atRestRunning:
+			return model.Instance{}, fmt.Errorf("实例正在运行，不能更换内核")
+		case atRestLocked:
+			return model.Instance{}, fmt.Errorf("实例文件正被浏览器占用（可能是浏览器自行重启），请先关闭该实例的浏览器")
 		}
 	}
 

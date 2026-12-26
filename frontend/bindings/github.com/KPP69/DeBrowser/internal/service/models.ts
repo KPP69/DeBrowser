@@ -252,6 +252,10 @@ export interface SyncStateView {
     "phaseCode": string;
     "masterId": string;
     "participants": SyncParticipantView[] | null;
+    "hasSavedPlacements": boolean;
+    "pauseReason": string;
+    "lastStopReason": string;
+    "mirrorWarning": string;
 }
 
 /**

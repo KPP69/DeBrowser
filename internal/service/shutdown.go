@@ -22,8 +22,26 @@ type ShutdownTargets struct {
 	Store    *store.Store // shared store closed ONCE after all services stop
 }
 
+// ShutdownSync stops any active sync session cleanly. Package-level so Wails
+// never exposes a shutdown RPC on SyncService.
+func ShutdownSync(s *SyncService) error {
+	if s == nil {
+		return nil
+	}
+	return s.shutdown()
+}
+
+// ShutdownProxy stops the built-in proxy core cleanly. Package-level so Wails
+// never exposes a shutdown RPC on ProxyService.
+func ShutdownProxy(s *ProxyService) error {
+	if s == nil {
+		return nil
+	}
+	return s.shutdown()
+}
+
 // ShutdownServices shuts down every non-nil service in strict
-// reverse-dependency order (sync -> proxy -> instance -> data -> bookmark ->
+// reverse-dependency order (sync -> instance -> proxy -> data -> bookmark ->
 // browser -> app). Services use unexported shutdown hooks so Wails v3 never
 // auto-invokes unordered LIFO shutdown during Run and never exposes a
 // frontend-callable Shutdown RPC binding.
@@ -38,17 +56,17 @@ func ShutdownServices(log *slog.Logger, targets ShutdownTargets) error {
 			}
 			return targets.Sync.shutdown()
 		}},
-		{"proxy", func() error {
-			if targets.Proxy == nil {
-				return nil
-			}
-			return targets.Proxy.shutdown()
-		}},
 		{"instance", func() error {
 			if targets.Instance == nil {
 				return nil
 			}
 			return targets.Instance.shutdown()
+		}},
+		{"proxy", func() error {
+			if targets.Proxy == nil {
+				return nil
+			}
+			return targets.Proxy.shutdown()
 		}},
 		{"data", func() error {
 			if targets.Data == nil {

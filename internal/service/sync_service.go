@@ -21,8 +21,9 @@ type SyncService struct {
 	Auditor       *logging.System
 	OnStateChange func()
 
-	mu   sync.Mutex
-	sess *syncSession
+	mu             sync.Mutex
+	sess           *syncSession
+	lastStopReason string
 
 	savedMu         sync.Mutex
 	savedPlacements map[uintptr]savedWindow
@@ -150,6 +151,7 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 		onChange:      s.notifyStateChange,
 	}
 	s.sess = sess
+	s.lastStopReason = ""
 	s.mu.Unlock()
 
 	fail := func(err error) (SyncStateView, error) {
@@ -440,6 +442,7 @@ func (s *SyncService) teardown(sess *syncSession, reason string) {
 	s.mu.Lock()
 	if s.sess == sess {
 		s.sess = nil
+		s.lastStopReason = reason
 	}
 	s.mu.Unlock()
 	s.notifyStateChange()
@@ -472,13 +475,25 @@ func (s *SyncService) teardownMasterGone(sess *syncSession, reason string) {
 // GetSyncState returns a snapshot of the current sync session state for the UI.
 func (s *SyncService) GetSyncState() (SyncStateView, error) { return s.state(), nil }
 
+func (s *SyncService) hasSavedPlacements() bool {
+	s.savedMu.Lock()
+	defer s.savedMu.Unlock()
+	return len(s.savedPlacements) > 0
+}
+
 func (s *SyncService) state() SyncStateView {
-	sess := s.current()
+	s.mu.Lock()
+	sess := s.sess
+	lastStopReason := s.lastStopReason
+	s.mu.Unlock()
+	hasSaved := s.hasSavedPlacements()
 	if sess == nil {
 		return SyncStateView{
-			Phase:        "已停止",
-			PhaseCode:    syncStopped,
-			Participants: []SyncParticipantView{},
+			Phase:              "已停止",
+			PhaseCode:          syncStopped,
+			Participants:       []SyncParticipantView{},
+			HasSavedPlacements: hasSaved,
+			LastStopReason:     lastStopReason,
 		}
 	}
 	names := map[string]string{}
@@ -488,10 +503,17 @@ func (s *SyncService) state() SyncStateView {
 		}
 	}
 	code, label := sess.phaseStatus()
+	pauseReason := ""
+	if code == "paused" {
+		pauseReason = sess.pauseReasonText()
+	}
 	view := SyncStateView{
-		Phase:     label,
-		PhaseCode: code,
-		MasterID:  sess.masterID,
+		Phase:              label,
+		PhaseCode:          code,
+		MasterID:           sess.masterID,
+		HasSavedPlacements: hasSaved,
+		PauseReason:        pauseReason,
+		MirrorWarning:      sess.mirrorWarningText(),
 		Participants: []SyncParticipantView{{
 			InstanceID: sess.masterID, Name: names[sess.masterID], Role: "master", Status: label,
 		}},

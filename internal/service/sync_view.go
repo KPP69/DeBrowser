@@ -11,10 +11,14 @@ type SyncParticipantView struct {
 
 // SyncStateView is the whole synchronization state for the UI.
 type SyncStateView struct {
-	Phase        string                `json:"phase"`     // 已停止 / 启动中 / 同步中 / 已暂停 / 停止中
-	PhaseCode    string                `json:"phaseCode"` // stopped / starting / running / paused / stopping
-	MasterID     string                `json:"masterId"`
-	Participants []SyncParticipantView `json:"participants"`
+	Phase              string                `json:"phase"`     // 已停止 / 启动中 / 同步中 / 已暂停 / 停止中
+	PhaseCode          string                `json:"phaseCode"` // stopped / starting / running / paused / stopping
+	MasterID           string                `json:"masterId"`
+	Participants       []SyncParticipantView `json:"participants"`
+	HasSavedPlacements bool                  `json:"hasSavedPlacements"`
+	PauseReason        string                `json:"pauseReason"`
+	LastStopReason     string                `json:"lastStopReason"`
+	MirrorWarning      string                `json:"mirrorWarning"`
 }
 
 // SyncCandidate is one instance's synchronization capability.

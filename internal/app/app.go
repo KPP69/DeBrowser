@@ -36,6 +36,11 @@ const (
 	eventConfirmClose   = "app:confirm-close"
 
 	closePromptAckTimeout = 1500 * time.Millisecond
+	closeInstancesTimeout = 5 * time.Second
+
+	closeStateOpen    int32 = 0
+	closeStateClosing int32 = 1
+	closeStateReady   int32 = 2
 )
 
 // App owns the Wails application and its background loops.
@@ -49,16 +54,25 @@ type App struct {
 	shuttingDown     atomic.Bool
 	log              *slog.Logger
 	frontendReady    atomic.Bool
-	allowClose       atomic.Bool
+	closeState       atomic.Int32
 	closePromptSeq   atomic.Uint64
 	closePromptAcked atomic.Uint64
+	syncService      *service.SyncService
+	instanceService  *service.InstanceService
+	proxyService     *service.ProxyService
 }
 
 // New builds the Wails application around the given services. The
 // assets filesystem holds the embedded frontend build (frontend/dist).
 func New(cfg config.Config, appService *service.AppService, instanceService *service.InstanceService, dataService *service.DataService, browserService *service.BrowserService, bookmarkService *service.BookmarkService, syncService *service.SyncService, proxyService *service.ProxyService, log *slog.Logger, assets fs.FS) *App {
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &App{cancel: cancel, log: log}
+	a := &App{
+		cancel:          cancel,
+		log:             log,
+		syncService:     syncService,
+		instanceService: instanceService,
+		proxyService:    proxyService,
+	}
 
 	// Manual browser registration picks an executable through the
 	// native open-file dialog. Registration is a pure
@@ -131,13 +145,20 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 		}
 	})
 	a.wails.Event.On(eventConfirmClose, func(_ *application.CustomEvent) {
-		if !a.allowClose.CompareAndSwap(false, true) {
-			return
-		}
-		a.wails.Quit()
+		a.beginConfirmedClose()
 	})
 	a.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		if a.allowClose.Load() || !a.frontendReady.Load() || a.shuttingDown.Load() {
+		state := a.closeState.Load()
+		if state == closeStateReady || a.shuttingDown.Load() {
+			return
+		}
+		if state == closeStateClosing {
+			e.Cancel()
+			return
+		}
+		if !a.frontendReady.Load() {
+			e.Cancel()
+			a.beginConfirmedClose()
 			return
 		}
 		e.Cancel()
@@ -152,14 +173,12 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 				return
 			case <-timer.C:
 			}
-			if a.shuttingDown.Load() || a.closePromptAcked.Load() >= seq || a.allowClose.Load() {
+			if a.shuttingDown.Load() || a.closePromptAcked.Load() >= seq || a.closeState.Load() != closeStateOpen {
 				return
 			}
 			a.frontendReady.Store(false)
 			a.log.Warn("frontend did not acknowledge close prompt; falling back to quit")
-			if a.allowClose.CompareAndSwap(false, true) {
-				a.wails.Quit()
-			}
+			a.beginConfirmedClose()
 		})
 	})
 
@@ -243,6 +262,33 @@ func (a *App) recordClosePromptAck(data any) bool {
 		}
 		if a.closePromptAcked.CompareAndSwap(cur, ackSeq) {
 			return true
+		}
+	}
+}
+
+// beginConfirmedClose orchestrates full exit once the user confirms closing
+// (or on close-prompt fallback): sync -> managed browsers -> proxy core -> Quit.
+func (a *App) beginConfirmedClose() {
+	if !a.closeState.CompareAndSwap(closeStateOpen, closeStateClosing) {
+		return
+	}
+	run := func() {
+		if err := service.ShutdownSync(a.syncService); err != nil && a.log != nil {
+			a.log.Warn("shutdown sync during app close failed", "error", err)
+		}
+		service.StopAllInstancesForShutdown(a.instanceService, closeInstancesTimeout)
+		if err := service.ShutdownProxy(a.proxyService); err != nil && a.log != nil {
+			a.log.Warn("shutdown proxy during app close failed", "error", err)
+		}
+		a.closeState.Store(closeStateReady)
+		if a.wails != nil {
+			a.wails.Quit()
+		}
+	}
+	if !a.spawnTracked("app:confirmed-close", run) {
+		a.closeState.Store(closeStateReady)
+		if a.wails != nil {
+			a.wails.Quit()
 		}
 	}
 }

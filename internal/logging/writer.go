@@ -131,7 +131,9 @@ func (w *categoryWriter) scanLocked() []fileEntry {
 		}
 		vol := 1
 		if m[2] != "" {
-			fmt.Sscanf(m[2], "%d", &vol)
+			if n, err := fmt.Sscanf(m[2], "%d", &vol); err != nil || n != 1 || vol < 1 {
+				vol = 1
+			}
 		}
 		// The size must come from os.Stat, not DirEntry.Info: on
 		// Windows the size carried by a directory entry can lag

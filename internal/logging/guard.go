@@ -49,7 +49,7 @@ var knownAuthSchemes = map[string]struct{}{
 var (
 	urlUserinfoRe        = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/?#'"]+@`)
 	schemeLessUserinfoRe = regexp.MustCompile(`(^|[\s"'=,(])[^\s@:/'"=,]+(?::|%3[aA])[^\s'"]+@((?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+):\d{1,5})\b`)
-	authHeaderStartRe    = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])((?:(?:x[-_.]?)?(?:proxy[-_ .]?)?)?auth(?:orization)?)\s*(?::|%3[aA])\s*`)
+	authHeaderStartRe    = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])((?:(?:x[-_.]?)?(?:proxy[-_ .]?)?)?auth(?:orization)?)\s*(?:[:=]|%3[aAdD])\s*`)
 	cookieHeaderStartRe  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])(set-cookie|cookie)\s*(?::|%3[aA])\s*`)
 	kvSecretRe           = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_]|%[0-9a-fA-F]{2})(?:(?:x[-_.]?)?(?:proxy[-_ .]?)?)?auth(?:orization)?|pass(?:word|wd|phrase)|pwd|secret|token|(?:api|private|access|secret)[-_ .]?key|set-cookie|cookie|credential|session(?:[-_.]?id)?)(?:\\?"|')?\s*(?:[:=]|%3[aAdD])\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
 	bareKVSecretRe       = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_]|%[0-9a-fA-F]{2})(?:pass|key))\s*(?:=|%3[dD])\s*(?:\\"(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'{}]+)`)
@@ -426,17 +426,20 @@ func scrubKVSecrets(s string) string {
 		keyRaw := s[loc[2]:loc[3]]
 		trimmedRest := strings.TrimLeft(s[loc[3]:loc[1]], " \t\r\n")
 		keep := false
-		if len(trimmedRest) > 0 && trimmedRest[0] == ':' {
+		if len(trimmedRest) > 0 && (trimmedRest[0] == ':' || trimmedRest[0] == '=') {
+			sep := trimmedRest[0]
 			keyNorm := normalizeHeaderKey(keyRaw)
 			val := strings.TrimLeft(trimmedRest[1:], " \t\r\n")
 			switch keyNorm {
 			case "cookie", "set-cookie":
-				if val == "[***]" {
-					keep = true
-				} else if eq := strings.IndexByte(val, '='); eq > 0 {
-					cname := toLowerASCII(strings.TrimSpace(val[:eq]))
-					cval := strings.TrimSpace(val[eq+1:])
-					keep = cval == "***" || (keyNorm == "cookie" && safeCookieNames[cname])
+				if sep == ':' {
+					if val == "[***]" {
+						keep = true
+					} else if eq := strings.IndexByte(val, '='); eq > 0 {
+						cname := toLowerASCII(strings.TrimSpace(val[:eq]))
+						cval := strings.TrimSpace(val[eq+1:])
+						keep = cval == "***" || (keyNorm == "cookie" && safeCookieNames[cname])
+					}
 				}
 			case "auth", "authorization", "proxy-auth", "proxy-authorization", "x-auth", "x-authorization", "x-proxy-auth", "x-proxy-authorization":
 				if val == "***" || val == "[***]" {

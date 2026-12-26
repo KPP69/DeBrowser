@@ -70,6 +70,7 @@ func (s *SyncService) ArrangeSyncWindows(operationID string, instanceIDs []strin
 	op := beginOp(s.Auditor, operationID, "多开同步", "arrange", "", "")
 	err := s.arrange(instanceIDs, monitorID)
 	finishOp(op, err)
+	s.notifyStateChange()
 	return err
 }
 
@@ -197,6 +198,7 @@ func (s *SyncService) RestoreSyncWindows(operationID string) error {
 	op := beginOp(s.Auditor, operationID, "多开同步", "restore", "", "")
 	err := s.restore()
 	finishOp(op, err)
+	s.notifyStateChange()
 	return err
 }
 
@@ -260,11 +262,13 @@ func (s *SyncService) startMirror(sess *syncSession) {
 	if err != nil || masterHWND == 0 ||
 		masterInfo.PID != sess.master.PID || masterInfo.ProcessCreateAt != sess.master.ProcessCreateAt {
 		s.winMu.Unlock()
+		sess.setMirrorWarning("无法定位主实例窗口，窗口跟随未启用")
 		return
 	}
 	pl, scr, err := s.geometryOf(masterHWND)
 	if err != nil {
 		s.winMu.Unlock()
+		sess.setMirrorWarning("无法读取主实例窗口位置，窗口跟随未启用")
 		return
 	}
 	resolvedFollowers := map[string]followerWinRef{}

@@ -23,7 +23,16 @@ func TestGenerateShape(t *testing.T) {
 		"external-controller: 127.0.0.1:19097",
 		`secret: "s3cret"`,
 		"mode: rule",
+		"ipv6: false",
+		"unified-delay: true",
+		"tcp-concurrent: true",
+		"find-process-mode: off",
 		"geodata-mode: false",
+		"sniffer:",
+		"override-destination: true",
+		"dns:",
+		"https://dns.alidns.com/dns-query",
+		"https://doh.pub/dns-query",
 		"geo-auto-update: false",
 		`"name": "n-aaa"`, // core-side names replace display names
 		`"name": "n-bbb"`,
@@ -60,8 +69,8 @@ func TestGenerateShape(t *testing.T) {
 		t.Errorf("listeners not sorted:\n%s", out)
 	}
 	// Listeners must NOT hard-bind proxy: (which would bypass CN-Direct rules).
-	// Proxy groups, sub-rules, and custom DNS stay out.
-	for _, banned := range []string{`proxy: "n-aaa"`, `proxy: "n-bbb"`, "proxy-groups", "sub-rules", "dns:"} {
+	// Proxy groups, sub-rules, fake-ip, 1053 listener, tun, and mixed-port 7890 stay out.
+	for _, banned := range []string{`proxy: "n-aaa"`, `proxy: "n-bbb"`, "proxy-groups", "sub-rules", "fake-ip", "1053", "tun:", "mixed-port: 7890"} {
 		if strings.Contains(out, banned) {
 			t.Errorf("generated config must not contain %q:\n%s", banned, out)
 		}

@@ -9,14 +9,20 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 	"github.com/KPP69/DeBrowser/internal/logging"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/runner"
 	"github.com/KPP69/DeBrowser/internal/store"
 	"github.com/KPP69/DeBrowser/internal/winfs"
 )
+
+type forceCloser interface {
+	ForceClose(timeout time.Duration) error
+}
 
 // Runtime timing bounds (vars so tests can shorten them).
 var (
@@ -166,6 +172,11 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	s.rtMu.Lock()
 	if !s.startWatchLocked(id, w) {
 		s.rtMu.Unlock()
+		if !confirmChildExited(proc) {
+			if fc, ok := proc.(forceCloser); ok {
+				_ = fc.ForceClose(2 * time.Second)
+			}
+		}
 		_ = proc.Close()
 		return fail(fmt.Errorf("应用正在关闭，无法启动实例"))
 	}
@@ -402,6 +413,62 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	s.rtMu.Unlock()
 	op.Step("关闭浏览器", logging.StatusFailed, nil)
 	return fmt.Errorf("关闭未完成：浏览器未能正常退出，实例仍在运行")
+}
+
+// StopAllInstancesForShutdown closes every DeBrowser-tracked running browser
+// instance concurrently during confirmed application exit: it first sends a
+// graceful close (WM_CLOSE) up to timeout, then falls back to identity-verified
+// ForceClose (2s) so no managed browser is orphaned. Package-level so Wails
+// never exposes a shutdown RPC on InstanceService.
+func StopAllInstancesForShutdown(s *InstanceService, timeout time.Duration) {
+	if s == nil {
+		return
+	}
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	type entry struct {
+		id string
+		w  *procWatch
+	}
+	s.rtMu.Lock()
+	snapshot := make([]entry, 0, len(s.procs))
+	for id, w := range s.procs {
+		if w == nil || w.proc == nil {
+			continue
+		}
+		w.stopAsked = true
+		s.transient[id] = model.StatusStopping
+		snapshot = append(snapshot, entry{id: id, w: w})
+	}
+	s.rtMu.Unlock()
+
+	if len(snapshot) == 0 {
+		return
+	}
+	var wg sync.WaitGroup
+	for _, item := range snapshot {
+		item := item
+		wg.Add(1)
+		lifecycle.SafeGo(s.log, "instance.shutdownClose", func() {
+			defer wg.Done()
+			closeErr := item.w.proc.CloseGracefully(timeout)
+			if closeErr != nil && !processExited(item.w.proc) {
+				if fc, ok := item.w.proc.(forceCloser); ok {
+					if ferr := fc.ForceClose(2 * time.Second); ferr != nil && s.log != nil {
+						s.log.Warn("force close during app exit failed", "instance", item.id, "pid", item.w.proc.PID(), "error", ferr)
+					}
+				}
+			}
+			timer := time.NewTimer(time.Second)
+			defer timer.Stop()
+			select {
+			case <-item.w.done:
+			case <-timer.C:
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // safeStartURL rejects CLI flag injection (leading '-'), ASCII control bytes

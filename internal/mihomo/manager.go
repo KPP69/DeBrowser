@@ -108,7 +108,7 @@ var readinessPollInterval = 250 * time.Millisecond
 // stopWaitTimeout bounds how long Stop waits for the child to exit after Kill.
 var stopWaitTimeout = 5 * time.Second
 
-var downloadHTTPClient = &http.Client{Timeout: 90 * time.Second}
+var downloadRequestTimeout = 5 * time.Minute
 
 func EnsureBinary(ctx context.Context, workdir string) error {
 	_, asset, ok := releaseURL()
@@ -129,7 +129,7 @@ func EnsureBinary(ctx context.Context, workdir string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := downloadHTTPClient.Do(req)
+	resp, err := DoWithSystemProxy(ctx, req, downloadRequestTimeout)
 	if err != nil {
 		return fmt.Errorf("下载 Mihomo 核心失败：%w", err)
 	}

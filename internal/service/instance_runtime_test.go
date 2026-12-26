@@ -1248,14 +1248,16 @@ func TestStartUntrackedChildHoldsUnknown(t *testing.T) {
 	if err := svc.DeleteInstanceAndProfile("", inst.ID); err == nil {
 		t.Error("delete with profile allowed in the unknown hold")
 	}
-	// Kernel changes MUST be refused in StatusUnknown (D3-P1-1): reassigning
-	// KernelID would allow modifying/removing the kernel while the unconfirmed
-	// browser is still alive. Name-only edits keeping the same kernel stay allowed.
-	if _, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: inst.Name, BrowserID: "reg-b"}); err == nil {
-		t.Fatal("kernel change allowed in the unknown hold, want refusal")
+	// StatusUnknown allows intentional KernelID and name metadata edits,
+	// while still blocking profile actions and kernel executable path edits.
+	if _, err := svc.UpdateInstance("", UpdateInstanceInput{
+		ID: inst.ID, Name: inst.Name, BrowserID: "reg-a",
+		ProfileAction: ProfileActionRename, ProfileName: "renamed-unknown",
+	}); err == nil {
+		t.Fatal("profile rename allowed in the unknown hold, want refusal")
 	}
-	if _, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: "未知时改名", BrowserID: "reg-a"}); err != nil {
-		t.Errorf("name-only edit refused in the unknown hold: %v", err)
+	if _, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: "未知时改名", BrowserID: "reg-b"}); err != nil {
+		t.Errorf("metadata/kernel edit refused in the unknown hold: %v", err)
 	}
 }
 

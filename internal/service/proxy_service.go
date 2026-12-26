@@ -641,7 +641,7 @@ func (s *ProxyService) reconcileReload(ctx context.Context, expectedEpoch uint64
 				s.state = coreStopped
 			}
 			s.mu.Unlock()
-			return nil
+			return fmt.Errorf("代理核心进程已退出或无响应（修改已保存，请重新启动代理核心）")
 		} else {
 			rerr = cl.ReloadConfig(rctx, s.configPath())
 			if rerr != nil {
