@@ -2364,14 +2364,14 @@ func TestSyncWorker_CodelessKeyReleaseDoesNotLeakSyntheticCode(t *testing.T) {
 func TestSyncDispatchOverflowDoesNotDeadlock(t *testing.T) {
 	failedDone := make(chan struct{})
 	sess := &syncSession{
-		id:             "sync-overflow-deadlock",
-		masterID:       "m1",
-		state:          syncActive,
-		epoch:          1,
-		followers:      map[string]*followerWorker{},
-		followerStatus: map[string]followerState{"f1": {status: "connected"}},
-		dialogs:        map[string]map[string]bool{"follower:f1": {"t1": true}},
-		systemPauses:   map[string]bool{},
+		id:              "sync-overflow-deadlock",
+		masterID:        "m1",
+		phase:           syncRunning,
+		epoch:           1,
+		followers:       map[string]*followerWorker{},
+		failedFollowers: map[string]string{},
+		dialogs:         map[string]struct{}{},
+		systemPauses:    map[string]bool{},
 	}
 	w := newFollowerWorker("f1", nil, func(id, reason string) {
 		lifecycle.SafeGo(nil, "sync.testFollowerFailed", func() {
@@ -2405,13 +2405,9 @@ func TestSyncDispatchOverflowDoesNotDeadlock(t *testing.T) {
 		t.Fatal("async follower failure callback did not complete")
 	}
 	sess.mu.Lock()
-	_, hasDialogScope := sess.dialogs["follower:f1"]
-	fst := sess.followerStatus["f1"].status
+	reason, failed := sess.failedFollowers["f1"]
 	sess.mu.Unlock()
-	if hasDialogScope {
-		t.Fatal("expected follower:f1 dialog scope to be dropped after overflow failure")
-	}
-	if fst != "failed" {
-		t.Fatalf("expected follower status failed, got %q", fst)
+	if !failed || reason == "" {
+		t.Fatalf("expected follower f1 recorded as failed, got (%q, %v)", reason, failed)
 	}
 }
