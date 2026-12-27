@@ -950,7 +950,7 @@ func TestLiveSwitchRollback_ErrorCopyAndCASAndEpochGuards(t *testing.T) {
 	// 1. Clean live-switch HTTP 400 rejection: rolls back DB + disk, converges appliedGen,
 	//    and reports rollback copy (never "修改已保存").
 	fx.svc.reloadFn = func(context.Context) error {
-		return &mihomo.HTTPStatusError{StatusCode: http.StatusBadRequest, Detail: "invalid proxy"}
+		return &mihomo.HTTPStatusError{Method: http.MethodPut, Path: "/configs", StatusCode: http.StatusBadRequest}
 	}
 	_, err := fx.svc.SetBinding("op-sw1", inst.ID, nodeB.ID)
 	if err == nil {
@@ -974,7 +974,7 @@ func TestLiveSwitchRollback_ErrorCopyAndCASAndEpochGuards(t *testing.T) {
 	fx.svc.reloadFn = func(context.Context) error {
 		// Simulate concurrent ClearBinding before rollback TX runs.
 		_ = fx.svc.store.DeleteProxyBinding(context.Background(), inst.ID)
-		return &mihomo.HTTPStatusError{StatusCode: http.StatusUnprocessableEntity, Detail: "bad"}
+		return &mihomo.HTTPStatusError{Method: http.MethodPut, Path: "/configs", StatusCode: http.StatusUnprocessableEntity}
 	}
 	_, err = fx.svc.SetBinding("op-sw2", inst.ID, nodeB.ID)
 	if err == nil || !strings.Contains(err.Error(), "并发修改") {
@@ -993,7 +993,7 @@ func TestLiveSwitchRollback_ErrorCopyAndCASAndEpochGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	fx.svc.reloadFn = func(context.Context) error {
-		return &mihomo.HTTPStatusError{StatusCode: http.StatusUnauthorized, Detail: "unauthorized"}
+		return &mihomo.HTTPStatusError{Method: http.MethodPut, Path: "/configs", StatusCode: http.StatusUnauthorized}
 	}
 	if _, err := fx.svc.SetBinding("op-auth", inst.ID, nodeB.ID); err == nil {
 		t.Fatal("expected 401 error")
