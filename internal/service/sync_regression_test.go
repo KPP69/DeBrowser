@@ -2389,7 +2389,7 @@ func TestSyncDispatchOverflowDoesNotDeadlock(t *testing.T) {
 	dispatched := make(chan struct{})
 	go func() {
 		for i := 0; i < 4; i++ {
-			sess.dispatch(PageEvent{Kind: "keydown", Source: "M1", Code: "KeyA"})
+			sess.dispatch(PageEvent{Kind: "keyup", Source: "M1", Code: "KeyA"})
 		}
 		close(dispatched)
 	}()
