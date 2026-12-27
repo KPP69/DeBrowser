@@ -548,22 +548,6 @@ func (s *ProxyService) testNodes(nodeIDs []string) ([]NodeTestResultView, error)
 	return results, nil
 }
 
-func runNodeDelayTests(nodeIDs []string, indexes []int, delay func(ctx context.Context, coreName string) (int, error), results []NodeTestResultView) {
-	positions := make(map[string][]int, len(indexes))
-	unique := make([]string, 0, len(indexes))
-	for _, idx := range indexes {
-		id := nodeIDs[idx]
-		if _, seen := positions[id]; !seen {
-			unique = append(unique, id)
-		}
-		positions[id] = append(positions[id], idx)
-	}
-	if len(unique) == 0 {
-		return
-	}
-	runNodeDelayWorkerPool(context.Background(), unique, positions, delay, results)
-}
-
 // runNodeDelayWorkerPool bounds goroutines to min(nodeTestConcurrency, len(unique))
 // fixed workers pulling from a channel (<= 8 goroutines regardless of input size),
 // respecting batchCtx cancellation and shutdown.

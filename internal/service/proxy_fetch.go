@@ -107,7 +107,7 @@ func checkSubscriptionRedirect(req *http.Request, via []*http.Request) error {
 	if host == "metadata.google.internal" || host == "metadata.goog" {
 		return fmt.Errorf("拒绝访问内网地址")
 	}
-	if ip := net.ParseIP(host); ip != nil && isDisallowedSubscriptionIP(ip) {
+	if addr, ok := parseProxyIPAddr(host); ok && isDisallowedSubscriptionIP(net.IP(addr.AsSlice())) {
 		return fmt.Errorf("拒绝访问内网地址")
 	}
 	return nil

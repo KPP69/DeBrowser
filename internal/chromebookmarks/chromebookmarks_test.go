@@ -367,8 +367,8 @@ func TestNextID_NoOverflowAtMaxInt(t *testing.T) {
 	}
 	n1 := f.NewBookmark("One", "https://example.com/1")
 	n2 := f.NewBookmark("Two", "https://example.com/2")
-	id1 := nodeID(n1)
-	id2 := nodeID(n2)
+	id1 := IDOf(n1)
+	id2 := IDOf(n2)
 	if strings.HasPrefix(id1, "-") || strings.HasPrefix(id2, "-") {
 		t.Fatalf("nextID wrapped to negative: id1=%q id2=%q", id1, id2)
 	}

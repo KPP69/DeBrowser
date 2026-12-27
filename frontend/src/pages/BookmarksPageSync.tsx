@@ -287,13 +287,25 @@ function SyncBookmarksTab(props: {
               rows.map((row) => (
                 <div key={row.node.id} className="flex items-center gap-1.5 rounded px-1.5 py-1 text-sm hover:bg-(--hover-bg)" style={{ paddingLeft: 6 + row.depth * 18 }}>
                   {row.node.kind === "folder" ? (
-                    <button type="button" className="shrink-0 text-(--text-faint)" onClick={() => setCollapsed((p) => toggleSet(p, row.node.id))}>
+                    <button
+                      type="button"
+                      aria-expanded={!collapsed.has(row.node.id)}
+                      aria-label={collapsed.has(row.node.id) ? `展开文件夹 ${row.node.name}` : `收起文件夹 ${row.node.name}`}
+                      className="shrink-0 text-(--text-faint)"
+                      onClick={() => setCollapsed((p) => toggleSet(p, row.node.id))}
+                    >
                       {collapsed.has(row.node.id) ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                     </button>
                   ) : (
                     <span className="w-3.5 shrink-0" />
                   )}
-                  <input type="checkbox" checked={selected.has(row.node.id)} disabled={props.busy || props.checking} onChange={() => setSelected((p) => toggleSet(p, row.node.id))} />
+                  <input
+                    type="checkbox"
+                    aria-label={`选择 ${row.node.name}`}
+                    checked={selected.has(row.node.id)}
+                    disabled={props.busy || props.checking}
+                    onChange={() => setSelected((p) => toggleSet(p, row.node.id))}
+                  />
                   {row.node.kind === "folder" ? <Folder size={15} className="shrink-0 text-(--accent)" /> : <Bookmark size={15} className="shrink-0 text-(--text-faint)" />}
                   <span className="min-w-0 flex-1 truncate">{row.node.name}</span>
                 </div>

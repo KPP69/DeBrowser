@@ -6,6 +6,7 @@ import { useTopLayer } from "./Modal";
 
 const MENU_WIDTH = 256;
 const MENU_MAX_HEIGHT = 336;
+const MENU_GAP = 4;
 const VIEWPORT_MARGIN = 8;
 
 // 代理节点选择器：代理配置页与浏览器实例页共用的同一个组件。
@@ -60,9 +61,19 @@ export default function ProxyNodePicker({
     const rawLeft = rect.right - width;
     const left = Math.max(VIEWPORT_MARGIN, Math.min(rawLeft, window.innerWidth - width - VIEWPORT_MARGIN));
     if (openUp) {
-      setMenuPos({ bottom: window.innerHeight - rect.top + 4, maxHeight: Math.min(MENU_MAX_HEIGHT, spaceAbove), left, width });
+      setMenuPos({
+        bottom: window.innerHeight - rect.top + MENU_GAP,
+        maxHeight: Math.max(0, Math.min(MENU_MAX_HEIGHT, spaceAbove - MENU_GAP)),
+        left,
+        width,
+      });
     } else {
-      setMenuPos({ top: rect.bottom + 4, left, width });
+      setMenuPos({
+        top: rect.bottom + MENU_GAP,
+        maxHeight: Math.max(0, Math.min(MENU_MAX_HEIGHT, spaceBelow - MENU_GAP)),
+        left,
+        width,
+      });
     }
   }, []);
 
@@ -181,7 +192,7 @@ export default function ProxyNodePicker({
               <span className="min-w-0 flex-1 truncate">未设置</span>
               {value === "" && <Check size={14} className="shrink-0 text-(--accent)" />}
             </button>
-            <div className="min-h-0 flex-1 max-h-60 overflow-y-auto border-t border-(--border) py-1">
+            <div role="presentation" className="min-h-0 flex-1 max-h-60 overflow-y-auto border-t border-(--border) py-1">
               {filtered.length === 0 ? (
                 <p className="px-3 py-2 text-sm text-(--text-faint)">无匹配结果</p>
               ) : (

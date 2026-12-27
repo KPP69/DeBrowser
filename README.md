@@ -53,7 +53,7 @@ DeBrowser/
     profiles/       # 各实例一对一受管 Profile 目录（P-1、P-2……）
     logs/           # run / operation / error 三类 JSONL 日志（2 MB 分卷）
     backups/        # 数据库迁移前 VACUUM INTO 一致性快照
-    mihomo/         # Mihomo 核心、生成配置、导入源副本与控制器随机密钥
+    mihomo/         # Mihomo 核心、生成配置与导入源副本（控制器随机密钥仅驻留内存）
   config/
     settings.json   # 主题与日志总容量设置
   webview2-data/    # 应用主窗口 WebView2 用户数据

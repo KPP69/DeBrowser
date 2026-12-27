@@ -286,8 +286,6 @@ func URLOf(n map[string]any) string { return strField(n, "url") }
 // IDOf returns the node's Chromium id string.
 func IDOf(n map[string]any) string { return strField(n, "id") }
 
-func nodeID(n map[string]any) string { return strField(n, "id") }
-
 // SetName renames a node in place.
 func SetName(n map[string]any, s string) { n["name"] = s }
 

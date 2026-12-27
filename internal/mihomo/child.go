@@ -22,5 +22,5 @@ type childProcess interface {
 
 // startCoreChild starts the core executable with the given
 // arguments and working directory, sending its output to logFile.
-// Implemented per platform in child_unix.go / child_windows.go.
+// Implemented on Windows in child_windows.go.
 var startCoreChild func(bin string, args []string, dir string, logFile *os.File) (childProcess, error)

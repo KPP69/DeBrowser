@@ -112,7 +112,7 @@ cd ..
 
 ## 7. CI
 
-CI 定义以 [.github/workflows/ci.yml](../.github/workflows/ci.yml) 为唯一真源（`windows-latest` / `build-windows`），覆盖 `gofmt`、Wails bindings 一致性、前端 typecheck/test/build、`go vet`、`go test -race ./...`（含 `internal/archcheck`）、短时 Fuzz、Benchmark 冒烟、图标生成与 `wails3 build` 产物上传。
+CI 定义以 [.github/workflows/ci.yml](../.github/workflows/ci.yml) 为唯一真源（`windows-latest` / `build-windows`），覆盖 `gofmt`、Wails bindings 一致性、前端 typecheck/test/build、`go vet`、`go test -race ./...`（含 `internal/archcheck`）、真实 Mihomo 端到端代理测试、短时 Fuzz、Benchmark 冒烟、图标生成与 `wails3 build` 产物上传。
 
 全部分支推送、PR 及手动触发均自动运行（非 `main` 分支自动取消旧排队任务）；发布仍需人工批准，CI 全绿不替代 Windows 11 实机验收。
 

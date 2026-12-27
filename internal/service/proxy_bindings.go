@@ -155,12 +155,20 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 			// Explicit Mihomo rejection on live switch: roll back SQLite to previous node
 			// so DB, disk, and running core stay consistent without forcing restart.
 			rolledBack := false
-			rbErr := s.store.WithTx(ctx, func(tx *store.Store) error {
-				cur, gerr := tx.GetProxyBinding(ctx, instanceID)
-				if gerr != nil || cur.NodeID != nodeID || cur.ListenPort != port {
+			rbCtx, rbCancel := proxyDBCtx()
+			defer rbCancel()
+			rbErr := s.store.WithTx(rbCtx, func(tx *store.Store) error {
+				cur, gerr := tx.GetProxyBinding(rbCtx, instanceID)
+				if gerr != nil {
+					if errors.Is(gerr, store.ErrNotFound) {
+						return nil
+					}
+					return gerr
+				}
+				if cur.NodeID != nodeID || cur.ListenPort != port {
 					return nil
 				}
-				if uerr := tx.UpsertProxyBinding(ctx, existingBefore); uerr != nil {
+				if uerr := tx.UpsertProxyBinding(rbCtx, existingBefore); uerr != nil {
 					return uerr
 				}
 				rolledBack = true

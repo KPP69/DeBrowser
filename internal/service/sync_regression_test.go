@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/KPP69/DeBrowser/internal/capture"
 	"github.com/KPP69/DeBrowser/internal/cdp"
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/winmgr"
 	"github.com/coder/websocket"
@@ -2353,5 +2354,64 @@ func TestSyncWorker_CodelessKeyReleaseDoesNotLeakSyntheticCode(t *testing.T) {
 	w.mu.Unlock()
 	if remaining {
 		t.Fatal("expected w.inputs[F1] to be pruned after release")
+	}
+}
+
+// TestSyncDispatchOverflowDoesNotDeadlock verifies that a follower queue
+// overflow inside sess.dispatch (which holds sess.dispatchMu.RLock) never
+// self-deadlocks against sess.dropDialogScope -> sess.withPauseTransition
+// (which acquires sess.dispatchMu.Lock).
+func TestSyncDispatchOverflowDoesNotDeadlock(t *testing.T) {
+	failedDone := make(chan struct{})
+	sess := &syncSession{
+		id:             "sync-overflow-deadlock",
+		masterID:       "m1",
+		state:          syncActive,
+		epoch:          1,
+		followers:      map[string]*followerWorker{},
+		followerStatus: map[string]followerState{"f1": {status: "connected"}},
+		dialogs:        map[string]map[string]bool{"follower:f1": {"t1": true}},
+		systemPauses:   map[string]bool{},
+	}
+	w := newFollowerWorker("f1", nil, func(id, reason string) {
+		lifecycle.SafeGo(nil, "sync.testFollowerFailed", func() {
+			sess.dropDialogScope("follower:" + id)
+			sess.noteFollowerFailed(id, reason)
+			close(failedDone)
+		})
+	})
+	// Shrink queue capacity so a few critical events trigger overflow during dispatch.
+	w.queue = newSyncQueue(2)
+	sess.followers["f1"] = w
+	list := []*followerWorker{w}
+	sess.followerList.Store(&list)
+
+	dispatched := make(chan struct{})
+	go func() {
+		for i := 0; i < 4; i++ {
+			sess.dispatch(PageEvent{Kind: "keydown", Source: "M1", Code: "KeyA"})
+		}
+		close(dispatched)
+	}()
+
+	select {
+	case <-dispatched:
+	case <-time.After(2 * time.Second):
+		t.Fatal("sess.dispatch deadlocked on follower queue overflow")
+	}
+	select {
+	case <-failedDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("async follower failure callback did not complete")
+	}
+	sess.mu.Lock()
+	_, hasDialogScope := sess.dialogs["follower:f1"]
+	fst := sess.followerStatus["f1"].status
+	sess.mu.Unlock()
+	if hasDialogScope {
+		t.Fatal("expected follower:f1 dialog scope to be dropped after overflow failure")
+	}
+	if fst != "failed" {
+		t.Fatalf("expected follower status failed, got %q", fst)
 	}
 }

@@ -24,7 +24,7 @@ interface AppState {
 }
 
 /** Apply a theme immediately by switching the design-token set. */
-export function applyTheme(theme: Theme) {
+function applyTheme(theme: Theme) {
   document.documentElement.dataset.theme = theme;
 }
 

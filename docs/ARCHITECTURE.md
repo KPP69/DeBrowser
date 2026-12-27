@@ -24,7 +24,7 @@ DeBrowser 采用模块化单体：单个 Go 二进制内嵌 React 前端，通�
 │  paths · config · settings · logging · database        │
 │  model · store · runner · cdp · capture · winmgr       │
 │  chromebookmarks · mihomo · singleinstance             │
-│  lifecycle · version                                   │
+│  lifecycle · winfs · version                           │
 ├────────────────────────────────────────────────────────┤
 │ 便携目录                                                │
 │  data/debrowser.db · data/profiles/ · data/logs/       │
@@ -57,6 +57,7 @@ DeBrowser 采用模块化单体：单个 Go 二进制内嵌 React 前端，通�
 | `internal/paths` | 便携数据布局的唯一路径来源 |
 | `internal/config`、`internal/settings` | 配置解析与 `config/settings.json` |
 | `internal/singleinstance`、`internal/lifecycle` | 单实例锁、后台循环治理与 `SafeGo` panic 保护 |
+| `internal/winfs` | Windows 安全文件打开（防重解析点/符号链接越界） |
 | `internal/version` | 应用版本与构建元数据 |
 | `internal/archcheck` | 架构分层、安全边界、前端守卫与文档一致性的自动化校验 |
 | `frontend/src` | 6 个一级页面、统一 UI 原语、领域组件、状态与工具 |
@@ -178,7 +179,7 @@ DeBrowser 采用模块化单体：单个 Go 二进制内嵌 React 前端，通�
 
 - **核心与生命周期**：Mihomo v1.19.34 按需从官方发布下载，经压缩包与可执行文件双重 SHA-256 校验后安装至 `data/mihomo/`；作为子进程挂入 Windows Job Object 随主进程退出，防止孤儿进程。
 - **仅回环控制与监听**：控制器仅监听 `127.0.0.1:19097` 并配随机密钥，端口被占用时直接报错不接管外部进程。绑定关系唯一存于 `instance_proxy_bindings`，每绑定分配 21001 起最低空闲回环端口并通过 `proxy:` 直达节点，不引入规则/规则组/运行模式。
-- **启动门禁与热重载**：无绑定直连；有绑定但核心未运行或监听不可用时明确拒绝启动，绝不静默直连。运行中改绑定或删实例会重生成配置并热重载；失败时不回滚数据，明确提示需重启核心生效。
+- **启动门禁与热重载**：无绑定直连；有绑定但核心未运行或监听不可用时明确拒绝启动，绝不静默直连。运行中切换已有节点绑定若被核心显式拒绝（400/422），会自动回滚本地绑定记录与配置文件（若期间发生并发修改则保留最新绑定并明确提示）；其他重载失败则保留已保存记录并提示需重启核心生效。
 - **测速**：手动触发、固定目标、单节点超时 5 秒、有限并发（8），结果仅展示不落库。
 
 ### 6.5 书签

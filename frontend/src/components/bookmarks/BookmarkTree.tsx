@@ -93,13 +93,25 @@ function LibraryRow(props: {
       }}
     >
       {isFolder ? (
-        <button type="button" className="shrink-0 text-(--text-faint)" onClick={props.onToggleCollapse}>
+        <button
+          type="button"
+          aria-expanded={!props.collapsed}
+          aria-label={props.collapsed ? `展开文件夹 ${node.name}` : `收起文件夹 ${node.name}`}
+          className="shrink-0 text-(--text-faint)"
+          onClick={props.onToggleCollapse}
+        >
           {props.collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
         </button>
       ) : (
         <span className="w-3.5 shrink-0" />
       )}
-      <input type="checkbox" checked={props.checked} disabled={props.busy} onChange={props.onToggleSelect} />
+      <input
+        type="checkbox"
+        aria-label={`选择 ${node.name}`}
+        checked={props.checked}
+        disabled={props.busy}
+        onChange={props.onToggleSelect}
+      />
       {isFolder ? (
         <Folder size={15} className="shrink-0 text-(--accent)" />
       ) : (

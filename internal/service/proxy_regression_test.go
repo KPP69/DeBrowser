@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -977,12 +978,17 @@ func TestLiveSwitchRollback_ErrorCopyAndCASAndEpochGuards(t *testing.T) {
 	// 2. Concurrent CAS loss during reload rejection: preserves newer binding and leaves appliedGen behind.
 	fx.svc.reloadFn = func(context.Context) error {
 		// Simulate concurrent ClearBinding before rollback TX runs.
-		_ = fx.svc.store.DeleteProxyBinding(context.Background(), inst.ID)
+		if derr := fx.svc.store.DeleteProxyBinding(context.Background(), inst.ID); derr != nil {
+			t.Errorf("DeleteProxyBinding: %v", derr)
+		}
 		return &mihomo.HTTPStatusError{Method: http.MethodPut, Path: "/configs", StatusCode: http.StatusUnprocessableEntity}
 	}
 	_, err = fx.svc.SetBinding("op-sw2", inst.ID, nodeB.ID)
 	if err == nil || !strings.Contains(err.Error(), "并发修改") {
 		t.Fatalf("expected concurrent modification copy on CAS loss, got: %v", err)
+	}
+	if _, gerr := fx.svc.store.GetProxyBinding(context.Background(), inst.ID); !errors.Is(gerr, store.ErrNotFound) {
+		t.Fatalf("expected binding to remain deleted after CAS abort, got err=%v", gerr)
 	}
 	fx.svc.mu.Lock()
 	behind := fx.svc.appliedGen < fx.svc.desiredGen
@@ -1005,5 +1011,36 @@ func TestLiveSwitchRollback_ErrorCopyAndCASAndEpochGuards(t *testing.T) {
 	b, gerr = fx.svc.store.GetProxyBinding(context.Background(), inst.ID)
 	if gerr != nil || b.NodeID != nodeB.ID {
 		t.Fatalf("401 must not roll back DB to nodeA, got (%+v, %v)", b, gerr)
+	}
+
+	// 4. Verify 500/404 are NOT treated as explicit config rejections.
+	for _, code := range []int{http.StatusNotFound, http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway} {
+		if isMihomoConfigRejection(&mihomo.HTTPStatusError{Method: http.MethodPut, Path: "/configs", StatusCode: code}) {
+			t.Fatalf("status %d must not be treated as config rejection", code)
+		}
+	}
+	for _, code := range []int{http.StatusBadRequest, http.StatusUnprocessableEntity} {
+		if !isMihomoConfigRejection(&mihomo.HTTPStatusError{Method: http.MethodPut, Path: "/configs", StatusCode: code}) {
+			t.Fatalf("status %d must be treated as config rejection", code)
+		}
+	}
+}
+
+func TestCheckSubscriptionRedirect_BlocksNonCanonicalIPAndZone(t *testing.T) {
+	cases := []string{
+		"http://0xa9fea9fe/latest/meta-data/",
+		"http://2852039166/latest/meta-data/",
+		"http://10.1/secret",
+		"http://[fe80::1%25eth0]/secret",
+	}
+	for _, raw := range cases {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", raw, err)
+		}
+		req := &http.Request{URL: u}
+		if err := checkSubscriptionRedirect(req, nil); err == nil {
+			t.Fatalf("expected non-canonical/zone private literal %q to be rejected", raw)
+		}
 	}
 }

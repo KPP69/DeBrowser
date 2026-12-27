@@ -52,6 +52,8 @@ type categoryWriter struct {
 	pattern  *regexp.Regexp
 	maxBytes int64 // atomic: active volume roll ceiling; defaults to maxFileBytes
 
+	retentionBusy atomic.Bool
+
 	mu          sync.Mutex
 	file        *os.File
 	curName     string
@@ -287,6 +289,10 @@ func (w *categoryWriter) enforceLocked() {
 // enforceRetention runs day retention without holding w.mu across os.ReadDir/os.Stat,
 // re-acquiring w.mu briefly only to guard against removing the active file.
 func (w *categoryWriter) enforceRetention() {
+	if !w.retentionBusy.CompareAndSwap(false, true) {
+		return
+	}
+	defer w.retentionBusy.Store(false)
 	files := w.scan()
 	cutoff := dayOf(w.now()).AddDate(0, 0, -(w.policy.RetentionDays - 1))
 	for _, f := range files {

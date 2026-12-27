@@ -543,7 +543,7 @@ func ScrubErrorText(s string) string {
 	if s == "" {
 		return ""
 	}
-	s = scrubCredentials(s)
+	s = stripControlChars(scrubCredentials(s))
 	if len(s) > maxErrorTextBytes {
 		s = truncateUTF8(s, maxErrorTextBytes) + "…"
 	}

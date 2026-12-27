@@ -102,7 +102,7 @@ export default function InstanceFormDialog({
               ? "请选择要更换的实例文件。"
               : null;
     if (err) {
-      setNameTouched(true);
+      if (!name.trim()) setNameTouched(true);
       setError(err);
       return;
     }

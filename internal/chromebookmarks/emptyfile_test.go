@@ -36,7 +36,7 @@ func TestLoadOrEmptyMissingFileReturnsEmptyDocument(t *testing.T) {
 	// The first node created in an empty document continues the
 	// root id sequence (roots hold ids 1-3).
 	nb := f.NewBookmark("X", "https://x.example/")
-	if id := nodeID(nb); id != "4" {
+	if id := IDOf(nb); id != "4" {
 		t.Fatalf("first new node id = %q, want 4", id)
 	}
 }

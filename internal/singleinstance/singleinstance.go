@@ -5,8 +5,8 @@
 //
 //   - Every process opens (creating if needed) the lock file inside
 //     the portable data directory (see internal/paths) and attempts
-//     a non-blocking EXCLUSIVE lock on it — syscall.Flock on Unix,
-//     LockFileEx on Windows.
+//     a non-blocking EXCLUSIVE lock on it — LockFileEx on Windows
+//     (see lock_windows.go).
 //   - Exactly one process can hold that lock; the OS itself is the
 //     arbiter, so there is no check-then-delete race: contenders
 //     never remove or replace each other's lock file. The file is

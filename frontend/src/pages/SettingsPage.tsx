@@ -389,7 +389,7 @@ export default function SettingsPage() {
               自定义
               <input
                 type="text"
-                inputMode="numeric"
+                inputMode="decimal"
                 disabled={capSaving}
                 className={`${inputCls} max-w-24 font-mono tabular-nums`}
                 aria-invalid={capError ? true : undefined}

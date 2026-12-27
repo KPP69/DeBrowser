@@ -71,28 +71,30 @@ export default function NotificationToasts() {
       <div
         key={latest.id}
         role="status"
-        className={`notification-toast inline-flex h-9 max-w-[520px] min-w-0 cursor-pointer items-center gap-2 rounded-md border px-2.5 text-sm transition-colors ${TOAST_TONE_CLS[latest.kind]}`}
-        onClick={() => setCenterOpen(true)}
+        className={`notification-toast inline-flex h-9 max-w-[520px] min-w-0 items-center gap-1 rounded-md border px-2 text-sm transition-colors ${TOAST_TONE_CLS[latest.kind]}`}
         title={fullTitle}
       >
-        <NotificationKindIcon kind={latest.kind} size={15} />
-        <span className="min-w-0 flex-1 truncate text-(--text-main)">
-          {latest.summary}
-          {counts && <span className="text-xs text-(--text-dim)"> · {counts}</span>}
-        </span>
-        {toasts.length > 1 && (
-          <span className="shrink-0 rounded-full bg-(--badge-bg) px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none tabular-nums text-(--text-dim)">
-            +{toasts.length - 1}
+        <button
+          type="button"
+          className="inline-flex min-w-0 flex-1 items-center gap-2 rounded px-0.5 py-0.5 text-left outline-none"
+          onClick={() => setCenterOpen(true)}
+        >
+          <NotificationKindIcon kind={latest.kind} size={15} />
+          <span className="min-w-0 flex-1 truncate text-(--text-main)">
+            {latest.summary}
+            {counts && <span className="text-xs text-(--text-dim)"> · {counts}</span>}
           </span>
-        )}
+          {toasts.length > 1 && (
+            <span className="shrink-0 rounded-full bg-(--badge-bg) px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none tabular-nums text-(--text-dim)">
+              +{toasts.length - 1}
+            </span>
+          )}
+        </button>
         <button
           type="button"
           aria-label="关闭通知"
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-(--text-faint) transition-colors hover:bg-(--hover-bg) hover:text-(--text-main)"
-          onClick={(e) => {
-            e.stopPropagation();
-            dismissToast(latest.id);
-          }}
+          onClick={() => dismissToast(latest.id)}
         >
           <X size={13} />
         </button>

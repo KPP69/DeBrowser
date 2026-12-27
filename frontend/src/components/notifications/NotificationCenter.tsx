@@ -28,7 +28,7 @@ function RecordRow({ record }: { record: AppNotification }) {
           <p className="mt-0.5 text-xs text-(--text-faint)">{formatNotificationTime(record.createdAt, Date.now())}</p>
           {record.detail && <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-(--text-dim)">{record.detail}</p>}
           {items.length > 0 && (
-            <button type="button" className="mt-1.5 flex items-center gap-1 text-xs text-(--accent)" onClick={() => setExpanded((v) => !v)}>
+            <button type="button" aria-expanded={expanded} className="mt-1.5 flex items-center gap-1 text-xs text-(--accent)" onClick={() => setExpanded((v) => !v)}>
               {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               {expanded ? "收起逐项结果" : `查看逐项结果（${items.length} 项）`}
             </button>

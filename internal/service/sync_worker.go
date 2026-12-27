@@ -242,8 +242,6 @@ func (w *followerWorker) requestPurgeAndRelease() {
 	w.requestRelease()
 }
 
-func (w *followerWorker) clearPending() { w.queue.clear() }
-
 func (w *followerWorker) clearPendingNonClose() { w.queue.clearNonClose() }
 
 func (w *followerWorker) advanceEpochAndPurge(epoch uint64) {

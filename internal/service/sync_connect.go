@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/KPP69/DeBrowser/internal/cdp"
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 	"time"
 )
 
@@ -61,8 +62,10 @@ func (s *SyncService) startFollower(sess *syncSession, followerID string, master
 	}
 	scope := "follower:" + followerID
 	w := newFollowerWorker(followerID, client, func(id, reason string) {
-		sess.dropDialogScope("follower:" + id)
-		sess.noteFollowerFailed(id, reason)
+		lifecycle.SafeGo(nil, "sync.followerFailed", func() {
+			sess.dropDialogScope("follower:" + id)
+			sess.noteFollowerFailed(id, reason)
+		})
 	})
 	w.identity = info
 	if s.Auditor != nil {
@@ -75,6 +78,12 @@ func (s *SyncService) startFollower(sess *syncSession, followerID string, master
 	// operations would diverge). It pauses the session like a master dialog;
 	// when it closes, target state is re-confirmed through the normal
 	// activation refresh before dispatch resumes.
+	started := false
+	defer func() {
+		if !started {
+			sess.dropDialogScope(scope)
+		}
+	}()
 	client.On("Page.javascriptDialogOpening", func(ev cdp.Event) {
 		tid, ok := w.track.TargetOfSession(ev.SessionID)
 		if !ok {
@@ -122,6 +131,7 @@ func (s *SyncService) startFollower(sess *syncSession, followerID string, master
 		return nil, "建立已有标签页对应关系失败"
 	}
 	w.start(sess.ctx)
+	started = true
 	return w, ""
 }
 

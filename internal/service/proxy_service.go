@@ -581,8 +581,7 @@ type reloadResult struct {
 func isMihomoConfigRejection(err error) bool {
 	var stErr *mihomo.HTTPStatusError
 	return errors.As(err, &stErr) &&
-		stErr.StatusCode != http.StatusUnauthorized &&
-		stErr.StatusCode != http.StatusForbidden
+		(stErr.StatusCode == http.StatusBadRequest || stErr.StatusCode == http.StatusUnprocessableEntity)
 }
 
 // markDesiredAndReload increments desiredGen under s.mu and reconciles

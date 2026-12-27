@@ -249,6 +249,22 @@ func TestTestNodesGuards(t *testing.T) {
 	}
 }
 
+func runNodeDelayTests(nodeIDs []string, indexes []int, delay func(ctx context.Context, coreName string) (int, error), results []NodeTestResultView) {
+	positions := make(map[string][]int, len(indexes))
+	unique := make([]string, 0, len(indexes))
+	for _, idx := range indexes {
+		id := nodeIDs[idx]
+		if _, seen := positions[id]; !seen {
+			unique = append(unique, id)
+		}
+		positions[id] = append(positions[id], idx)
+	}
+	if len(unique) == 0 {
+		return
+	}
+	runNodeDelayWorkerPool(context.Background(), unique, positions, delay, results)
+}
+
 func TestRunNodeDelayTests(t *testing.T) {
 	ids := []string{"a", "b", "c"}
 	results := make([]NodeTestResultView, len(ids))

@@ -94,37 +94,48 @@ func startSocksNode(t *testing.T, targetPort int) int {
 // a non-LAN/non-CN destination ensures Mihomo routes the connection
 // through the instance's IN-NAME proxy rule (never DIRECT), where
 // startSocksNode forwards to its own echo server.
-func probeVia(t *testing.T, viaPort int) string {
-	t.Helper()
+func tryProbeVia(viaPort int) (string, error) {
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", viaPort), 3*time.Second)
 	if err != nil {
-		t.Fatalf("probe via %d: dial: %v", viaPort, err)
+		return "", fmt.Errorf("probe via %d: dial: %w", viaPort, err)
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
-		t.Fatalf("probe via %d: greeting: %v", viaPort, err)
+		return "", fmt.Errorf("probe via %d: greeting: %w", viaPort, err)
 	}
 	buf := make([]byte, 512)
 	if _, err := io.ReadFull(conn, buf[:2]); err != nil {
-		t.Fatalf("probe via %d: greeting reply: %v", viaPort, err)
+		return "", fmt.Errorf("probe via %d: greeting reply: %w", viaPort, err)
 	}
 	// CONNECT 198.51.100.1:80 (TEST-NET-2, routed strictly via IN-NAME rule)
 	req := []byte{0x05, 0x01, 0x00, 0x01, 198, 51, 100, 1, 0, 80}
 	if _, err := conn.Write(req); err != nil {
-		t.Fatalf("probe via %d: connect: %v", viaPort, err)
+		return "", fmt.Errorf("probe via %d: connect: %w", viaPort, err)
 	}
 	if _, err := io.ReadFull(conn, buf[:10]); err != nil {
-		t.Fatalf("probe via %d: connect reply: %v", viaPort, err)
+		return "", fmt.Errorf("probe via %d: connect reply: %w", viaPort, err)
 	}
 	if buf[1] != 0x00 {
-		t.Fatalf("probe via %d: connect refused with code %d", viaPort, buf[1])
+		return "", fmt.Errorf("probe via %d: connect refused with code %d", viaPort, buf[1])
 	}
 	if _, err := conn.Write([]byte("GET / HTTP/1.0\r\n\r\n")); err != nil {
-		t.Fatalf("probe via %d: write request: %v", viaPort, err)
+		return "", fmt.Errorf("probe via %d: write request: %w", viaPort, err)
 	}
-	body, _ := io.ReadAll(conn)
-	return string(body)
+	body, err := io.ReadAll(conn)
+	if err != nil {
+		return "", fmt.Errorf("probe via %d: read response: %w", viaPort, err)
+	}
+	return string(body), nil
+}
+
+func probeVia(t *testing.T, viaPort int) string {
+	t.Helper()
+	body, err := tryProbeVia(viaPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
 }
 
 func TestProxyCoreEndToEnd(t *testing.T) {
@@ -211,12 +222,16 @@ func TestProxyCoreEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
+	var lastGot string
+	var lastErr error
 	for {
-		if got := probeVia(t, bvA.ListenPort); strings.Contains(got, "VIA-B") {
+		got, perr := tryProbeVia(bvA.ListenPort)
+		lastGot, lastErr = got, perr
+		if perr == nil && strings.Contains(got, "VIA-B") {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("rebinding A to NodeB did not take effect on the running core")
+			t.Fatalf("rebinding A to NodeB did not take effect on the running core (lastGot=%q, lastErr=%v)", lastGot, lastErr)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

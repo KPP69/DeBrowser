@@ -49,6 +49,8 @@ export default function Sidebar() {
           return (
             <button
               key={item.key}
+              type="button"
+              aria-current={active ? "page" : undefined}
               onClick={() => setPage(item.key)}
               className={`flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-[13px] transition-colors ${
                 active
