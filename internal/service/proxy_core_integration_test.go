@@ -89,10 +89,12 @@ func startSocksNode(t *testing.T, targetPort int) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
-// probeVia fetches http://127.0.0.1:<echoPort>/ through the
-// SOCKS5 listener at viaPort with a hand-rolled SOCKS5 client
-// and returns the response body.
-func probeVia(t *testing.T, viaPort, echoPort int) string {
+// probeVia connects to RFC 5737 TEST-NET-2 (198.51.100.1:80) through
+// the SOCKS5 listener at viaPort and returns the response body. Using
+// a non-LAN/non-CN destination ensures Mihomo routes the connection
+// through the instance's IN-NAME proxy rule (never DIRECT), where
+// startSocksNode forwards to its own echo server.
+func probeVia(t *testing.T, viaPort int) string {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", viaPort), 3*time.Second)
 	if err != nil {
@@ -107,8 +109,8 @@ func probeVia(t *testing.T, viaPort, echoPort int) string {
 	if _, err := io.ReadFull(conn, buf[:2]); err != nil {
 		t.Fatalf("probe via %d: greeting reply: %v", viaPort, err)
 	}
-	// CONNECT 127.0.0.1:echoPort
-	req := []byte{0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, byte(echoPort >> 8), byte(echoPort)}
+	// CONNECT 198.51.100.1:80 (TEST-NET-2, routed strictly via IN-NAME rule)
+	req := []byte{0x05, 0x01, 0x00, 0x01, 198, 51, 100, 1, 0, 80}
 	if _, err := conn.Write(req); err != nil {
 		t.Fatalf("probe via %d: connect: %v", viaPort, err)
 	}
@@ -193,16 +195,12 @@ func TestProxyCoreEndToEnd(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = f.svc.StopCore("op") })
 
-	// Each bound instance's port routes through ITS node only.
-	if got := probeVia(t, bvA.ListenPort, echoA); !strings.Contains(got, "VIA-A") {
-		t.Fatalf("instance A via its port = %q, want VIA-A", got)
+	// Each bound instance's port routes through ITS node only (never DIRECT or the other node).
+	if got := probeVia(t, bvA.ListenPort); !strings.Contains(got, "VIA-A") || strings.Contains(got, "VIA-B") {
+		t.Fatalf("instance A via its port = %q, want VIA-A only", got)
 	}
-	if got := probeVia(t, bvB.ListenPort, echoB); !strings.Contains(got, "VIA-B") {
-		t.Fatalf("instance B via its port = %q, want VIA-B", got)
-	}
-	// Cross-check: A's port never reaches B's echo.
-	if got := probeVia(t, bvA.ListenPort, echoB); strings.Contains(got, "VIA-B") {
-		t.Fatalf("instance A leaked into node B: %q", got)
+	if got := probeVia(t, bvB.ListenPort); !strings.Contains(got, "VIA-B") || strings.Contains(got, "VIA-A") {
+		t.Fatalf("instance B via its port = %q, want VIA-B only", got)
 	}
 	// The gate now hands out exactly the bound ports.
 	if port, err := f.svc.proxyPortForInstance(instA.ID); err != nil || port != bvA.ListenPort {
@@ -216,7 +214,7 @@ func TestProxyCoreEndToEnd(t *testing.T) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if got := probeVia(t, bvA.ListenPort, echoB); strings.Contains(got, "VIA-B") {
+		if got := probeVia(t, bvA.ListenPort); strings.Contains(got, "VIA-B") {
 			break
 		}
 		if time.Now().After(deadline) {
