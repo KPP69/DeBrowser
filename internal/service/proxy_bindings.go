@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/KPP69/DeBrowser/internal/mihomo"
 	"github.com/KPP69/DeBrowser/internal/model"
@@ -144,7 +145,27 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 		}); err != nil {
 			return err
 		}
-		return s.markDesiredAndReload(ctx)
+		err := s.markDesiredAndReload(ctx)
+		if err != nil && liveSwitch {
+			var stErr *mihomo.HTTPStatusError
+			if errors.As(err, &stErr) && stErr.StatusCode != http.StatusUnauthorized && stErr.StatusCode != http.StatusForbidden {
+				// Explicit Mihomo rejection: roll back SQLite to previous node so
+				// DB, disk, and running core stay consistent without forcing restart.
+				_ = s.store.WithTx(ctx, func(tx *store.Store) error {
+					cur, gerr := tx.GetProxyBinding(ctx, instanceID)
+					if gerr != nil || cur.NodeID != nodeID || cur.ListenPort != port {
+						return nil
+					}
+					return tx.UpsertProxyBinding(ctx, existingBefore)
+				})
+				s.mu.Lock()
+				if s.state == coreRunning && s.desiredGen == s.appliedGen+1 {
+					s.appliedGen = s.desiredGen
+				}
+				s.mu.Unlock()
+			}
+		}
+		return err
 	}
 
 	// Acquire InstanceService fileLock + verify AtRest BEFORE ProxyService locks

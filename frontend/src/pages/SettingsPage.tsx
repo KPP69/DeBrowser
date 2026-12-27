@@ -367,7 +367,10 @@ export default function SettingsPage() {
                   name="log-capacity"
                   disabled={capSaving}
                   checked={capChoice === preset.bytes}
-                  onChange={() => setCapChoice(preset.bytes)}
+                  onChange={() => {
+                    setCapChoice(preset.bytes);
+                    setCapError(null);
+                  }}
                 />
                 {preset.label}
               </label>
@@ -378,7 +381,10 @@ export default function SettingsPage() {
                 name="log-capacity"
                 disabled={capSaving}
                 checked={capChoice === "custom"}
-                onChange={() => setCapChoice("custom")}
+                onChange={() => {
+                  setCapChoice("custom");
+                  setCapError(null);
+                }}
               />
               自定义
               <input
@@ -386,10 +392,12 @@ export default function SettingsPage() {
                 inputMode="numeric"
                 disabled={capSaving}
                 className={`${inputCls} max-w-24 font-mono tabular-nums`}
+                aria-invalid={capError ? true : undefined}
                 value={capCustomMB}
                 onChange={(e) => {
                   setCapCustomMB(e.target.value);
                   setCapChoice("custom");
+                  setCapError(null);
                 }}
                 placeholder="容量"
               />
@@ -399,7 +407,7 @@ export default function SettingsPage() {
           <p className="mt-3 text-xs leading-relaxed text-(--text-faint)">
             容量针对全部日志的总占用。修改后立即生效：若当前占用超过新上限，系统会自动清理最早的记录。
           </p>
-          {capError && <div className="mt-3 text-sm text-(--danger)">{capError}</div>}
+          {capError && <div role="alert" className="mt-3 text-sm text-(--danger)">{capError}</div>}
         </Modal>
       )}
     </PageShell>

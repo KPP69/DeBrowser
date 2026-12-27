@@ -24,6 +24,10 @@ export function isCoreStarting(
   return localStarting || Boolean(status?.starting);
 }
 
+export function isCoreUnresponsive(status: CoreStatusLike | null): boolean {
+  return Boolean(status && !status.running && !status.starting && status.message.includes("没有响应"));
+}
+
 export function coreToggleMeta(
   status: CoreStatusLike | null,
   localStarting: boolean,
@@ -38,7 +42,7 @@ export function coreToggleMeta(
       errorPrefix: "取消启动代理核心失败：",
     };
   }
-  if (status?.running) {
+  if (status?.running || isCoreUnresponsive(status)) {
     return {
       isStop: true,
       buttonLabel: "关闭",
@@ -84,6 +88,12 @@ export function describeCoreStatus(
   if (status.running) {
     return {
       summary: `代理核心运行中（Mihomo ${status.version}）`,
+      errorMessage: status.message,
+    };
+  }
+  if (isCoreUnresponsive(status)) {
+    return {
+      summary: "代理核心无响应",
       errorMessage: status.message,
     };
   }

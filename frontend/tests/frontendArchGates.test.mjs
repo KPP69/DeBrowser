@@ -825,3 +825,49 @@ test("AST gate: dialogs have accessible names", () => {
 }`;
   assert.equal(checkDialogsAccessibleName("frontend/src/BadOverlay.tsx", badOverlay).length, 1);
 });
+
+// --- 11. Referenced CSS custom properties must exist in index.css ---
+
+const CSS_TOKEN_DEF_RE = /(--[a-z][a-z0-9-]*)\s*:/g;
+const CSS_TOKEN_REF_RE = /(?:var\(|\()(--[a-z][a-z0-9-]*)\)/g;
+
+function extractDefinedCssTokens(cssContent) {
+  const tokens = new Set();
+  for (const m of cssContent.matchAll(CSS_TOKEN_DEF_RE)) {
+    tokens.add(m[1]);
+  }
+  return tokens;
+}
+
+function checkDefinedCssTokens(relSlash, content, definedTokens) {
+  const sf = parseSource(relSlash, content);
+  const errs = [];
+  visit(sf, (node) => {
+    if (!isStringLikeLiteral(node)) return;
+    const text = node.text;
+    if (!text || !text.includes("--")) return;
+    const ln = lineOf(sf, node);
+    for (const m of text.matchAll(CSS_TOKEN_REF_RE)) {
+      const token = m[1];
+      if (!definedTokens.has(token)) {
+        errs.push(`${relSlash}:${ln}: references undefined CSS token "${token}" (must be defined in frontend/src/index.css)`);
+      }
+    }
+  });
+  return errs;
+}
+
+test("AST gate: all referenced CSS custom properties are defined in index.css", () => {
+  const cssContent = fs.readFileSync(path.join(SRC_DIR, "index.css"), "utf8");
+  const defined = extractDefinedCssTokens(cssContent);
+  assert.ok(defined.size >= 20, "index.css should define theme tokens");
+
+  const errs = [];
+  for (const f of ALL_TS_FILES) {
+    errs.push(...checkDefinedCssTokens(toRelSlash(f), fs.readFileSync(f, "utf8"), defined));
+  }
+  assert.deepEqual(errs, []);
+
+  const bad = `export function Bad() { return <div className="bg-(--bg-subtle)" style={{ color: "var(--not-real)" }} />; }`;
+  assert.equal(checkDefinedCssTokens("frontend/src/Bad.tsx", bad, defined).length, 2);
+});

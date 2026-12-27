@@ -276,11 +276,23 @@ func (s *SyncService) watchdog(sess *syncSession) {
 				s.teardownMasterGone(sess, "主实例已退出或身份无法确认")
 				return
 			}
+			totalFollowers := 0
+			healthyFollowers := 0
 			sess.forEachFollower(func(w *followerWorker) {
+				totalFollowers++
+				if w.isFailed() {
+					return
+				}
 				if !s.instances.verifySyncIdentity(w.identity) {
 					w.markFailed("实例已退出或身份无法确认")
+					return
 				}
+				healthyFollowers++
 			})
+			if totalFollowers > 0 && healthyFollowers == 0 {
+				s.teardown(sess, "所有跟随实例均已断开或失效")
+				return
+			}
 
 			// Window sizes can change while sync runs (user resize,
 			// arrangement, DPI change). Re-read both viewports so the

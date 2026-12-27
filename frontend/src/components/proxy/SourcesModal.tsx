@@ -26,6 +26,7 @@ export default function SourcesModal({
   return (
     <Modal
       open={open}
+      busy={disabled}
       title="代理源管理"
       maxWidth="max-w-2xl"
       onClose={() => { if (!disabled) onClose(); }}
@@ -46,7 +47,7 @@ export default function SourcesModal({
         </p>
       ) : (
         <div className="overflow-hidden rounded-lg border border-(--border)">
-          <div className="grid grid-cols-[minmax(0,1fr)_4.5rem_5rem_4.5rem_9.5rem] items-center gap-2 border-b border-(--border) bg-(--bg-subtle) px-3 py-2 text-center text-xs text-(--text-faint)">
+          <div className="grid grid-cols-[minmax(0,1fr)_4.5rem_5rem_4.5rem_9.5rem] items-center gap-2 border-b border-(--border) bg-(--hover-bg) px-3 py-2 text-center text-xs text-(--text-faint)">
             <span className="text-left">名称</span>
             <span>节点数</span>
             <span>来源</span>

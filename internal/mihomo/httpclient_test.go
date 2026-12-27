@@ -175,14 +175,53 @@ func TestDoWithSystemProxyAllowsSlowBodyBeyondHeaderCap(t *testing.T) {
 }
 
 func TestDoWithSystemProxyBlocksHTTPSDowngradeRedirect(t *testing.T) {
-	client, _ := newTransportClient(nil, time.Second, time.Second, nil)
 	fromReq, _ := http.NewRequest(http.MethodGet, "https://example.com/sub", nil)
 	toReq, _ := http.NewRequest(http.MethodGet, "http://example.com/sub", nil)
-	err := client.CheckRedirect(toReq, []*http.Request{fromReq})
+	err := validateRedirectHop(toReq, []*http.Request{fromReq})
 	if !errors.Is(err, errHTTPSDowngrade) {
 		t.Fatalf("expected errHTTPSDowngrade, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "https -> http") {
 		t.Fatalf("expected downgrade details in error, got %v", err)
+	}
+}
+
+func TestDoWithSystemProxyManualRedirectStripsCrossOriginAuthAndRunsValidator(t *testing.T) {
+	origLookup := systemProxyLookupFn
+	defer func() { systemProxyLookupFn = origLookup }()
+	systemProxyLookupFn = func(_ *http.Request) (*url.URL, error) { return nil, nil }
+
+	var gotAuth, gotCookie string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotCookie = r.Header.Get("Cookie")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer target.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/final", http.StatusFound)
+	}))
+	defer origin.Close()
+
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, origin.URL+"/start", nil)
+	req.Header.Set("Authorization", "Bearer secret-token")
+	req.Header.Set("Cookie", "sid=12345")
+	resp, err := DoWithSystemProxy(context.Background(), req, 3*time.Second)
+	if err != nil {
+		t.Fatalf("redirect failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if gotAuth != "" || gotCookie != "" {
+		t.Fatalf("expected cross-origin credentials stripped, got auth=%q cookie=%q", gotAuth, gotCookie)
+	}
+
+	blockedErr := errors.New("blocked redirect")
+	req2, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, origin.URL+"/start", nil)
+	_, err = DoWithSystemProxy(context.Background(), req2, 3*time.Second, WithCheckRedirect(func(_ *http.Request, _ []*http.Request) error {
+		return blockedErr
+	}))
+	if !errors.Is(err, blockedErr) {
+		t.Fatalf("expected WithCheckRedirect error, got %v", err)
 	}
 }

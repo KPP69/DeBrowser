@@ -32,7 +32,7 @@ const (
 // stopping) and unverified holds (StatusUnknown) live in memory and overlay
 // reads, so a crash mid-transition falls back to the last verified state.
 //
-// Lock order: fileLock -> nameMu -> rtMu.
+// Lock order: fileLock -> nameMu -> kernelMu -> rtMu.
 type InstanceService struct {
 	store     *store.Store
 	ownsStore bool
@@ -57,6 +57,7 @@ type InstanceService struct {
 
 	shutdownCtx     context.Context
 	shutdownCancel  context.CancelFunc
+	startWG         sync.WaitGroup
 	watchWG         sync.WaitGroup
 	reconcileMu     sync.Mutex
 	reconcileEvents []reconcileEvent
@@ -126,6 +127,7 @@ func (s *InstanceService) shutdown() error {
 	}
 	done := make(chan struct{})
 	lifecycle.SafeGo(s.log, "instance.shutdownWait", func() {
+		s.startWG.Wait()
 		s.watchWG.Wait()
 		close(done)
 	})
@@ -342,7 +344,7 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 	if name == "" {
 		return model.Instance{}, fmt.Errorf("实例名称不能为空")
 	}
-	// Lock order: fileLock -> nameMu -> rtMu.
+	// Lock order: fileLock -> nameMu -> kernelMu -> rtMu.
 	unlock := s.lockInstanceFiles(input.ID)
 	defer unlock()
 	s.nameMu.Lock()
@@ -374,8 +376,6 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 		// Lock order: fileLock -> nameMu -> kernelMu -> rtMu.
 		s.kernelMu.RLock()
 		defer s.kernelMu.RUnlock()
-		// StatusUnknown allows intentional KernelID metadata edits (e.g. repairing
-		// a deleted/broken kernel association), while running/locked instances are blocked.
 		state, aerr := s.checkInstanceAtRest(c, current)
 		if aerr != nil {
 			return model.Instance{}, aerr
@@ -383,6 +383,8 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 		switch state {
 		case atRestRunning:
 			return model.Instance{}, fmt.Errorf("实例正在运行，不能更换内核")
+		case atRestUnknown:
+			return model.Instance{}, fmt.Errorf("实例运行状态无法确认，不能更换内核")
 		case atRestLocked:
 			return model.Instance{}, fmt.Errorf("实例文件正被浏览器占用（可能是浏览器自行重启），请先关闭该实例的浏览器")
 		}

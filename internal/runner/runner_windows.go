@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -14,6 +16,7 @@ import (
 	"unsafe"
 
 	"github.com/KPP69/DeBrowser/internal/lifecycle"
+	"github.com/KPP69/DeBrowser/internal/winfs"
 	"golang.org/x/sys/windows"
 )
 
@@ -39,12 +42,25 @@ type winProcess struct {
 	createdAt     int64
 	handle        windows.Handle
 	stopEvent     windows.Handle
+	job           windows.Handle
+	exePath       string
+	userDataDir   string
 	handleMu      sync.RWMutex
 	handlesClosed bool
 	exited        chan struct{}
 	exitCode      atomic.Int32
 	waitOnce      sync.Once
 	closeOnce     sync.Once
+}
+
+// SetForceCloseIdentity attaches the verified executable path and absolute
+// --user-data-dir to a re-attached process so ForceClose can safely sweep its
+// verified Chromium child processes when no Job Object handle is available.
+func (p *winProcess) SetForceCloseIdentity(executablePath, absUserDataDir string) {
+	p.handleMu.Lock()
+	p.exePath = executablePath
+	p.userDataDir = absUserDataDir
+	p.handleMu.Unlock()
 }
 
 func filetimeTicks(ft windows.Filetime) int64 {
@@ -103,6 +119,10 @@ func (p *winProcess) watch(cmd *exec.Cmd) {
 			p.handlesClosed = true
 			_ = windows.CloseHandle(p.handle)
 			_ = windows.CloseHandle(p.stopEvent)
+			if p.job != 0 {
+				_ = windows.CloseHandle(p.job)
+				p.job = 0
+			}
 			p.handleMu.Unlock()
 		})
 	})
@@ -158,7 +178,39 @@ func (l winLauncher) Launch(executable string, args ...string) (Process, error) 
 		_ = windows.CloseHandle(h)
 		return untracked(fmt.Errorf("runner: create stop event for %d: %w", pid, err))
 	}
-	p := &winProcess{pid: pid, createdAt: created, handle: h, stopEvent: stopEv, exited: make(chan struct{})}
+	// Layer 1: attach launched browser to an anonymous Job Object with
+	// LimitFlags = 0 (NO KILL_ON_JOB_CLOSE so user browsers survive DeBrowser
+	// crashes). Failure to attach degrades cleanly to PID-only tracking.
+	var job windows.Handle
+	if jh, jerr := windows.CreateJobObject(nil, nil); jerr == nil {
+		if ah, aerr := openProcessWithAccess(pid, windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE); aerr == nil {
+			if windows.AssignProcessToJobObject(jh, ah) == nil {
+				job = jh
+			} else {
+				_ = windows.CloseHandle(jh)
+			}
+			_ = windows.CloseHandle(ah)
+		} else {
+			_ = windows.CloseHandle(jh)
+		}
+	}
+	var udDir string
+	for _, arg := range args {
+		if v, ok := strings.CutPrefix(arg, "--user-data-dir="); ok {
+			udDir = v
+			break
+		}
+	}
+	p := &winProcess{
+		pid:         pid,
+		createdAt:   created,
+		handle:      h,
+		stopEvent:   stopEv,
+		job:         job,
+		exePath:     executable,
+		userDataDir: udDir,
+		exited:      make(chan struct{}),
+	}
 	p.exitCode.Store(-1)
 	p.watch(cmd)
 	return p, nil
@@ -337,9 +389,30 @@ func (p *winProcess) ForceClose(timeout time.Duration) error {
 		p.handleMu.RUnlock()
 		return ErrIdentityMismatch
 	}
-	terr := windows.TerminateProcess(termH, 1)
-	_ = windows.CloseHandle(termH)
-	p.handleMu.RUnlock()
+	jobH := p.job
+	exePath := p.exePath
+	udDir := p.userDataDir
+	var terr error
+	if jobH != 0 {
+		terr = windows.TerminateJobObject(jobH, 1)
+		if terr != nil {
+			// Fall back to direct main-process termination if the job handle fails.
+			terr = windows.TerminateProcess(termH, 1)
+		}
+		_ = windows.CloseHandle(termH)
+		p.handleMu.RUnlock()
+	} else {
+		// Layer 2 (post-crash re-attached instance with no Job Object handle):
+		// collect verified Chromium child processes before killing main PID so
+		// renderer/GPU/crashpad helpers do not linger and hold ProfileLocked.
+		children := collectVerifiedChildProcesses(p.pid, p.createdAt, exePath, udDir)
+		p.handleMu.RUnlock()
+		for _, child := range children {
+			terminateVerifiedPID(child.pid, child.createdAt)
+		}
+		terr = windows.TerminateProcess(termH, 1)
+		_ = windows.CloseHandle(termH)
+	}
 	if terr != nil {
 		select {
 		case <-p.exited:
@@ -482,4 +555,154 @@ func readUTF16CommandLine(h windows.Handle, bufAddr, length uintptr) (string, bo
 		u16[i] = uint16(raw[2*i]) | uint16(raw[2*i+1])<<8
 	}
 	return windows.UTF16ToString(u16), true
+}
+
+type verifiedChild struct {
+	pid       int
+	createdAt int64
+}
+
+func sameExePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if winfs.SamePath(a, b) {
+		return true
+	}
+	ra, errA := winfs.ResolveFinalPath(a)
+	rb, errB := winfs.ResolveFinalPath(b)
+	if errA == nil && errB == nil {
+		return winfs.SamePath(ra, rb)
+	}
+	if errA == nil && winfs.SamePath(ra, b) {
+		return true
+	}
+	if errB == nil && winfs.SamePath(a, rb) {
+		return true
+	}
+	return false
+}
+
+// collectVerifiedChildProcesses identifies verified Chromium descendant and
+// orphaned helper processes belonging to (mainPID, mainCreatedAt, mainExe, absUserDataDir).
+// Fails closed on unreadable processes to avoid ever killing unrelated apps.
+func collectVerifiedChildProcesses(mainPID int, mainCreatedAt int64, mainExe, absUserDataDir string) []verifiedChild {
+	if mainPID <= 0 || mainCreatedAt <= 0 || mainExe == "" || absUserDataDir == "" {
+		return nil
+	}
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = windows.CloseHandle(snap) }()
+
+	childrenByParent := map[uint32][]uint32{}
+	allPIDs := make([]uint32, 0, 128)
+	var entry windows.ProcessEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	if err := windows.Process32First(snap, &entry); err != nil {
+		return nil
+	}
+	for {
+		pid := entry.ProcessID
+		if pid != 0 && int(pid) != mainPID {
+			childrenByParent[entry.ParentProcessID] = append(childrenByParent[entry.ParentProcessID], pid)
+			allPIDs = append(allPIDs, pid)
+		}
+		if err := windows.Process32Next(snap, &entry); err != nil {
+			break
+		}
+	}
+
+	resolvedMainExe := mainExe
+	if r, rerr := winfs.ResolveFinalPath(mainExe); rerr == nil && r != "" {
+		resolvedMainExe = r
+	}
+	mainInstallDir := filepath.Dir(resolvedMainExe)
+	resolvedUserDataDir := absUserDataDir
+	if r, rerr := winfs.ResolveFinalPath(absUserDataDir); rerr == nil && r != "" {
+		resolvedUserDataDir = r
+	}
+	matchesUserDataDir := func(cmdLine string) (present bool, matched bool) {
+		v, ok := UserDataDirArg(cmdLine)
+		if !ok {
+			return false, false
+		}
+		return true, winfs.SamePath(v, absUserDataDir) || winfs.SamePath(v, resolvedUserDataDir)
+	}
+
+	l := winLauncher{}
+	found := map[int]int64{}
+
+	// Rule A: verified BFS descendant tree (monotonic CreatedAt + same exe or browser install dir).
+	type bfsNode struct {
+		pid       uint32
+		createdAt int64
+	}
+	queue := []bfsNode{{pid: uint32(mainPID), createdAt: mainCreatedAt}}
+	visited := map[uint32]bool{uint32(mainPID): true}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, childPID := range childrenByParent[cur.pid] {
+			if visited[childPID] {
+				continue
+			}
+			visited[childPID] = true
+			info, ierr := l.Inspect(int(childPID))
+			if ierr != nil || info.CreatedAt < cur.createdAt || info.ExecutablePath == "" {
+				continue
+			}
+			inInstallDir := sameExePath(info.ExecutablePath, mainExe)
+			if !inInstallDir && mainInstallDir != "" {
+				childExe := info.ExecutablePath
+				if r, rerr := winfs.ResolveFinalPath(childExe); rerr == nil && r != "" {
+					childExe = r
+				}
+				inInstallDir = winfs.WithinDir(mainInstallDir, childExe)
+			}
+			if !inInstallDir || !info.HasCommandLine {
+				continue
+			}
+			if present, matched := matchesUserDataDir(info.CommandLine); present && !matched {
+				continue
+			}
+			found[int(childPID)] = info.CreatedAt
+			queue = append(queue, bfsNode{pid: childPID, createdAt: info.CreatedAt})
+		}
+	}
+
+	// Rule B: reparented/orphaned processes matching exact exe + exact --user-data-dir + CreatedAt >= mainCreatedAt.
+	for _, pid := range allPIDs {
+		if _, already := found[int(pid)]; already {
+			continue
+		}
+		info, ierr := l.Inspect(int(pid))
+		if ierr != nil || info.CreatedAt < mainCreatedAt || !info.HasCommandLine {
+			continue
+		}
+		if !sameExePath(info.ExecutablePath, mainExe) {
+			continue
+		}
+		if present, matched := matchesUserDataDir(info.CommandLine); present && matched {
+			found[int(pid)] = info.CreatedAt
+		}
+	}
+
+	out := make([]verifiedChild, 0, len(found))
+	for pid, created := range found {
+		out = append(out, verifiedChild{pid: pid, createdAt: created})
+	}
+	return out
+}
+
+func terminateVerifiedPID(pid int, expectedCreatedAt int64) {
+	h, err := openProcessWithAccess(pid, windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION)
+	if err != nil {
+		return
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	if created, cerr := processCreatedAt(h); cerr == nil && created == expectedCreatedAt {
+		_ = windows.TerminateProcess(h, 1)
+	}
 }

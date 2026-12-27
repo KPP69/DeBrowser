@@ -24,7 +24,7 @@ import { PICKER_CANCELLED } from "../lib/constants";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
 import { coreStatusTone, coreToggleMeta, describeCoreStatus, isCoreStarting, isCoreToggleDisabled, sourceHealthTone } from "./proxyLogic";
-import { Button, ErrorState, LoadingState, PageShell, StatusBadge } from "../components/ui";
+import { AlertBanner, Button, ErrorState, LoadingState, PageShell, StatusBadge } from "../components/ui";
 
 // 代理配置：核心启停、代理源管理、节点测速与实例绑定（与实例页共用 ProxyService 绑定关系）。
 export default function ProxyConfigPage() {
@@ -36,6 +36,7 @@ export default function ProxyConfigPage() {
   const [instances, setInstances] = useState<Instance[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const action = useExclusiveAction();
   const [coreStarting, setCoreStarting] = useState(false);
   const [coreStopping, setCoreStopping] = useState(false);
@@ -89,11 +90,13 @@ export default function ProxyConfigPage() {
       setInstances(insts ?? []);
       loadedRef.current = true;
       setLoadError(null);
+      setRefreshError(null);
       return null;
     } catch (e) {
       if (!reloadGuard.isCurrent(seq)) return null;
       const message = errText(e);
       if (!loadedRef.current) setLoadError(message);
+      else setRefreshError(message);
       return message;
     } finally {
       if (reloadGuard.isCurrent(seq)) setLoading(false);
@@ -255,7 +258,7 @@ export default function ProxyConfigPage() {
     void run(
       `bind-${instance.id}`,
       "proxy.binding_set",
-      clear ? `实例「${instance.name}」已取消代理` : `实例「${instance.name}」的代理已更新`,
+      clear ? `实例「${instance.name}」已取消代理` : `实例「${instance.name}」的代理已更新（对新连接生效）`,
       async (opId) => {
         if (clear) await ProxyService.ClearBinding(opId, instance.id);
         else await ProxyService.SetBinding(opId, instance.id, nodeID);
@@ -317,6 +320,17 @@ export default function ProxyConfigPage() {
         />
       ) : (
         <>
+          {refreshError && (
+            <AlertBanner
+              action={
+                <Button variant="secondary" size="sm" onClick={reloadWithNotify}>
+                  重新加载
+                </Button>
+              }
+            >
+              列表刷新失败：{refreshError}
+            </AlertBanner>
+          )}
           <BindingCard
             nodes={nodes}
             testResults={testResults}

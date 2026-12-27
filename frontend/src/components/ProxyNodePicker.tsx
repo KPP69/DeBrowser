@@ -45,6 +45,10 @@ export default function ProxyNodePicker({
     if (disabled) setOpen(false);
   }, [disabled]);
 
+  useEffect(() => {
+    if (!open) setQuery("");
+  }, [open]);
+
   const updateMenuPosition = useCallback(() => {
     const btn = triggerRef.current;
     if (!btn) return;
@@ -80,10 +84,19 @@ export default function ProxyNodePicker({
       if (!isTopLayer()) return;
       e.stopImmediatePropagation();
       setOpen(false);
+      triggerRef.current?.focus();
     };
     const onScroll = (e: Event) => {
       if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
         return;
+      }
+      const btn = triggerRef.current;
+      if (btn) {
+        const rect = btn.getBoundingClientRect();
+        if (rect.bottom < 0 || rect.top > window.innerHeight) {
+          setOpen(false);
+          return;
+        }
       }
       updateMenuPosition();
     };

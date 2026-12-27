@@ -557,8 +557,12 @@ func (sess *syncSession) noteFollowerFailed(id, reason string) {
 	if sess.failedFollowers == nil {
 		sess.failedFollowers = map[string]string{}
 	}
+	_, existed := sess.failedFollowers[id]
 	sess.failedFollowers[id] = reason
 	sess.mu.Unlock()
+	if !existed {
+		sess.notifyChange()
+	}
 }
 
 func (sess *syncSession) pauseReasonText() string {

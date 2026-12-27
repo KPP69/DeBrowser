@@ -12,7 +12,6 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/mihomo"
@@ -36,12 +35,6 @@ func unwrapURLErr(err error) error {
 }
 
 var (
-	// allowLoopbackSubscriptionForTest is retained for existing test hooks.
-	// Production subscription fetch follows the PC network (including local
-	// converters on loopback and Fake-IP 198.18.0.0/15), while still blocking
-	// RFC1918 LAN, link-local, and cloud IMDS ranges on direct connections.
-	allowLoopbackSubscriptionForTest atomic.Bool
-
 	// disallowedSubscriptionPrefixes blocks all IANA special-purpose,
 	// private, CGNAT (incl. 100.100.100.200 cloud IMDS), NAT64, 6to4,
 	// documentation, benchmarking, and reserved ranges after IPv4 unmapping.
@@ -110,6 +103,13 @@ func checkSubscriptionRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) > 0 && strings.ToLower(via[len(via)-1].URL.Scheme) == "https" && scheme == "http" {
 		return fmt.Errorf("拒绝从 HTTPS 重定向降级到 HTTP")
 	}
+	host := strings.TrimSuffix(strings.ToLower(req.URL.Hostname()), ".")
+	if host == "metadata.google.internal" || host == "metadata.goog" {
+		return fmt.Errorf("拒绝访问内网地址")
+	}
+	if ip := net.ParseIP(host); ip != nil && isDisallowedSubscriptionIP(ip) {
+		return fmt.Errorf("拒绝访问内网地址")
+	}
 	return nil
 }
 
@@ -162,7 +162,13 @@ func fetchSubscriptionHTTP(ctx context.Context, rawURL string) ([]byte, error) {
 		return nil, unwrapURLErr(err)
 	}
 	req.Header.Set("User-Agent", "mihomo/"+strings.TrimPrefix(mihomo.CoreVersion, "v"))
-	resp, err := mihomo.DoWithSystemProxy(ctx, req, 30*time.Second, mihomo.WithDirectDialContext(subscriptionDirectDialContext))
+	resp, err := mihomo.DoWithSystemProxy(
+		ctx,
+		req,
+		30*time.Second,
+		mihomo.WithDirectDialContext(subscriptionDirectDialContext),
+		mihomo.WithCheckRedirect(checkSubscriptionRedirect),
+	)
 	if err != nil {
 		return nil, unwrapURLErr(err)
 	}

@@ -65,7 +65,7 @@ type Process interface {
 	// top-level windows; Unix: SIGTERM) and waits up to timeout
 	// for the exit. A nil error means the process exited within
 	// the timeout. Any other outcome — no window, timeout — is an
-	// error and the process is left running: this package never
+	// error and the process is left running: CloseGracefully never
 	// force-kills.
 	CloseGracefully(timeout time.Duration) error
 	// Close detaches tracking and releases OS handles/watcher resources without

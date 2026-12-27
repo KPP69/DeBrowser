@@ -13,7 +13,7 @@ import { AlertBanner, Button, EmptyState, ErrorState, LoadingState, PageShell, S
 // 浏览器内核：纯路径登记，不做探测/验证/下载。
 export default function KernelsPage() {
   const [browsers, setBrowsers] = useState<BrowserView[]>([]);
-  const [usageCounts, setUsageCounts] = useState<Record<string, number>>({});
+  const [usageCounts, setUsageCounts] = useState<Record<string, number> | null>({});
   const [loading, setLoading] = useState(true);
   const action = useExclusiveAction();
   const busy = action.busyKey;
@@ -39,6 +39,8 @@ export default function KernelsPage() {
           if (inst.kernelId) counts[inst.kernelId] = (counts[inst.kernelId] ?? 0) + 1;
         }
         setUsageCounts(counts);
+      } else {
+        setUsageCounts(null);
       }
       loadedRef.current = true;
       setLoadError(null);
@@ -131,8 +133,12 @@ export default function KernelsPage() {
               <li key={b.id} className="flex flex-col gap-2 px-4 py-3 hover:bg-(--hover-bg)">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-medium">{b.name}</span>
-                  {(usageCounts[b.id] ?? 0) > 0 && (
-                    <span className="rounded-md bg-(--bg-subtle) px-2 py-0.5 text-xs text-(--text-dim)">
+                  {usageCounts === null ? (
+                    <span className="rounded-md bg-(--badge-bg) px-2 py-0.5 text-xs text-(--text-dim)">
+                      已关联 — 个实例
+                    </span>
+                  ) : (usageCounts[b.id] ?? 0) > 0 && (
+                    <span className="rounded-md bg-(--badge-bg) px-2 py-0.5 text-xs text-(--text-dim)">
                       已关联 {usageCounts[b.id]} 个实例
                     </span>
                   )}

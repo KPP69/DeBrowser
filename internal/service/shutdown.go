@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/KPP69/DeBrowser/internal/store"
 )
@@ -12,14 +13,15 @@ import (
 // deterministic reverse-dependency order. Nil fields are skipped so early
 // startup failure defers can safely pass partially initialized sets.
 type ShutdownTargets struct {
-	Sync     *SyncService
-	Proxy    *ProxyService
-	Instance *InstanceService
-	Data     *DataService
-	Bookmark *BookmarkService
-	Browser  *BrowserService
-	App      *AppService
-	Store    *store.Store // shared store closed ONCE after all services stop
+	Sync                 *SyncService
+	Proxy                *ProxyService
+	Instance             *InstanceService
+	Data                 *DataService
+	Bookmark             *BookmarkService
+	Browser              *BrowserService
+	App                  *AppService
+	Store                *store.Store // shared store closed ONCE after all services stop
+	CloseInstancesOnExit bool         // true in main.go so service-level fallback closes browsers before store
 }
 
 // ShutdownSync stops any active sync session cleanly. Package-level so Wails
@@ -59,6 +61,9 @@ func ShutdownServices(log *slog.Logger, targets ShutdownTargets) error {
 		{"instance", func() error {
 			if targets.Instance == nil {
 				return nil
+			}
+			if targets.CloseInstancesOnExit {
+				StopAllInstancesForShutdown(targets.Instance, 5*time.Second)
 			}
 			return targets.Instance.shutdown()
 		}},

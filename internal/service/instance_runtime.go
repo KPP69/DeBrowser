@@ -42,6 +42,15 @@ func (s *InstanceService) StartInstance(operationID string, id string) error {
 }
 
 func (s *InstanceService) startInstance(id string, op *logging.Operation) error {
+	s.rtMu.Lock()
+	if s.shuttingDown {
+		s.rtMu.Unlock()
+		return fmt.Errorf("应用正在关闭，无法启动实例")
+	}
+	s.startWG.Add(1)
+	s.rtMu.Unlock()
+	defer s.startWG.Done()
+
 	c, cancel := ctx()
 	defer cancel()
 	// Serialize with bookmark R/W and profile rename/delete (lock order: fileLock -> rtMu).
@@ -172,10 +181,15 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	s.rtMu.Lock()
 	if !s.startWatchLocked(id, w) {
 		s.rtMu.Unlock()
-		if !confirmChildExited(proc) {
+		exited := confirmChildExited(proc)
+		if !exited {
 			if fc, ok := proc.(forceCloser); ok {
-				_ = fc.ForceClose(2 * time.Second)
+				ferr := fc.ForceClose(2 * time.Second)
+				exited = ferr == nil || processExited(proc)
 			}
+		}
+		if !exited {
+			_ = s.holdUnconfirmedInstance(c, inst, exe, proc.PID(), proc.CreatedAt())
 		}
 		_ = proc.Close()
 		return fail(fmt.Errorf("应用正在关闭，无法启动实例"))
@@ -431,6 +445,12 @@ func StopAllInstancesForShutdown(s *InstanceService, timeout time.Duration) {
 		id string
 		w  *procWatch
 	}
+	// Gate new launches and drain in-flight startInstance calls before snapshotting.
+	s.rtMu.Lock()
+	s.shuttingDown = true
+	s.rtMu.Unlock()
+	s.startWG.Wait()
+
 	s.rtMu.Lock()
 	snapshot := make([]entry, 0, len(s.procs))
 	for id, w := range s.procs {
@@ -443,32 +463,41 @@ func StopAllInstancesForShutdown(s *InstanceService, timeout time.Duration) {
 	}
 	s.rtMu.Unlock()
 
-	if len(snapshot) == 0 {
-		return
-	}
-	var wg sync.WaitGroup
-	for _, item := range snapshot {
-		item := item
-		wg.Add(1)
-		lifecycle.SafeGo(s.log, "instance.shutdownClose", func() {
-			defer wg.Done()
-			closeErr := item.w.proc.CloseGracefully(timeout)
-			if closeErr != nil && !processExited(item.w.proc) {
-				if fc, ok := item.w.proc.(forceCloser); ok {
-					if ferr := fc.ForceClose(2 * time.Second); ferr != nil && s.log != nil {
-						s.log.Warn("force close during app exit failed", "instance", item.id, "pid", item.w.proc.PID(), "error", ferr)
+	if len(snapshot) > 0 {
+		var wg sync.WaitGroup
+		for _, item := range snapshot {
+			item := item
+			wg.Add(1)
+			lifecycle.SafeGo(s.log, "instance.shutdownClose", func() {
+				defer wg.Done()
+				closeErr := item.w.proc.CloseGracefully(timeout)
+				if closeErr != nil && !processExited(item.w.proc) {
+					if fc, ok := item.w.proc.(forceCloser); ok {
+						if ferr := fc.ForceClose(2 * time.Second); ferr != nil && s.log != nil {
+							s.log.Warn("force close during app exit failed", "instance", item.id, "pid", item.w.proc.PID(), "error", ferr)
+						}
 					}
 				}
-			}
-			timer := time.NewTimer(time.Second)
-			defer timer.Stop()
-			select {
-			case <-item.w.done:
-			case <-timer.C:
-			}
-		})
+			})
+		}
+		wg.Wait()
 	}
-	wg.Wait()
+
+	// Drain watcher DB cleanup while shutdownCtx is still alive (bounded to 5s).
+	watchDone := make(chan struct{})
+	lifecycle.SafeGo(s.log, "instance.shutdownWatchDrain", func() {
+		s.watchWG.Wait()
+		close(watchDone)
+	})
+	drainTimer := time.NewTimer(5 * time.Second)
+	defer drainTimer.Stop()
+	select {
+	case <-watchDone:
+	case <-drainTimer.C:
+		if s.log != nil {
+			s.log.Warn("shutdown watcher drain timed out before context cancel")
+		}
+	}
 }
 
 // safeStartURL rejects CLI flag injection (leading '-'), ASCII control bytes

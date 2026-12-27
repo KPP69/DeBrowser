@@ -102,8 +102,6 @@ func TestProxyStartStop_NonBlockingCancel(t *testing.T) {
 // exceeding proxyMaxFetchedBytes return an explicit error rather than being
 // silently truncated.
 func TestProxyFetch_NoSilentTruncation(t *testing.T) {
-	allowLoopbackSubscriptionForTest.Store(true)
-	t.Cleanup(func() { allowLoopbackSubscriptionForTest.Store(false) })
 	oversized := bytes.Repeat([]byte("a"), proxyMaxFetchedBytes+1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

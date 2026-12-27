@@ -170,6 +170,11 @@ func (s *InstanceService) verifyRecordedProcess(rt model.InstanceRuntime) (verif
 	if err != nil {
 		return verifyUnknown, nil, 0
 	}
+	if setter, ok := proc.(interface {
+		SetForceCloseIdentity(executablePath, absUserDataDir string)
+	}); ok {
+		setter.SetForceCloseIdentity(info.ExecutablePath, absDir)
+	}
 	return verifyConfirmed, proc, runner.RemoteDebuggingPortArg(info.CommandLine)
 }
 

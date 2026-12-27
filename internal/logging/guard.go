@@ -477,13 +477,12 @@ func scrubCredentials(s string) string {
 		}
 	}
 	hasPctColon := containsFoldASCII(s, "%3a")
-	if strings.IndexByte(s, ':') >= 0 || hasPctColon {
-		if containsFoldASCII(s, "auth") {
-			s = scrubAuthHeaders(s)
-		}
-		if containsFoldASCII(s, "cookie") {
-			s = scrubCookieHeaders(s)
-		}
+	hasPctEq := containsFoldASCII(s, "%3d")
+	if (strings.ContainsAny(s, ":=") || hasPctColon || hasPctEq) && containsFoldASCII(s, "auth") {
+		s = scrubAuthHeaders(s)
+	}
+	if (strings.IndexByte(s, ':') >= 0 || hasPctColon) && containsFoldASCII(s, "cookie") {
+		s = scrubCookieHeaders(s)
 	}
 	if len(s) >= 11 && containsFoldASCII(s, "bearer") {
 		s = bearerRe.ReplaceAllString(s, "${1}***")
@@ -496,7 +495,6 @@ func scrubCredentials(s string) string {
 			return m
 		})
 	}
-	hasPctEq := containsFoldASCII(s, "%3d")
 	hasPctDelim := hasPctEq || hasPctColon
 	if (strings.ContainsAny(s, ":=") || hasPctDelim) && hasKVSecretKeyword(s) {
 		s = scrubKVSecrets(s)

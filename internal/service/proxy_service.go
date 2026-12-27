@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -650,7 +651,12 @@ func (s *ProxyService) reconcileReload(ctx context.Context, expectedEpoch uint64
 		}
 		cancel()
 		if rerr != nil {
-			restorePrev()
+			var stErr *mihomo.HTTPStatusError
+			if errors.As(rerr, &stErr) && stErr.StatusCode != http.StatusUnauthorized && stErr.StatusCode != http.StatusForbidden {
+				// Mihomo explicitly rejected the new config and kept its prior
+				// in-memory config: restore previous config.yaml to match.
+				restorePrev()
+			}
 			return rerr
 		}
 

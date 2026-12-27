@@ -3,6 +3,7 @@
 // 只收 props 渲染，不调用任何 Service：测速与绑定切换都由
 // 页面编排；节点测速结果只用于本页显示，不保存。
 /** @jsxRuntime automatic */
+import { useMemo } from "react";
 import { Gauge } from "lucide-react";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import type {
@@ -35,6 +36,8 @@ export default function BindingCard({
   bindingByInstance,
   onChangeBinding,
 }: BindingCardProps) {
+  const liveNodeIds = useMemo(() => new Set(nodes.map((n) => n.id)), [nodes]);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 min-[1150px]:flex-row">
       {/* 代理节点卡片：标题栏（标题 + 测速）固定，
@@ -83,7 +86,10 @@ export default function BindingCard({
 
       {/* 实例列表卡片：标题固定，实例行内部滚动。 */}
       <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-(--border) bg-(--panel-bg)">
-        <h3 className="shrink-0 border-b border-(--border) px-4 py-2.5 text-[15px] font-semibold">实例列表</h3>
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-(--border) px-4 py-2.5">
+          <h3 className="text-[15px] font-semibold">实例列表</h3>
+          <span className="text-xs text-(--text-faint)">切换节点对新连接生效</span>
+        </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-2">
           {instances.length === 0 ? (
             <p className="py-1 text-sm text-(--text-faint)">尚未创建任何浏览器实例。</p>
@@ -91,6 +97,7 @@ export default function BindingCard({
             <div>
               {instances.map((inst) => {
                 const binding = bindingByInstance.get(inst.id);
+                const portMissingNode = Boolean(binding && (!binding.nodeId || !liveNodeIds.has(binding.nodeId)));
                 return (
                   <div key={inst.id} className="flex items-center gap-3 border-b border-(--border) py-2 last:border-b-0">
                     <span className="min-w-0 flex-1 truncate text-sm font-medium">{inst.name}</span>
@@ -103,7 +110,10 @@ export default function BindingCard({
                         ariaLabel={`实例 ${inst.name} 的代理节点`}
                       />
                     </div>
-                    <span className="w-16 shrink-0 text-right font-mono text-xs tabular-nums text-(--text-faint)">
+                    <span
+                      className={`w-16 shrink-0 text-right font-mono text-xs tabular-nums ${portMissingNode ? "text-(--warn)" : "text-(--text-faint)"}`}
+                      title={portMissingNode ? "端口已保留，当前节点已失效，请重新选择" : undefined}
+                    >
                       {binding ? `端口 ${binding.listenPort}` : "未设置"}
                     </span>
                   </div>

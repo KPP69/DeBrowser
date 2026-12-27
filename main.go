@@ -193,6 +193,7 @@ func run() error {
 	// Shut down every service ONCE in strict reverse-dependency order after
 	// wailsApp.Run() has drained all background loops and tracked tasks.
 	servicesShutDown = true
+	shutdownTargets.CloseInstancesOnExit = true
 	if serr := service.ShutdownServices(logger, shutdownTargets); serr != nil && runErr == nil {
 		runErr = serr
 	}

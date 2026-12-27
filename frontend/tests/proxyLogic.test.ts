@@ -6,6 +6,7 @@ import {
   coreToggleMeta,
   describeCoreStatus,
   isCoreToggleDisabled,
+  isCoreUnresponsive,
 } from "../src/pages/proxyLogic.ts";
 
 test("coreToggleMeta separates success messages and natural error prefixes", () => {
@@ -26,6 +27,12 @@ test("coreToggleMeta separates success messages and natural error prefixes", () 
   assert.equal(cancel.buttonLabel, "取消启动");
   assert.equal(cancel.action, "proxy.core_stop");
   assert.equal(cancel.errorPrefix, "取消启动代理核心失败：");
+
+  const stuck = coreToggleMeta({ running: false, starting: false, version: "v1", message: "代理核心进程仍在运行但没有响应" }, false);
+  assert.equal(isCoreUnresponsive({ running: false, starting: false, version: "v1", message: "代理核心进程仍在运行但没有响应" }), true);
+  assert.equal(stuck.isStop, true);
+  assert.equal(stuck.buttonLabel, "关闭");
+  assert.equal(stuck.action, "proxy.core_stop");
 });
 
 test("isCoreToggleDisabled allows cancelling in-flight start once and blocks double click", () => {
@@ -58,6 +65,13 @@ test("describeCoreStatus never renders starting notice as an error", () => {
   );
   assert.equal(errView.summary, "代理核心未启动");
   assert.equal(errView.errorMessage, "端口被占用");
+
+  const stuckView = describeCoreStatus(
+    { running: false, starting: false, version: "v1", message: "代理核心没有响应" },
+    false,
+  );
+  assert.equal(stuckView.summary, "代理核心无响应");
+  assert.equal(stuckView.errorMessage, "代理核心没有响应");
 });
 
 test("coreStatusTone maps core states to semantic StatusTone", () => {

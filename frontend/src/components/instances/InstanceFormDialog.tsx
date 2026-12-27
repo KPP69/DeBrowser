@@ -82,6 +82,8 @@ export default function InstanceFormDialog({
 
   const kernelLabels = useMemo(() => kernelOptionLabels(browsers), [browsers]);
   const editingRunning = editing ? ACTIVE_STATUSES.has(editing.status) : false;
+  const editingUnknown = editing?.status === "unknown";
+  const changingKernel = Boolean(editing && !editingRunning && browserId !== "" && browserId !== initial.browserId);
 
   const submit = async () => {
     if (busy) return;
@@ -107,11 +109,13 @@ export default function InstanceFormDialog({
   const currentProxyId = editing ? (proxyBindings.find((b) => b.instanceId === editing.id)?.nodeId ?? "") : "";
   const proxyHint =
     editingRunning && editing && proxyNodeId !== currentProxyId
-      ? currentProxyId && proxyNodeId
-        ? "运行中更换节点立即生效（端口不变）。"
-        : !currentProxyId && proxyNodeId
-          ? "首次绑定在下次启动该实例时生效。"
-          : "解绑在下次启动该实例时生效。"
+      ? editingUnknown
+        ? "当前实例运行状态无法确认；节点变更保存后将在下次正常启动该实例时生效。"
+        : currentProxyId && proxyNodeId
+          ? "运行中更换节点立即生效（对新连接生效，端口不变）。"
+          : !currentProxyId && proxyNodeId
+            ? "首次绑定在下次启动该实例时生效。"
+            : "解绑在下次启动该实例时生效。"
       : null;
 
   return (
@@ -135,6 +139,16 @@ export default function InstanceFormDialog({
             <option value="">{editing ? "不选择内核" : "请选择内核"}</option>
             {browsers.map((b) => <option key={b.id} value={b.id}>{kernelLabels.get(b.id) ?? b.name}</option>)}
           </select>
+          {editingRunning && (
+            <p className="mt-1 text-xs text-(--text-faint)">
+              {editingUnknown ? "当前实例运行状态无法确认，暂不能更换内核。" : "实例运行中不能更换内核，请先关闭实例。"}
+            </p>
+          )}
+          {changingKernel && (
+            <p className="mt-1.5 rounded-md bg-(--warn-bg) px-2.5 py-1.5 text-xs leading-relaxed text-(--warn)">
+              更换内核（尤其是不同品牌或更低版本）可能导致登录状态、扩展或配置不兼容，建议先备份实例目录。
+            </p>
+          )}
           {browsersError ? (
             <p className="mt-1 text-xs text-(--danger)">内核列表加载失败：{browsersError}</p>
           ) : !browsersLoaded ? (

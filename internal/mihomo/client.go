@@ -128,6 +128,19 @@ func (c *Client) Delay(ctx context.Context, name, testURL string, timeoutMs int)
 	return out.Delay, nil
 }
 
+// HTTPStatusError reports a non-success HTTP status returned by the Mihomo
+// controller API, distinguishing explicit server rejections from transport or
+// timeout errors.
+type HTTPStatusError struct {
+	Method     string
+	Path       string
+	StatusCode int
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("%s %s: status %d", e.Method, e.Path, e.StatusCode)
+}
+
 // ReloadConfig asks the running core to reload configPath.
 func (c *Client) ReloadConfig(ctx context.Context, configPath string) error {
 	payload, err := json.Marshal(map[string]string{"path": configPath})
@@ -139,7 +152,7 @@ func (c *Client) ReloadConfig(ctx context.Context, configPath string) error {
 		return err
 	}
 	if status != http.StatusNoContent && status != http.StatusOK {
-		return fmt.Errorf("PUT /configs: status %d", status)
+		return &HTTPStatusError{Method: http.MethodPut, Path: "/configs", StatusCode: status}
 	}
 	return nil
 }

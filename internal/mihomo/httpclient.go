@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,7 @@ type RequestOption func(*requestOptions)
 
 type requestOptions struct {
 	directDialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	checkRedirect     func(req *http.Request, via []*http.Request) error
 }
 
 // WithDirectDialContext overrides the dialer used on direct (non-proxy)
@@ -46,14 +48,24 @@ func WithDirectDialContext(fn func(ctx context.Context, network, addr string) (n
 	}
 }
 
+// WithCheckRedirect installs a per-hop redirect validator invoked before
+// following any 3xx redirect (on both proxy and direct paths).
+func WithCheckRedirect(fn func(req *http.Request, via []*http.Request) error) RequestOption {
+	return func(o *requestOptions) {
+		o.checkRedirect = fn
+	}
+}
+
 // DoWithSystemProxy executes req following the PC's active network path:
-//  1. Environment proxy (HTTP_PROXY / HTTPS_PROXY / ALL_PROXY) if set;
+//  1. Environment proxy (HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY) if set;
 //  2. Windows manual system proxy (Internet Settings registry) if enabled;
 //  3. Direct connection otherwise (which naturally traverses an active TUN).
 //
-// If a configured proxy is unreachable or stalls at the transport layer while
-// ctx is still live, it falls back once to direct. HTTP status responses
-// (including 407/502/503/504) are returned directly without bypassing the proxy.
+// Redirects are followed manually hop-by-hop (up to 10 hops) so every hop
+// re-evaluates proxy/NO_PROXY rules and routes direct/NO_PROXY hops through
+// cfg.directDialContext without blocking RFC1918 LAN proxies. When traffic
+// goes through an external proxy, DeBrowser enforces URL/redirect-layer checks
+// while remote DNS resolution and egress control remain with the proxy server.
 func DoWithSystemProxy(ctx context.Context, req *http.Request, timeout time.Duration, opts ...RequestOption) (*http.Response, error) {
 	var cfg requestOptions
 	for _, opt := range opts {
@@ -62,6 +74,59 @@ func DoWithSystemProxy(ctx context.Context, req *http.Request, timeout time.Dura
 		}
 	}
 
+	curReq := req
+	var via []*http.Request
+	for hop := 0; hop <= 10; hop++ {
+		resp, err := doSingleHopWithSystemProxy(ctx, curReq, timeout, cfg)
+		if err != nil {
+			return nil, err
+		}
+		loc := resp.Header.Get("Location")
+		if !isRedirectStatus(resp.StatusCode) || loc == "" {
+			return resp, nil
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+
+		via = append(via, curReq)
+		nextURL, perr := curReq.URL.Parse(loc)
+		if perr != nil {
+			return nil, fmt.Errorf("invalid redirect location %q: %w", loc, perr)
+		}
+		nextMethod := curReq.Method
+		if (resp.StatusCode == http.StatusMovedPermanently || resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther) &&
+			nextMethod != http.MethodGet && nextMethod != http.MethodHead {
+			nextMethod = http.MethodGet
+		}
+		nextReq := curReq.Clone(ctx)
+		nextReq.Method = nextMethod
+		nextReq.URL = nextURL
+		nextReq.Host = ""
+		nextReq.RequestURI = ""
+		if nextMethod == http.MethodGet || nextMethod == http.MethodHead {
+			nextReq.Body = nil
+			nextReq.GetBody = nil
+			nextReq.ContentLength = 0
+		}
+		if !sameOrigin(curReq.URL, nextURL) {
+			nextReq.Header.Del("Authorization")
+			nextReq.Header.Del("Proxy-Authorization")
+			nextReq.Header.Del("Cookie")
+		}
+		if verr := validateRedirectHop(nextReq, via); verr != nil {
+			return nil, verr
+		}
+		if cfg.checkRedirect != nil {
+			if rerr := cfg.checkRedirect(nextReq, via); rerr != nil {
+				return nil, rerr
+			}
+		}
+		curReq = nextReq
+	}
+	return nil, errors.New("stopped after 10 redirects")
+}
+
+func doSingleHopWithSystemProxy(ctx context.Context, req *http.Request, timeout time.Duration, cfg requestOptions) (*http.Response, error) {
 	proxyURL, err := resolvePCProxy(req)
 	if err == nil && proxyURL != nil {
 		headerTimeout := proxyHeaderTimeoutCap
@@ -111,6 +176,37 @@ func DoWithSystemProxy(ctx context.Context, req *http.Request, timeout time.Dura
 	return resp, nil
 }
 
+func validateRedirectHop(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	scheme := strings.ToLower(req.URL.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("refusing redirect to unsupported scheme %q", req.URL.Scheme)
+	}
+	if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+		return fmt.Errorf("%w: %s -> %s", errHTTPSDowngrade, via[len(via)-1].URL.Scheme, req.URL.Scheme)
+	}
+	return nil
+}
+
+func isRedirectStatus(code int) bool {
+	switch code {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	default:
+		return false
+	}
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+}
+
 func contextWithOptionalTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if timeout > 0 {
 		return context.WithTimeout(parent, timeout)
@@ -130,9 +226,18 @@ func cloneRequestWithBody(req *http.Request, ctx context.Context) (*http.Request
 	return cloned, nil
 }
 
+func hasEnvProxyConfig() bool {
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func resolvePCProxy(req *http.Request) (*url.URL, error) {
-	if u, err := http.ProxyFromEnvironment(req); err == nil && u != nil {
-		return u, nil
+	if hasEnvProxyConfig() {
+		return http.ProxyFromEnvironment(req)
 	}
 	return systemProxyLookupFn(req)
 }
@@ -158,18 +263,8 @@ func newTransportClient(
 	}
 	return &http.Client{
 		Transport: tr,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			scheme := strings.ToLower(req.URL.Scheme)
-			if scheme != "http" && scheme != "https" {
-				return fmt.Errorf("refusing redirect to unsupported scheme %q", req.URL.Scheme)
-			}
-			if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-				return fmt.Errorf("%w: %s -> %s", errHTTPSDowngrade, via[len(via)-1].URL.Scheme, req.URL.Scheme)
-			}
-			return nil
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
 		},
 	}, tr
 }

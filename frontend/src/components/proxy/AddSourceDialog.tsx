@@ -41,6 +41,7 @@ export default function AddSourceDialog({ open, busy, submitting, onClose, onSub
   return (
     <Modal
       open={open}
+      busy={busy}
       title="添加代理配置"
       onClose={() => { if (!busy) onClose(); }}
       onSubmit={() => { if (!busy) void submit(); }}
