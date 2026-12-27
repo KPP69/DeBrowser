@@ -966,8 +966,12 @@ func TestLiveSwitchRollback_ErrorCopyAndCASAndEpochGuards(t *testing.T) {
 	if gerr != nil || b.NodeID != nodeA.ID {
 		t.Fatalf("expected DB rolled back to nodeA, got (%+v, %v)", b, gerr)
 	}
-	if port, perr := fx.svc.proxyPortForInstance(inst.ID); perr != nil || port == 0 {
-		t.Fatalf("expected converged appliedGen after full rollback, got (%d, %v)", port, perr)
+	fx.svc.mu.Lock()
+	converged := fx.svc.appliedGen == fx.svc.desiredGen
+	gotApplied, gotDesired := fx.svc.appliedGen, fx.svc.desiredGen
+	fx.svc.mu.Unlock()
+	if !converged {
+		t.Fatalf("expected converged appliedGen == desiredGen after full rollback, got applied=%d desired=%d", gotApplied, gotDesired)
 	}
 
 	// 2. Concurrent CAS loss during reload rejection: preserves newer binding and leaves appliedGen behind.
