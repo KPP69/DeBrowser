@@ -1,4 +1,3 @@
-/** @jsxRuntime automatic */
 import { ChevronDown } from "lucide-react";
 import { SegmentedControl, type SegmentedOption } from "../ui";
 import { inputCls, labelCls } from "../../lib/uiStyles";

@@ -1,6 +1,5 @@
 // 删除代理来源确认弹窗：只收 props，不调用任何 Service；
 // 确认后把来源交回页面删除（删除本身由页面编排）。
-/** @jsxRuntime automatic */
 import { ConfirmDialog } from "../Modal";
 import type { SourceView } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 

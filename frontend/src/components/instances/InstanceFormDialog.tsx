@@ -1,5 +1,4 @@
-/** @jsxRuntime automatic */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Modal, ModalFooter } from "../Modal";
 import ProxyNodePicker from "../ProxyNodePicker";
 import { inputCls, labelCls } from "../../lib/uiStyles";
@@ -71,12 +70,16 @@ export default function InstanceFormDialog({
   const [profileMode, setProfileMode] = useState(initial.profileMode);
   const [profileName, setProfileName] = useState(initial.profileName);
   const [proxyNodeId, setProxyNodeId] = useState(initial.proxyNodeId);
+  const [nameTouched, setNameTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const onAppliedProfileNameRef = useRef(onAppliedProfileName);
+  onAppliedProfileNameRef.current = onAppliedProfileName;
 
   useEffect(() => {
     if (appliedProfileName !== null) {
       setProfileName(appliedProfileName);
-      onAppliedProfileName();
+      onAppliedProfileNameRef.current();
     }
   }, [appliedProfileName]);
 
@@ -99,6 +102,7 @@ export default function InstanceFormDialog({
               ? "请选择要更换的实例文件。"
               : null;
     if (err) {
+      setNameTouched(true);
       setError(err);
       return;
     }
@@ -130,8 +134,8 @@ export default function InstanceFormDialog({
       <div className="space-y-3">
         <div>
           <label className={labelCls}>实例名称</label>
-          <input className={inputCls} value={name} disabled={busy} onChange={(e) => setName(e.target.value)} placeholder="例如：工作号" />
-          {!name.trim() && <p className="mt-1 text-xs text-(--danger)">实例名称不能为空</p>}
+          <input className={inputCls} value={name} disabled={busy} onBlur={() => setNameTouched(true)} onChange={(e) => setName(e.target.value)} placeholder="例如：工作号" />
+          {nameTouched && !name.trim() && <p className="mt-1 text-xs text-(--danger)">实例名称不能为空</p>}
         </div>
         <div>
           <label className={labelCls}>实例内核{editing ? "" : "（必选）"}</label>

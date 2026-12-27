@@ -110,7 +110,7 @@ func (w *categoryWriter) rollLimit() int64 {
 	return maxFileBytes
 }
 
-func (w *categoryWriter) scanLocked() []fileEntry {
+func (w *categoryWriter) scan() []fileEntry {
 	entries, err := readLogDir(w.dir)
 	if err != nil {
 		return nil
@@ -169,7 +169,7 @@ func (w *categoryWriter) openCurrentLocked() error {
 	today := dayOf(w.now())
 	var target fileEntry
 	found := false
-	for _, f := range w.scanLocked() {
+	for _, f := range w.scan() {
 		if dayOf(f.date).Equal(today) {
 			target, found = f, true // scan is sorted: last match is the newest volume
 		}
@@ -198,7 +198,7 @@ func (w *categoryWriter) rollLocked() error {
 	}
 	// Determine the next volume for today from what is on disk.
 	vol := 1
-	for _, f := range w.scanLocked() {
+	for _, f := range w.scan() {
 		if dayOf(f.date).Equal(today) && f.vol >= vol {
 			vol = f.vol + 1
 		}
@@ -272,7 +272,7 @@ func (w *categoryWriter) writeInternal(p []byte) (int, error, func()) {
 // settings page and never propagated: log cleanup must not break
 // logging or startup.
 func (w *categoryWriter) enforceLocked() {
-	files := w.scanLocked()
+	files := w.scan()
 	cutoff := dayOf(w.now()).AddDate(0, 0, -(w.policy.RetentionDays - 1))
 	for _, f := range files {
 		if f.name == w.curName {
@@ -287,7 +287,7 @@ func (w *categoryWriter) enforceLocked() {
 // enforceRetention runs day retention without holding w.mu across os.ReadDir/os.Stat,
 // re-acquiring w.mu briefly only to guard against removing the active file.
 func (w *categoryWriter) enforceRetention() {
-	files := w.scanLocked()
+	files := w.scan()
 	cutoff := dayOf(w.now()).AddDate(0, 0, -(w.policy.RetentionDays - 1))
 	for _, f := range files {
 		if !f.date.Before(cutoff) {
@@ -311,7 +311,7 @@ func (w *categoryWriter) removeLocked(f fileEntry) {
 func (w *categoryWriter) stats() (files []fileEntry, cleanupErrN int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.scanLocked(), w.cleanupErrN
+	return w.scan(), w.cleanupErrN
 }
 
 // snapshotFiles returns this category's sorted files and active file name in a
@@ -319,7 +319,7 @@ func (w *categoryWriter) stats() (files []fileEntry, cleanupErrN int) {
 func (w *categoryWriter) snapshotFiles() ([]fileEntry, string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.scanLocked(), w.curName
+	return w.scan(), w.curName
 }
 
 // rollIfExceeds rolls the active file when its current size exceeds limit,

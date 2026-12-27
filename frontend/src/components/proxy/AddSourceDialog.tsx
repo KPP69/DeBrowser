@@ -1,4 +1,3 @@
-/** @jsxRuntime automatic */
 import { useState } from "react";
 import { Modal } from "../Modal";
 import { Button, SegmentedControl, type SegmentedOption } from "../ui";

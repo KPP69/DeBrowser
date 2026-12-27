@@ -145,9 +145,6 @@ func (sess *syncSession) phaseStatus() (code, label string) {
 	return syncStopped, "已停止"
 }
 
-// withPauseTransition mutates pause state under sess.mu and runs edge-triggered
-// side effects only when the aggregate paused state actually flips: purge and
-// release inputs on pause, or re-sync active target on unpause.
 // notifyChange invokes onChange only while the session has not been torn down.
 func (sess *syncSession) notifyChange() {
 	if sess.onChange != nil && !sess.isTornDown() {
@@ -155,6 +152,9 @@ func (sess *syncSession) notifyChange() {
 	}
 }
 
+// withPauseTransition mutates pause state under sess.mu and runs edge-triggered
+// side effects only when the aggregate paused state actually flips: purge and
+// release inputs on pause, or re-sync active target on unpause.
 func (sess *syncSession) withPauseTransition(mutate func()) {
 	sess.dispatchMu.Lock()
 	sess.mu.Lock()

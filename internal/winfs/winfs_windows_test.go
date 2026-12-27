@@ -128,11 +128,31 @@ func TestVerifyDirNoReparseUnderWindows(t *testing.T) {
 		}
 	})
 
-	t.Run("blocks_junctioned_root", func(t *testing.T) {
+	t.Run("allows_junctioned_root_but_blocks_junctioned_child", func(t *testing.T) {
 		juncRoot := filepath.Join(base, "junc-root")
 		createJunction(t, juncRoot, outside)
-		if _, err := VerifyDirNoReparseUnder(juncRoot, filepath.Join(juncRoot, "child")); !errors.Is(err, ErrReparsePoint) {
-			t.Fatalf("expected ErrReparsePoint for junctioned root, got %v", err)
+		resolvedOutside, err := ResolveFinalPath(outside)
+		if err != nil {
+			t.Fatalf("ResolveFinalPath(outside): %v", err)
+		}
+		gotRoot, err := VerifyDirNoReparseUnder(juncRoot, juncRoot)
+		if err != nil {
+			t.Fatalf("expected junctioned root itself to succeed, got %v", err)
+		}
+		if !SamePath(gotRoot, resolvedOutside) {
+			t.Fatalf("got %q, want %q", gotRoot, resolvedOutside)
+		}
+		gotChild, err := VerifyDirNoReparseUnder(juncRoot, filepath.Join(juncRoot, "child"))
+		if err != nil {
+			t.Fatalf("expected child under junctioned root to succeed, got %v", err)
+		}
+		if !SamePath(gotChild, filepath.Join(resolvedOutside, "child")) {
+			t.Fatalf("got %q, want %q", gotChild, filepath.Join(resolvedOutside, "child"))
+		}
+		juncChild := filepath.Join(outside, "bad-child")
+		createJunction(t, juncChild, root)
+		if _, err := VerifyDirNoReparseUnder(juncRoot, filepath.Join(juncRoot, "bad-child", "sub")); !errors.Is(err, ErrReparsePoint) {
+			t.Fatalf("expected ErrReparsePoint for junctioned child under junctioned root, got %v", err)
 		}
 	})
 

@@ -5,7 +5,7 @@ package service
 // different nodes via per-instance listeners, an unbound
 // instance stays direct, and the launch gate tracks the core's
 // real state. Runs only when DEBROWSER_TEST_MIHOMO points at a
-// Mihomo binary (CI skips it).
+// Mihomo binary (CI runs it on windows-latest).
 
 import (
 	"fmt"
@@ -150,19 +150,17 @@ func TestProxyCoreEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The manager verifies the pinned hash; the test binary IS
-	// the pinned Linux build, so a plain copy is correct.
+	// The manager verifies the pinned hash; copy the provided
+	// pinned Mihomo binary as-is.
 	if err := os.WriteFile(dst, raw, 0o750); err != nil {
 		t.Fatal(err)
 	}
 
 	yamlBody := fmt.Sprintf("proxies:\n  - {name: NodeA, type: socks5, server: 127.0.0.1, port: %d}\n  - {name: NodeB, type: socks5, server: 127.0.0.1, port: %d}\n", nodeA, nodeB)
 	f.pickFile(t, yamlBody)
-	srcView, err := f.svc.AddFileSource("op", "测试配置")
-	if err != nil {
+	if _, err := f.svc.AddFileSource("op", "测试配置"); err != nil {
 		t.Fatal(err)
 	}
-	_ = srcView
 	instA := f.makeInstance(t, "甲")
 	instB := f.makeInstance(t, "乙")
 	instFree := f.makeInstance(t, "丙")

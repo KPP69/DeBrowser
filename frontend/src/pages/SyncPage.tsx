@@ -316,6 +316,7 @@ export default function SyncPage() {
                       <input
                         type="radio"
                         name="sync-master"
+                        aria-label={`设 ${c.name} 为主控`}
                         disabled={sessionActive || starting || busy || !c.cdpAvailable}
                         checked={selection.masterId === c.instanceId}
                         onChange={() => setSelection({ masterId: c.instanceId, followerIds: selectionRef.current.followerIds.filter((f) => f !== c.instanceId) })}
@@ -324,6 +325,7 @@ export default function SyncPage() {
                     <td className="py-1.5 pr-2">
                       <input
                         type="checkbox"
+                        aria-label={`设 ${c.name} 为跟随`}
                         disabled={sessionActive || starting || busy || !c.cdpAvailable || selection.masterId === c.instanceId}
                         checked={selection.followerIds.includes(c.instanceId)}
                         onChange={(e) => toggleFollower(c.instanceId, e.target.checked)}

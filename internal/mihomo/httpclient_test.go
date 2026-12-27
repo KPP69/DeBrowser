@@ -225,3 +225,80 @@ func TestDoWithSystemProxyManualRedirectStripsCrossOriginAuthAndRunsValidator(t 
 		t.Fatalf("expected WithCheckRedirect error, got %v", err)
 	}
 }
+
+func TestResolvePCProxyStandaloneNoProxyFallsBackToSystemProxy(t *testing.T) {
+	origLookup := systemProxyLookupFn
+	defer func() { systemProxyLookupFn = origLookup }()
+	sysURL, _ := url.Parse("http://127.0.0.1:7890")
+	systemProxyLookupFn = func(_ *http.Request) (*url.URL, error) { return sysURL, nil }
+
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("NO_PROXY", "localhost,127.0.0.1")
+	t.Setenv("no_proxy", "localhost,127.0.0.1")
+
+	req, _ := http.NewRequest(http.MethodGet, "https://example.com/sub", nil)
+	got, err := resolvePCProxy(req)
+	if err != nil {
+		t.Fatalf("resolvePCProxy err = %v", err)
+	}
+	if got == nil || got.String() != sysURL.String() {
+		t.Fatalf("standalone NO_PROXY skipped Windows system proxy: got %v, want %v", got, sysURL)
+	}
+
+	// When an actual proxy env var IS set, NO_PROXY must still be honored by http.ProxyFromEnvironment.
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9999")
+	t.Setenv("NO_PROXY", "example.com")
+	got, err = resolvePCProxy(req)
+	if err != nil {
+		t.Fatalf("resolvePCProxy with HTTPS_PROXY+NO_PROXY err = %v", err)
+	}
+	if got != nil {
+		t.Fatalf("expected nil proxy when NO_PROXY matches with HTTPS_PROXY set, got %v", got)
+	}
+}
+
+func TestDoWithSystemProxySharesSingleTimeoutBudgetAcrossFallback(t *testing.T) {
+	origLookup := systemProxyLookupFn
+	origCap := proxyHeaderTimeoutCap
+	defer func() {
+		systemProxyLookupFn = origLookup
+		proxyHeaderTimeoutCap = origCap
+	}()
+	proxyHeaderTimeoutCap = 120 * time.Millisecond
+
+	// Proxy stalls past proxyHeaderTimeoutCap; direct server also stalls.
+	// With a shared 250ms hop budget, total latency must stay near 250ms (not 120ms + 250ms).
+	stallProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(2 * time.Second):
+		case <-r.Context().Done():
+		}
+	}))
+	defer stallProxy.Close()
+	stallDirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(2 * time.Second):
+		case <-r.Context().Done():
+		}
+	}))
+	defer stallDirect.Close()
+
+	proxyURL, _ := url.Parse(stallProxy.URL)
+	systemProxyLookupFn = func(_ *http.Request) (*url.URL, error) { return proxyURL, nil }
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
+		t.Setenv(k, "")
+	}
+
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, stallDirect.URL+"/sub", nil)
+	start := time.Now()
+	_, err := DoWithSystemProxy(context.Background(), req, 250*time.Millisecond)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected timeout error when both proxy and direct stall")
+	}
+	if elapsed > 1200*time.Millisecond {
+		t.Fatalf("shared timeout budget exceeded: elapsed %v", elapsed)
+	}
+}

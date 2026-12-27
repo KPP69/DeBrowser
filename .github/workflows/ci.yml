@@ -94,6 +94,7 @@ jobs:
         run: go test -race -p 2 -timeout 10m ./...
 
       - name: Real Mihomo E2E test
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $version = "v1.19.34"
@@ -101,28 +102,37 @@ jobs:
           $zipHash = "f6b855de8722781caea62686f0301f89625fc558d48c1103ffdd98dad7f7f488"
           $exeHash = "3252ed9449c0e904fd07452b18366b90da77e14a5696e567de11d7839d6cf4b6"
           $workDir = Join-Path $env:RUNNER_TEMP "mihomo-$version"
-          New-Item -ItemType Directory -Force -Path $workDir | Out-Null
-          $zipPath = Join-Path $workDir $zipName
-          $url = "https://github.com/MetaCubeX/mihomo/releases/download/$version/$zipName"
-          Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
-          $actualZipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualZipHash -ne $zipHash) {
-            Write-Error "Mihomo zip SHA-256 mismatch: got $actualZipHash, want $zipHash"
-            exit 1
+          $testExit = 0
+          try {
+            New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+            $zipPath = Join-Path $workDir $zipName
+            $url = "https://github.com/MetaCubeX/mihomo/releases/download/$version/$zipName"
+            Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing -TimeoutSec 60
+            $actualZipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualZipHash -ne $zipHash) {
+              Write-Error "Mihomo zip SHA-256 mismatch: got $actualZipHash, want $zipHash"
+              exit 1
+            }
+            Expand-Archive -Path $zipPath -DestinationPath $workDir -Force
+            $exe = Get-ChildItem -Path $workDir -Filter "*.exe" -Recurse | Select-Object -First 1
+            if (-not $exe) {
+              Write-Error "mihomo.exe not found inside $zipName"
+              exit 1
+            }
+            $actualExeHash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualExeHash -ne $exeHash) {
+              Write-Error "mihomo.exe SHA-256 mismatch: got $actualExeHash, want $exeHash"
+              exit 1
+            }
+            $env:DEBROWSER_TEST_MIHOMO = $exe.FullName
+            go test -v -race -timeout 3m -run "^TestProxyCoreEndToEnd$" ./internal/service
+            $testExit = $LASTEXITCODE
+          } finally {
+            Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
           }
-          Expand-Archive -Path $zipPath -DestinationPath $workDir -Force
-          $exe = Get-ChildItem -Path $workDir -Filter "*.exe" -Recurse | Select-Object -First 1
-          if (-not $exe) {
-            Write-Error "mihomo.exe not found inside $zipName"
-            exit 1
+          if ($testExit -ne 0) {
+            exit $testExit
           }
-          $actualExeHash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualExeHash -ne $exeHash) {
-            Write-Error "mihomo.exe SHA-256 mismatch: got $actualExeHash, want $exeHash"
-            exit 1
-          }
-          $env:DEBROWSER_TEST_MIHOMO = $exe.FullName
-          go test -v -race -timeout 3m -run "^TestProxyCoreEndToEnd$" ./internal/service
 
       - name: Go short fuzz checks
         shell: pwsh

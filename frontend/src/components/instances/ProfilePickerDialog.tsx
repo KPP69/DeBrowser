@@ -1,4 +1,3 @@
-/** @jsxRuntime automatic */
 import { DialogLayer, ModalFooter } from "../Modal";
 import type { ProfileDirInfo } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
 

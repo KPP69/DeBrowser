@@ -20,7 +20,7 @@ import AddSourceDialog, { type AddSourceTab } from "../components/proxy/AddSourc
 import SourcesModal from "../components/proxy/SourcesModal";
 import BindingCard from "../components/proxy/BindingCard";
 import DeleteSourceDialog from "../components/proxy/DeleteSourceDialog";
-import { PICKER_CANCELLED } from "../lib/constants";
+import { CORE_START_CANCELLED, PICKER_CANCELLED } from "../lib/constants";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
 import { coreStatusTone, coreToggleMeta, describeCoreStatus, isCoreStarting, isCoreToggleDisabled, sourceHealthTone } from "./proxyLogic";
@@ -204,6 +204,7 @@ export default function ProxyConfigPage() {
         action: meta.action,
         successMessage: meta.successMessage,
         errorPrefix: meta.errorPrefix,
+        ignoreError: meta.isStop ? undefined : CORE_START_CANCELLED,
         onStart: () => {
           coreInFlightRef.current += 1;
           if (meta.isStop) setCoreStopping(true);

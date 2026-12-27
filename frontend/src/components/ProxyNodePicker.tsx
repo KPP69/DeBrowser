@@ -27,7 +27,7 @@ export default function ProxyNodePicker({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [menuPos, setMenuPos] = useState<{ top: number; left: number; width: number } | null>(null);
+  const [menuPos, setMenuPos] = useState<{ left: number; width: number; top?: number; bottom?: number; maxHeight?: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -57,10 +57,13 @@ export default function ProxyNodePicker({
     const spaceBelow = window.innerHeight - rect.bottom - VIEWPORT_MARGIN;
     const spaceAbove = rect.top - VIEWPORT_MARGIN;
     const openUp = spaceBelow < 220 && spaceAbove > spaceBelow;
-    const rawTop = openUp ? Math.max(VIEWPORT_MARGIN, rect.top - Math.min(MENU_MAX_HEIGHT, spaceAbove) - 4) : rect.bottom + 4;
     const rawLeft = rect.right - width;
     const left = Math.max(VIEWPORT_MARGIN, Math.min(rawLeft, window.innerWidth - width - VIEWPORT_MARGIN));
-    setMenuPos({ top: rawTop, left, width });
+    if (openUp) {
+      setMenuPos({ bottom: window.innerHeight - rect.top + 4, maxHeight: Math.min(MENU_MAX_HEIGHT, spaceAbove), left, width });
+    } else {
+      setMenuPos({ top: rect.bottom + 4, left, width });
+    }
   }, []);
 
   useLayoutEffect(() => {
@@ -129,6 +132,8 @@ export default function ProxyNodePicker({
         type="button"
         disabled={disabled}
         aria-label={ariaLabel}
+        aria-expanded={open}
+        aria-haspopup="listbox"
         className={`flex w-full items-center gap-2 rounded-md border bg-(--input-bg) px-2.5 py-1.5 text-left text-sm outline-none transition enabled:hover:bg-(--hover-bg) disabled:opacity-40 disabled:cursor-not-allowed ${
           isInvalid ? "border-(--warn) text-(--warn)" : "border-(--border) text-(--text-main)"
         }`}
@@ -140,8 +145,8 @@ export default function ProxyNodePicker({
       {open && !disabled && (
         <div
           ref={menuRef}
-          style={menuPos ? { top: menuPos.top, left: menuPos.left, width: menuPos.width } : undefined}
-          className="fixed z-50 overflow-hidden rounded-lg border border-(--border-strong) bg-(--panel-bg) shadow-xl"
+          style={menuPos ?? undefined}
+          className="fixed z-50 flex flex-col overflow-hidden rounded-lg border border-(--border-strong) bg-(--panel-bg) shadow-xl"
         >
           {isInvalid && (
             <p className="border-b border-(--border) bg-(--warn-bg) px-3 py-1.5 text-xs text-(--warn)">
@@ -164,21 +169,38 @@ export default function ProxyNodePicker({
               />
             </div>
           </div>
-          <button type="button" disabled={disabled} className={rowCls} onClick={() => choose("")}>
-            <span className="min-w-0 flex-1 truncate">未设置</span>
-            {value === "" && <Check size={14} className="shrink-0 text-(--accent)" />}
-          </button>
-          <div className="max-h-60 overflow-y-auto border-t border-(--border) py-1">
-            {filtered.length === 0 ? (
-              <p className="px-3 py-2 text-sm text-(--text-faint)">无匹配结果</p>
-            ) : (
-              filtered.map((n) => (
-                <button key={n.id} type="button" disabled={disabled} className={rowCls} onClick={() => choose(n.id)}>
-                  <span className="min-w-0 flex-1 truncate">{n.name}</span>
-                  {value === n.id && <Check size={14} className="shrink-0 text-(--accent)" />}
-                </button>
-              ))
-            )}
+          <div role="listbox" aria-label={ariaLabel || "代理节点"} className="flex min-h-0 flex-1 flex-col">
+            <button
+              type="button"
+              role="option"
+              aria-selected={value === ""}
+              disabled={disabled}
+              className={`shrink-0 ${rowCls}`}
+              onClick={() => choose("")}
+            >
+              <span className="min-w-0 flex-1 truncate">未设置</span>
+              {value === "" && <Check size={14} className="shrink-0 text-(--accent)" />}
+            </button>
+            <div className="min-h-0 flex-1 max-h-60 overflow-y-auto border-t border-(--border) py-1">
+              {filtered.length === 0 ? (
+                <p className="px-3 py-2 text-sm text-(--text-faint)">无匹配结果</p>
+              ) : (
+                filtered.map((n) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    role="option"
+                    aria-selected={value === n.id}
+                    disabled={disabled}
+                    className={rowCls}
+                    onClick={() => choose(n.id)}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{n.name}</span>
+                    {value === n.id && <Check size={14} className="shrink-0 text-(--accent)" />}
+                  </button>
+                ))
+              )}
+            </div>
           </div>
         </div>
       )}

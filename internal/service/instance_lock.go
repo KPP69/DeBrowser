@@ -6,19 +6,19 @@ import (
 	"github.com/KPP69/DeBrowser/internal/model"
 )
 
-// lockInstanceFiles takes the per-instance lock that serializes every
-// decision about an instance's profile folder. The returned function
-// releases it and must always be called.
-//
-// Lock order: instance file lock first, runtime lock (rtMu) second.
-// Start, delete, rename and bookmark file access all follow it, so
-// the gate check and the file operation can no longer interleave with
-// a browser launch.
 type keyedMutex struct {
 	mu   sync.Mutex
 	refs int
 }
 
+// lockInstanceFiles takes the per-instance lock that serializes every
+// decision about an instance's profile folder. The returned function
+// releases it and must always be called.
+//
+// Lock order: fileLock -> nameMu -> kernelMu -> rtMu.
+// Start, delete, rename and bookmark file access all follow it, so
+// the gate check and the file operation can no longer interleave with
+// a browser launch.
 func (s *InstanceService) lockInstanceFiles(id string) func() {
 	s.fileMu.Lock()
 	entry, ok := s.fileLock[id]

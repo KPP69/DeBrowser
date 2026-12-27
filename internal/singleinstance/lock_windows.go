@@ -39,7 +39,7 @@ const (
 )
 
 // overlapped mirrors the Win32 OVERLAPPED structure layout for the
-// synchronous call (all zero: offset 0 via the Offset fields).
+// synchronous call (only Offset/OffsetHigh are populated; HEvent stays zero).
 type overlapped struct {
 	Internal     uintptr
 	InternalHigh uintptr

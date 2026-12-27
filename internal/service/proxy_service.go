@@ -571,6 +571,20 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 	return s.writeConfigFile(ctx, secret)
 }
 
+type reloadResult struct {
+	epoch        uint64
+	targetGen    uint64
+	prevRestored bool
+	restoreErr   error
+}
+
+func isMihomoConfigRejection(err error) bool {
+	var stErr *mihomo.HTTPStatusError
+	return errors.As(err, &stErr) &&
+		stErr.StatusCode != http.StatusUnauthorized &&
+		stErr.StatusCode != http.StatusForbidden
+}
+
 // markDesiredAndReload increments desiredGen under s.mu and reconciles
 // config.yaml + running Mihomo core outside s.mu via single-flight reloadMu.
 func (s *ProxyService) markDesiredAndReload(ctx context.Context) error {
@@ -580,10 +594,28 @@ func (s *ProxyService) markDesiredAndReload(ctx context.Context) error {
 	return s.reconcileReload(ctx, 0)
 }
 
+func (s *ProxyService) markDesiredAndReloadDetailed(ctx context.Context) (reloadResult, error) {
+	s.mu.Lock()
+	s.desiredGen++
+	s.mu.Unlock()
+	return s.reconcileReloadDetailed(ctx, 0)
+}
+
 // reconcileReload converges appliedGen -> desiredGen strictly outside s.mu
 // under single-flight s.reloadMu. If ReloadConfig fails, appliedGen stays
 // strictly behind desiredGen so proxyPortForInstance fails closed.
 func (s *ProxyService) reconcileReload(ctx context.Context, expectedEpoch uint64) error {
+	res, err := s.reconcileReloadDetailed(ctx, expectedEpoch)
+	if err != nil && isMihomoConfigRejection(err) {
+		if res.restoreErr != nil {
+			return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效；且恢复原配置失败：%w）：%w", res.restoreErr, err)
+		}
+		return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效）：%w", err)
+	}
+	return err
+}
+
+func (s *ProxyService) reconcileReloadDetailed(ctx context.Context, expectedEpoch uint64) (reloadResult, error) {
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
 
@@ -591,7 +623,7 @@ func (s *ProxyService) reconcileReload(ctx context.Context, expectedEpoch uint64
 		s.mu.Lock()
 		if err := s.initCoreLocked(); err != nil {
 			s.mu.Unlock()
-			return err
+			return reloadResult{}, err
 		}
 		shuttingDown := s.shuttingDown
 		state := s.state
@@ -606,29 +638,33 @@ func (s *ProxyService) reconcileReload(ctx context.Context, expectedEpoch uint64
 		s.mu.Unlock()
 
 		if shuttingDown || (expectedEpoch != 0 && epoch != expectedEpoch) {
-			return context.Canceled
+			return reloadResult{}, context.Canceled
 		}
 		if state == coreStarting {
 			// StartCore checks desiredGen != appliedGen right after mgr.Start finishes.
-			return nil
+			return reloadResult{}, nil
 		}
 		if state == coreStopped {
 			// Keep on-disk config.yaml fresh for stopped-state inspection/next start.
-			return s.writeConfigFile(ctx, secret)
+			return reloadResult{}, s.writeConfigFile(ctx, secret)
 		}
 		if applied == targetGen {
-			return nil
+			return reloadResult{epoch: epoch, targetGen: targetGen}, nil
 		}
 
 		prevConfig, prevErr := os.ReadFile(s.configPath())
 		hasPrev := prevErr == nil
 		if err := s.writeConfigFile(ctx, secret); err != nil {
-			return err
+			return reloadResult{epoch: epoch, targetGen: targetGen}, err
 		}
-		restorePrev := func() {
-			if hasPrev {
-				_ = winfs.WritePrivateFileAtomic(s.configPath(), prevConfig)
+		restorePrev := func() error {
+			if !hasPrev {
+				return fmt.Errorf("未读取到原配置文件，无法恢复：%w", prevErr)
 			}
+			if err := winfs.WritePrivateFileAtomic(s.configPath(), prevConfig); err != nil {
+				return fmt.Errorf("恢复原配置文件失败：%w", err)
+			}
+			return nil
 		}
 
 		rctx, cancel := context.WithTimeout(s.shutdownCtx, 15*time.Second)
@@ -642,22 +678,28 @@ func (s *ProxyService) reconcileReload(ctx context.Context, expectedEpoch uint64
 				s.state = coreStopped
 			}
 			s.mu.Unlock()
-			return fmt.Errorf("代理核心进程已退出或无响应（修改已保存，请重新启动代理核心）")
+			return reloadResult{epoch: epoch, targetGen: targetGen}, fmt.Errorf("代理核心进程已退出或无响应（修改已保存，请重新启动代理核心）")
 		} else {
 			rerr = cl.ReloadConfig(rctx, s.configPath())
-			if rerr != nil {
-				rerr = fmt.Errorf("核心重载配置失败（修改已保存，重启代理核心后生效）：%w", rerr)
-			}
 		}
 		cancel()
 		if rerr != nil {
-			var stErr *mihomo.HTTPStatusError
-			if errors.As(rerr, &stErr) && stErr.StatusCode != http.StatusUnauthorized && stErr.StatusCode != http.StatusForbidden {
+			res := reloadResult{epoch: epoch, targetGen: targetGen}
+			if isMihomoConfigRejection(rerr) {
 				// Mihomo explicitly rejected the new config and kept its prior
 				// in-memory config: restore previous config.yaml to match.
-				restorePrev()
+				if restoreErr := restorePrev(); restoreErr != nil {
+					s.warnLog("proxy: failed to restore previous config.yaml after reload rejection", "error", restoreErr)
+					res.restoreErr = restoreErr
+				} else {
+					res.prevRestored = true
+				}
+				return res, rerr
 			}
-			return rerr
+			if reloadFn == nil {
+				rerr = fmt.Errorf("核心重载配置失败（修改已保存，重启代理核心后生效）：%w", rerr)
+			}
+			return res, rerr
 		}
 
 		s.mu.Lock()
@@ -667,8 +709,8 @@ func (s *ProxyService) reconcileReload(ctx context.Context, expectedEpoch uint64
 		converged := s.coreEpoch != epoch || s.appliedGen == s.desiredGen
 		s.mu.Unlock()
 		if converged {
-			return nil
+			return reloadResult{epoch: epoch, targetGen: targetGen}, nil
 		}
 	}
-	return fmt.Errorf("代理配置变更过于频繁，未能完成热重载，请重启代理核心以应用最新配置")
+	return reloadResult{}, fmt.Errorf("代理配置变更过于频繁，未能完成热重载，请重启代理核心以应用最新配置")
 }

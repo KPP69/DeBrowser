@@ -127,50 +127,54 @@ func DoWithSystemProxy(ctx context.Context, req *http.Request, timeout time.Dura
 }
 
 func doSingleHopWithSystemProxy(ctx context.Context, req *http.Request, timeout time.Duration, cfg requestOptions) (*http.Response, error) {
+	hopCtx, hopCancel := contextWithOptionalTimeout(ctx, timeout)
 	proxyURL, err := resolvePCProxy(req)
 	if err == nil && proxyURL != nil {
 		headerTimeout := proxyHeaderTimeoutCap
 		if timeout > 0 && timeout < headerTimeout {
 			headerTimeout = timeout
 		}
-		pctx, pcancel := contextWithOptionalTimeout(ctx, timeout)
-		proxyReq, cloneErr := cloneRequestWithBody(req, pctx)
+		proxyReq, cloneErr := cloneRequestWithBody(req, hopCtx)
 		if cloneErr != nil {
-			pcancel()
+			hopCancel()
 			return nil, cloneErr
 		}
 		proxyClient, proxyTr := newTransportClient(http.ProxyURL(proxyURL), 8*time.Second, headerTimeout, nil)
 		resp, perr := proxyClient.Do(proxyReq)
 		if perr == nil {
 			resp.Body = newIdleTimeoutBody(resp.Body, bodyIdleTimeout, func() {
-				pcancel()
+				hopCancel()
 				proxyTr.CloseIdleConnections()
 			})
 			return resp, nil
 		}
-		pcancel()
 		proxyTr.CloseIdleConnections()
-		if ctx.Err() != nil || errors.Is(perr, errHTTPSDowngrade) {
+		if hopCtx.Err() != nil {
+			hopCancel()
 			return nil, perr
 		}
-		// Unreachable/stalled proxy at transport layer: fall back once to direct.
+		// Unreachable/stalled proxy at transport layer: fall back once to direct
+		// within the same hopCtx deadline.
 	}
 
-	dctx, dcancel := contextWithOptionalTimeout(ctx, timeout)
-	directReq, cloneErr := cloneRequestWithBody(req, dctx)
+	directReq, cloneErr := cloneRequestWithBody(req, hopCtx)
 	if cloneErr != nil {
-		dcancel()
+		hopCancel()
 		return nil, cloneErr
 	}
-	directClient, directTr := newTransportClient(nil, 15*time.Second, 30*time.Second, cfg.directDialContext)
+	directHeaderTimeout := 30 * time.Second
+	if timeout > 0 && timeout < directHeaderTimeout {
+		directHeaderTimeout = timeout
+	}
+	directClient, directTr := newTransportClient(nil, 15*time.Second, directHeaderTimeout, cfg.directDialContext)
 	resp, derr := directClient.Do(directReq)
 	if derr != nil {
-		dcancel()
+		hopCancel()
 		directTr.CloseIdleConnections()
 		return nil, derr
 	}
 	resp.Body = newIdleTimeoutBody(resp.Body, bodyIdleTimeout, func() {
-		dcancel()
+		hopCancel()
 		directTr.CloseIdleConnections()
 	})
 	return resp, nil
@@ -227,7 +231,7 @@ func cloneRequestWithBody(req *http.Request, ctx context.Context) (*http.Request
 }
 
 func hasEnvProxyConfig() bool {
-	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
 		if strings.TrimSpace(os.Getenv(k)) != "" {
 			return true
 		}

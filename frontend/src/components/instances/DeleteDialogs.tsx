@@ -2,7 +2,6 @@
 // instances page. Props only — all state and service calls stay in
 // the page; this component only renders the two ConfirmDialogs
 // with the right copy for the given targets.
-/** @jsxRuntime automatic */
 import { ConfirmDialog } from "../Modal";
 import type { BatchPlanItem } from "../../pages/instancesLogic";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";

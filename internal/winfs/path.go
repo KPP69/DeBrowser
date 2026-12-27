@@ -55,10 +55,35 @@ func WithinDir(baseDir, target string) bool {
 	return equalPath(tgt[:len(prefix)], prefix)
 }
 
-// VerifyDirNoReparseUnder verifies every existing path component from rootDir
-// through targetDir contains no reparse points or symbolic links, every
-// existing component is a directory, and the final resolved path stays within
-// resolved rootDir. Callers may safely invoke os.MkdirAll on the returned path.
+// SameResolvedPath reports whether a and b refer to the same path, either
+// directly or after resolving symlinks/junctions via ResolveFinalPath.
+func SameResolvedPath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if SamePath(a, b) {
+		return true
+	}
+	ra, errA := ResolveFinalPath(a)
+	rb, errB := ResolveFinalPath(b)
+	if errA == nil && errB == nil {
+		return SamePath(ra, rb)
+	}
+	if errA == nil && SamePath(ra, b) {
+		return true
+	}
+	if errB == nil && SamePath(a, rb) {
+		return true
+	}
+	return false
+}
+
+// VerifyDirNoReparseUnder resolves rootDir (allowing user/OS-redirected roots
+// such as OneDrive Desktop/Documents or subst drives), then verifies every
+// existing descendant component under resolved rootDir through targetDir
+// contains no reparse points or symbolic links, every existing component is a
+// directory, and the final resolved path stays within resolved rootDir.
+// Callers may safely invoke os.MkdirAll on the returned path.
 func VerifyDirNoReparseUnder(rootDir, targetDir string) (string, error) {
 	if strings.TrimSpace(rootDir) == "" || strings.TrimSpace(targetDir) == "" {
 		return "", ErrInvalidPath
@@ -72,19 +97,9 @@ func VerifyDirNoReparseUnder(rootDir, targetDir string) (string, error) {
 		return "", fmt.Errorf("winfs: resolve target path: %w", err)
 	}
 
-	isReparse, err := IsReparsePoint(absRoot)
-	if err != nil {
-		return "", fmt.Errorf("winfs: inspect root %s: %w", absRoot, err)
-	}
-	if isReparse {
-		return "", fmt.Errorf("%w: %s", ErrReparsePoint, absRoot)
-	}
-	rootInfo, err := os.Lstat(absRoot)
+	rootInfo, err := os.Stat(absRoot)
 	if err != nil {
 		return "", fmt.Errorf("winfs: stat root %s: %w", absRoot, err)
-	}
-	if rootInfo.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("%w: %s", ErrReparsePoint, absRoot)
 	}
 	if !rootInfo.IsDir() {
 		return "", fmt.Errorf("%w: %s", ErrNotDirectory, absRoot)

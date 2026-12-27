@@ -92,6 +92,10 @@ test("empty name shows an error and does not submit", () => {
     initial: { ...EMPTY_FORM, name: "", browserId: "k1" },
   });
   try {
+    assert.ok(
+      !(container.textContent ?? "").includes("实例名称不能为空"),
+      "inline error stays hidden until blur or submit",
+    );
     act(() => {
       saveButton(container).click();
     });

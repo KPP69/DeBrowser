@@ -378,40 +378,42 @@ func (p *winProcess) ForceClose(timeout time.Duration) error {
 		}
 		return err
 	}
+	defer func() { _ = windows.CloseHandle(termH) }()
 	created, cerr := processCreatedAt(termH)
 	if cerr != nil {
-		_ = windows.CloseHandle(termH)
 		p.handleMu.RUnlock()
 		return fmt.Errorf("runner: verify creation time before force close %d: %w", p.pid, cerr)
 	}
 	if created != p.createdAt {
-		_ = windows.CloseHandle(termH)
 		p.handleMu.RUnlock()
 		return ErrIdentityMismatch
 	}
+	pid := p.pid
+	createdAt := p.createdAt
 	jobH := p.job
 	exePath := p.exePath
 	udDir := p.userDataDir
 	var terr error
 	if jobH != 0 {
 		terr = windows.TerminateJobObject(jobH, 1)
-		if terr != nil {
-			// Fall back to direct main-process termination if the job handle fails.
-			terr = windows.TerminateProcess(termH, 1)
+	}
+	p.handleMu.RUnlock()
+
+	if jobH == 0 || terr != nil {
+		select {
+		case <-p.exited:
+			return nil
+		default:
 		}
-		_ = windows.CloseHandle(termH)
-		p.handleMu.RUnlock()
-	} else {
-		// Layer 2 (post-crash re-attached instance with no Job Object handle):
-		// collect verified Chromium child processes before killing main PID so
-		// renderer/GPU/crashpad helpers do not linger and hold ProfileLocked.
-		children := collectVerifiedChildProcesses(p.pid, p.createdAt, exePath, udDir)
-		p.handleMu.RUnlock()
+		// Layer 2 (re-attached instance with no Job Object handle, or fallback
+		// if TerminateJobObject failed): collect verified Chromium child
+		// processes outside handleMu before killing main PID so renderer/GPU/
+		// crashpad helpers do not linger and hold ProfileLocked.
+		children := collectVerifiedChildProcesses(pid, createdAt, exePath, udDir)
 		for _, child := range children {
 			terminateVerifiedPID(child.pid, child.createdAt)
 		}
 		terr = windows.TerminateProcess(termH, 1)
-		_ = windows.CloseHandle(termH)
 	}
 	if terr != nil {
 		select {
@@ -562,27 +564,6 @@ type verifiedChild struct {
 	createdAt int64
 }
 
-func sameExePath(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	if winfs.SamePath(a, b) {
-		return true
-	}
-	ra, errA := winfs.ResolveFinalPath(a)
-	rb, errB := winfs.ResolveFinalPath(b)
-	if errA == nil && errB == nil {
-		return winfs.SamePath(ra, rb)
-	}
-	if errA == nil && winfs.SamePath(ra, b) {
-		return true
-	}
-	if errB == nil && winfs.SamePath(a, rb) {
-		return true
-	}
-	return false
-}
-
 // collectVerifiedChildProcesses identifies verified Chromium descendant and
 // orphaned helper processes belonging to (mainPID, mainCreatedAt, mainExe, absUserDataDir).
 // Fails closed on unreadable processes to avoid ever killing unrelated apps.
@@ -653,7 +634,7 @@ func collectVerifiedChildProcesses(mainPID int, mainCreatedAt int64, mainExe, ab
 			if ierr != nil || info.CreatedAt < cur.createdAt || info.ExecutablePath == "" {
 				continue
 			}
-			inInstallDir := sameExePath(info.ExecutablePath, mainExe)
+			inInstallDir := winfs.SameResolvedPath(info.ExecutablePath, mainExe)
 			if !inInstallDir && mainInstallDir != "" {
 				childExe := info.ExecutablePath
 				if r, rerr := winfs.ResolveFinalPath(childExe); rerr == nil && r != "" {
@@ -681,7 +662,7 @@ func collectVerifiedChildProcesses(mainPID int, mainCreatedAt int64, mainExe, ab
 		if ierr != nil || info.CreatedAt < mainCreatedAt || !info.HasCommandLine {
 			continue
 		}
-		if !sameExePath(info.ExecutablePath, mainExe) {
+		if !winfs.SameResolvedPath(info.ExecutablePath, mainExe) {
 			continue
 		}
 		if present, matched := matchesUserDataDir(info.CommandLine); present && matched {

@@ -171,7 +171,7 @@ func (s *SyncService) applyArrangePlan(wins []arrangeWinRef, rects []winmgr.Rect
 		return moveErr
 	}
 	for i, w := range wins {
-		restore, screen := planArrange(w.current, w.screen, rects[i])
+		restore, screen := winmgr.PlanArrange(w.current, w.screen, rects[i])
 		if restore != nil {
 			if err := s.setWindowPlacement(w.hwnd, *restore); err != nil {
 				return rollback(err)
@@ -243,10 +243,6 @@ func (s *SyncService) restore() error {
 		dropSaved(hwnd)
 	}
 	return firstErr
-}
-
-func planArrange(current winmgr.Placement, currentScreen, target winmgr.Rect) (*winmgr.Placement, *winmgr.Rect) {
-	return winmgr.PlanArrange(current, currentScreen, target)
 }
 
 // startMirror captures the master window's initial geometry as baseline before

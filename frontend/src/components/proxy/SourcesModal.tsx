@@ -1,4 +1,3 @@
-/** @jsxRuntime automatic */
 import { Plus, RefreshCw, Trash2 } from "lucide-react";
 import type { SourceView } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { Modal } from "../Modal";
@@ -47,18 +46,18 @@ export default function SourcesModal({
         </p>
       ) : (
         <div className="overflow-hidden rounded-lg border border-(--border)">
-          <div className="grid grid-cols-[minmax(0,1fr)_4.5rem_5rem_4.5rem_9.5rem] items-center gap-2 border-b border-(--border) bg-(--hover-bg) px-3 py-2 text-center text-xs text-(--text-faint)">
-            <span className="text-left">名称</span>
-            <span>节点数</span>
-            <span>来源</span>
-            <span>状态</span>
-            <span>操作</span>
-          </div>
-          <div className="max-h-72 overflow-y-auto px-3">
+          <div className="max-h-72 overflow-y-auto">
+            <div className="sticky top-0 z-[1] grid grid-cols-[minmax(0,1fr)_4.5rem_5rem_4.5rem_9.5rem] items-center gap-2 border-b border-(--border) bg-(--hover-bg) px-3 py-2 text-center text-xs text-(--text-faint)">
+              <span className="text-left">名称</span>
+              <span>节点数</span>
+              <span>来源</span>
+              <span>状态</span>
+              <span>操作</span>
+            </div>
             {sources.map((src) => (
               <div
                 key={src.id}
-                className="grid grid-cols-[minmax(0,1fr)_4.5rem_5rem_4.5rem_9.5rem] items-center gap-2 border-b border-(--border) py-2 text-center last:border-b-0"
+                className="grid grid-cols-[minmax(0,1fr)_4.5rem_5rem_4.5rem_9.5rem] items-center gap-2 border-b border-(--border) px-3 py-2 text-center last:border-b-0"
               >
                 <span className="truncate text-left text-sm font-medium" title={src.name}>
                   {src.name}

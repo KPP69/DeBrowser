@@ -2,7 +2,6 @@
 // page keeps the batch state and the submit orchestration; this
 // component only renders the form (prefix, count, kernel) with
 // its live name preview.
-/** @jsxRuntime automatic */
 import { Modal, ModalFooter } from "../Modal";
 import { inputCls, labelCls } from "../../lib/uiStyles";
 
@@ -21,9 +20,7 @@ export interface BatchCreateDialogProps {
   error: string | null;
   maxCount: number;
   onClose: () => void;
-  // onCancel is the footer 取消 button: unlike onClose (Esc /
-  // backdrop, blocked while busy), the original dialog let the
-  // footer button close unconditionally.
+  // onCancel is the footer 取消 button (disabled while busy via ModalFooter).
   onCancel: () => void;
   onSubmit: () => void;
 }

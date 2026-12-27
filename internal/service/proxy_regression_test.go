@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/database"
+	"github.com/KPP69/DeBrowser/internal/mihomo"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/paths"
 	"github.com/KPP69/DeBrowser/internal/store"
@@ -902,5 +903,103 @@ func TestPR3A_SharedStoreClosedOnceInShutdownServices(t *testing.T) {
 	}
 	if err := shared.WithTx(context.Background(), func(*store.Store) error { return nil }); err == nil {
 		t.Fatal("expected shared store closed after ShutdownServices, got nil")
+	}
+}
+
+func TestFetchSubscriptionHTTPBlocksHop0PrivateAndMetadataThroughProxy(t *testing.T) {
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxySrv.Close()
+
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+	t.Setenv("HTTPS_PROXY", proxySrv.URL)
+	t.Setenv("NO_PROXY", "")
+
+	for _, rawURL := range []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://10.0.0.1/sub.yaml",
+		"http://metadata.google.internal/computeMetadata/v1/",
+	} {
+		_, err := fetchSubscriptionHTTP(context.Background(), rawURL)
+		if err == nil || !strings.Contains(err.Error(), "内网") {
+			t.Fatalf("hop 0 %s: got err=%v, want 内网 rejection", rawURL, err)
+		}
+	}
+	if got := proxyHits.Load(); got != 0 {
+		t.Fatalf("upstream proxy received %d requests for blocked hop-0 URLs, want 0", got)
+	}
+}
+
+func TestLiveSwitchRollback_ErrorCopyAndCASAndEpochGuards(t *testing.T) {
+	fx := testProxyFixture(t)
+	fx.addSubscriptionOK(t)
+	inst := fx.makeInstance(t, "rollback-guard")
+	nodeA := fx.nodeByName(t, "NodeA")
+	nodeB := fx.nodeByName(t, "NodeB")
+	if _, err := fx.svc.SetBinding("op-init", inst.ID, nodeA.ID); err != nil {
+		t.Fatal(err)
+	}
+	fx.svc.startCoreFn = func(context.Context) error { return nil }
+	if _, err := fx.svc.StartCore("op-start"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Clean live-switch HTTP 400 rejection: rolls back DB + disk, converges appliedGen,
+	//    and reports rollback copy (never "修改已保存").
+	fx.svc.reloadFn = func(context.Context) error {
+		return &mihomo.HTTPStatusError{StatusCode: http.StatusBadRequest, Detail: "invalid proxy"}
+	}
+	_, err := fx.svc.SetBinding("op-sw1", inst.ID, nodeB.ID)
+	if err == nil {
+		t.Fatal("expected live switch rejection error")
+	}
+	if strings.Contains(err.Error(), "修改已保存") {
+		t.Fatalf("rolled-back live switch must not claim 修改已保存, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "已自动回滚至原节点") {
+		t.Fatalf("expected rollback copy, got: %v", err)
+	}
+	b, gerr := fx.svc.store.GetProxyBinding(context.Background(), inst.ID)
+	if gerr != nil || b.NodeID != nodeA.ID {
+		t.Fatalf("expected DB rolled back to nodeA, got (%+v, %v)", b, gerr)
+	}
+	if port, perr := fx.svc.proxyPortForInstance(inst.ID); perr != nil || port == 0 {
+		t.Fatalf("expected converged appliedGen after full rollback, got (%d, %v)", port, perr)
+	}
+
+	// 2. Concurrent CAS loss during reload rejection: preserves newer binding and leaves appliedGen behind.
+	fx.svc.reloadFn = func(context.Context) error {
+		// Simulate concurrent ClearBinding before rollback TX runs.
+		_ = fx.svc.store.DeleteProxyBinding(context.Background(), inst.ID)
+		return &mihomo.HTTPStatusError{StatusCode: http.StatusUnprocessableEntity, Detail: "bad"}
+	}
+	_, err = fx.svc.SetBinding("op-sw2", inst.ID, nodeB.ID)
+	if err == nil || !strings.Contains(err.Error(), "并发修改") {
+		t.Fatalf("expected concurrent modification copy on CAS loss, got: %v", err)
+	}
+	fx.svc.mu.Lock()
+	behind := fx.svc.appliedGen < fx.svc.desiredGen
+	fx.svc.mu.Unlock()
+	if !behind {
+		t.Fatal("expected appliedGen < desiredGen when rollback CAS aborted")
+	}
+
+	// 3. Re-bind nodeA and verify 401 auth error does NOT roll back DB.
+	fx.svc.reloadFn = func(context.Context) error { return nil }
+	if _, err := fx.svc.SetBinding("op-rebind", inst.ID, nodeA.ID); err != nil {
+		t.Fatal(err)
+	}
+	fx.svc.reloadFn = func(context.Context) error {
+		return &mihomo.HTTPStatusError{StatusCode: http.StatusUnauthorized, Detail: "unauthorized"}
+	}
+	if _, err := fx.svc.SetBinding("op-auth", inst.ID, nodeB.ID); err == nil {
+		t.Fatal("expected 401 error")
+	}
+	b, gerr = fx.svc.store.GetProxyBinding(context.Background(), inst.ID)
+	if gerr != nil || b.NodeID != nodeB.ID {
+		t.Fatalf("401 must not roll back DB to nodeA, got (%+v, %v)", b, gerr)
 	}
 }

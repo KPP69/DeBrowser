@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 
 	"github.com/KPP69/DeBrowser/internal/mihomo"
 	"github.com/KPP69/DeBrowser/internal/model"
@@ -145,24 +144,48 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 		}); err != nil {
 			return err
 		}
-		err := s.markDesiredAndReload(ctx)
-		if err != nil && liveSwitch {
-			var stErr *mihomo.HTTPStatusError
-			if errors.As(err, &stErr) && stErr.StatusCode != http.StatusUnauthorized && stErr.StatusCode != http.StatusForbidden {
-				// Explicit Mihomo rejection: roll back SQLite to previous node so
-				// DB, disk, and running core stay consistent without forcing restart.
-				_ = s.store.WithTx(ctx, func(tx *store.Store) error {
-					cur, gerr := tx.GetProxyBinding(ctx, instanceID)
-					if gerr != nil || cur.NodeID != nodeID || cur.ListenPort != port {
-						return nil
-					}
-					return tx.UpsertProxyBinding(ctx, existingBefore)
-				})
+		res, err := s.markDesiredAndReloadDetailed(ctx)
+		if err != nil && isMihomoConfigRejection(err) {
+			if !liveSwitch {
+				if res.restoreErr != nil {
+					return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效；且恢复原配置失败：%w）：%w", res.restoreErr, err)
+				}
+				return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效）：%w", err)
+			}
+			// Explicit Mihomo rejection on live switch: roll back SQLite to previous node
+			// so DB, disk, and running core stay consistent without forcing restart.
+			rolledBack := false
+			rbErr := s.store.WithTx(ctx, func(tx *store.Store) error {
+				cur, gerr := tx.GetProxyBinding(ctx, instanceID)
+				if gerr != nil || cur.NodeID != nodeID || cur.ListenPort != port {
+					return nil
+				}
+				if uerr := tx.UpsertProxyBinding(ctx, existingBefore); uerr != nil {
+					return uerr
+				}
+				rolledBack = true
+				return nil
+			})
+			converged := false
+			if rbErr == nil && rolledBack && res.prevRestored && res.epoch != 0 && res.targetGen != 0 {
 				s.mu.Lock()
-				if s.state == coreRunning && s.desiredGen == s.appliedGen+1 {
-					s.appliedGen = s.desiredGen
+				if s.state == coreRunning && s.coreEpoch == res.epoch && s.desiredGen == res.targetGen {
+					s.appliedGen = res.targetGen
+					converged = true
 				}
 				s.mu.Unlock()
+			}
+			switch {
+			case converged:
+				return fmt.Errorf("代理核心拒绝新配置，已自动回滚至原节点：%w", err)
+			case rbErr == nil && !rolledBack:
+				return fmt.Errorf("代理核心拒绝新配置（检测到并发修改，未覆盖最新绑定）：%w", err)
+			case rbErr != nil:
+				return fmt.Errorf("代理核心拒绝新配置，但回滚本地记录失败（请重启代理核心以同步配置；%w）：%w", rbErr, err)
+			case res.restoreErr != nil:
+				return fmt.Errorf("代理核心拒绝新配置，但恢复原配置文件失败（请重启代理核心以同步配置；%w）：%w", res.restoreErr, err)
+			default:
+				return fmt.Errorf("代理核心拒绝新配置，但未能完整回滚（请重启代理核心以同步配置）：%w", err)
 			}
 		}
 		return err

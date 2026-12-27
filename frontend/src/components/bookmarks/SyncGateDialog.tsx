@@ -1,5 +1,4 @@
 // 同步前确认弹窗：检测到所选目标实例仍在运行时先确认关闭，关闭中显示等待态。
-/** @jsxRuntime automatic */
 import { Loader2 } from "lucide-react";
 import { Modal, ModalFooter } from "../Modal";
 

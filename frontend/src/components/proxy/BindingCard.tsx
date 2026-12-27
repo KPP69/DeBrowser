@@ -2,7 +2,6 @@
 // 各自内部纵向滚动（无分页），窗口较窄时上下排列。
 // 只收 props 渲染，不调用任何 Service：测速与绑定切换都由
 // 页面编排；节点测速结果只用于本页显示，不保存。
-/** @jsxRuntime automatic */
 import { useMemo } from "react";
 import { Gauge } from "lucide-react";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";

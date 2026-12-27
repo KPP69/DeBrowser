@@ -98,7 +98,7 @@ func checkSubscriptionRedirect(req *http.Request, via []*http.Request) error {
 	}
 	scheme := strings.ToLower(req.URL.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return fmt.Errorf("订阅重定向只允许 http/https 协议")
+		return fmt.Errorf("订阅地址只允许 http/https 协议")
 	}
 	if len(via) > 0 && strings.ToLower(via[len(via)-1].URL.Scheme) == "https" && scheme == "http" {
 		return fmt.Errorf("拒绝从 HTTPS 重定向降级到 HTTP")
@@ -160,6 +160,9 @@ func fetchSubscriptionHTTP(ctx context.Context, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, unwrapURLErr(err)
+	}
+	if err := checkSubscriptionRedirect(req, nil); err != nil {
+		return nil, err
 	}
 	req.Header.Set("User-Agent", "mihomo/"+strings.TrimPrefix(mihomo.CoreVersion, "v"))
 	resp, err := mihomo.DoWithSystemProxy(

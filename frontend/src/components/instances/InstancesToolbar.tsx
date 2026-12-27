@@ -1,4 +1,3 @@
-/** @jsxRuntime automatic */
 import { Layers, Plus } from "lucide-react";
 import type { BatchAction, BatchSelectionSummary } from "../../pages/instancesLogic";
 import { Button, StatusBadge } from "../ui";

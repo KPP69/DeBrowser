@@ -1,4 +1,3 @@
-/** @jsxRuntime automatic */
 import { Trash2 } from "lucide-react";
 import { ConfirmDialog } from "../Modal";
 import { Button } from "../ui";

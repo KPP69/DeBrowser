@@ -40,6 +40,9 @@ func (s *InstanceService) instanceBookmarkAccess(id string) (model.Instance, str
 	dir := filepath.Join(s.layout.Data, filepath.FromSlash(inst.UserDataDir))
 	state, aerr := s.checkInstanceAtRest(c, inst)
 	if aerr != nil {
+		if s.log != nil {
+			s.log.Warn("bookmark gate at-rest check failed", "id", id, "err", aerr)
+		}
 		return inst, dir, BookmarkGateUnknown, nil
 	}
 	switch state {

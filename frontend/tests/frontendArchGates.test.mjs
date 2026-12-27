@@ -829,14 +829,30 @@ test("AST gate: dialogs have accessible names", () => {
 // --- 11. Referenced CSS custom properties must exist in index.css ---
 
 const CSS_TOKEN_DEF_RE = /(--[a-z][a-z0-9-]*)\s*:/g;
-const CSS_TOKEN_REF_RE = /(?:var\(|\()(--[a-z][a-z0-9-]*)\)/g;
+const CSS_TOKEN_REF_RE = /var\(\s*(--[a-z][a-z0-9-]*)\s*(?:,|\))|(?:^|[\s:'"!])[a-z][a-z0-9-]*-\((--[a-z][a-z0-9-]*)\)(?=$|[\s'"/!])/g;
+const THEME_BLOCK_RE = /:root\[data-theme="(light|warm|dark)"\]\s*\{([^}]*)\}/g;
 
 function extractDefinedCssTokens(cssContent) {
+  const stripped = cssContent.replace(/\/\*[\s\S]*?\*\//g, "");
   const tokens = new Set();
-  for (const m of cssContent.matchAll(CSS_TOKEN_DEF_RE)) {
+  for (const m of stripped.matchAll(CSS_TOKEN_DEF_RE)) {
     tokens.add(m[1]);
   }
   return tokens;
+}
+
+function extractThemeTokenSets(cssContent) {
+  const stripped = cssContent.replace(/\/\*[\s\S]*?\*\//g, "");
+  const themes = new Map();
+  for (const m of stripped.matchAll(THEME_BLOCK_RE)) {
+    const [, themeName, body] = m;
+    const set = new Set();
+    for (const dm of body.matchAll(CSS_TOKEN_DEF_RE)) {
+      set.add(dm[1]);
+    }
+    themes.set(themeName, set);
+  }
+  return themes;
 }
 
 function checkDefinedCssTokens(relSlash, content, definedTokens) {
@@ -848,7 +864,7 @@ function checkDefinedCssTokens(relSlash, content, definedTokens) {
     if (!text || !text.includes("--")) return;
     const ln = lineOf(sf, node);
     for (const m of text.matchAll(CSS_TOKEN_REF_RE)) {
-      const token = m[1];
+      const token = m[1] || m[2];
       if (!definedTokens.has(token)) {
         errs.push(`${relSlash}:${ln}: references undefined CSS token "${token}" (must be defined in frontend/src/index.css)`);
       }
@@ -862,12 +878,22 @@ test("AST gate: all referenced CSS custom properties are defined in index.css", 
   const defined = extractDefinedCssTokens(cssContent);
   assert.ok(defined.size >= 20, "index.css should define theme tokens");
 
+  const themes = extractThemeTokenSets(cssContent);
+  assert.deepEqual([...themes.keys()].sort(), ["dark", "light", "warm"]);
+  const lightTokens = [...themes.get("light")].sort();
+  assert.deepEqual([...themes.get("warm")].sort(), lightTokens, "warm theme token set must match light");
+  assert.deepEqual([...themes.get("dark")].sort(), lightTokens, "dark theme token set must match light");
+
   const errs = [];
   for (const f of ALL_TS_FILES) {
     errs.push(...checkDefinedCssTokens(toRelSlash(f), fs.readFileSync(f, "utf8"), defined));
   }
   assert.deepEqual(errs, []);
 
-  const bad = `export function Bad() { return <div className="bg-(--bg-subtle)" style={{ color: "var(--not-real)" }} />; }`;
-  assert.equal(checkDefinedCssTokens("frontend/src/Bad.tsx", bad, defined).length, 2);
+  const bad = `export function Bad() { return <div className="bg-(--bg-subtle) !text-(--bad-imp)" style={{ color: "var(--not-real, #fff)" }} title="use (--flag)" />; }`;
+  assert.equal(checkDefinedCssTokens("frontend/src/Bad.tsx", bad, defined).length, 3);
+
+  const driftCss = `:root[data-theme="light"] { --a: 1; --b: 2; } :root[data-theme="warm"] { --a: 1; } :root[data-theme="dark"] { --a: 1; --b: 2; }`;
+  const driftThemes = extractThemeTokenSets(driftCss);
+  assert.notDeepEqual([...driftThemes.get("warm")].sort(), [...driftThemes.get("light")].sort());
 });

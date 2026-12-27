@@ -1,5 +1,4 @@
 import { useMemo } from "react";
-/** @jsxRuntime automatic */
 import { AppWindow, Pencil, Play, Square, Trash2 } from "lucide-react";
 import { ACTIVE_STATUSES, STATUS_LABEL } from "../../pages/instancesLogic";
 import { Button, EmptyState, ErrorState, LoadingState, StatusDot, SurfaceCard, TONE_TEXT_CLS, type StatusTone } from "../ui";
@@ -156,6 +155,7 @@ export default function InstanceTable({
                         <Button
                           variant="ghost-icon"
                           size="icon"
+                          aria-label={`编辑 ${inst.name}`}
                           title={browsersLoaded ? "编辑" : "内核列表加载完成后可编辑"}
                           disabled={batchBusy || rowActing || !browsersLoaded || transitioning}
                           onClick={() => onEdit(inst)}
@@ -166,6 +166,7 @@ export default function InstanceTable({
                           variant="ghost-icon"
                           size="icon"
                           dangerHover
+                          aria-label={`删除 ${inst.name}`}
                           title={active ? "实例运行期间不能删除" : "删除实例"}
                           disabled={batchBusy || rowActing || active}
                           onClick={() => onDelete(inst)}

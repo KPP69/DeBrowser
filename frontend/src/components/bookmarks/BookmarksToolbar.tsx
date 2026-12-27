@@ -1,4 +1,3 @@
-/** @jsxRuntime automatic */
 import { Pencil, Plus, Send } from "lucide-react";
 import type { SelectionScope } from "../../pages/bookmarksLogic";
 import { Button } from "../ui";

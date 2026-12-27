@@ -3,7 +3,6 @@
 // one may be picked, and nothing is applied until 「选择」
 // confirms. Owns only the picker state; the form dialog keeps
 // rendering the picker from these values.
-/** @jsxRuntime automatic */
 import { useEffect, useRef, useState } from "react";
 import { InstanceService } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { ProfilePickerState } from "../components/instances/ProfilePickerDialog";

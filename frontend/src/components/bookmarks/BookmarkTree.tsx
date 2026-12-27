@@ -1,6 +1,5 @@
 // 书签资源库树：行渲染、行内按钮（折叠/编辑）、勾选与拖拽。
 // 只收 props，不调用任何 Service；行数据与折叠/选择状态由页面持有。
-/** @jsxRuntime automatic */
 import { Bookmark, ChevronDown, ChevronRight, Folder } from "lucide-react";
 import type { VisibleRow } from "../../pages/bookmarksLogic";
 

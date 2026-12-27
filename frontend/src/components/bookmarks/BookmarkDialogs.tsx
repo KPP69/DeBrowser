@@ -1,4 +1,3 @@
-/** @jsxRuntime automatic */
 import { useEffect, useState, type ReactNode } from "react";
 import { Modal, ModalFooter } from "../Modal";
 import { SegmentedControl, type SegmentedOption } from "../ui";
