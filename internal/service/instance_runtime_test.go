@@ -1248,16 +1248,19 @@ func TestStartUntrackedChildHoldsUnknown(t *testing.T) {
 	if err := svc.DeleteInstanceAndProfile("", inst.ID); err == nil {
 		t.Error("delete with profile allowed in the unknown hold")
 	}
-	// StatusUnknown allows intentional KernelID and name metadata edits,
-	// while still blocking profile actions and kernel executable path edits.
+	// StatusUnknown allows name-only metadata edits while blocking
+	// profile actions and kernel changes (matching running instances).
 	if _, err := svc.UpdateInstance("", UpdateInstanceInput{
 		ID: inst.ID, Name: inst.Name, BrowserID: "reg-a",
 		ProfileAction: ProfileActionRename, ProfileName: "renamed-unknown",
 	}); err == nil {
 		t.Fatal("profile rename allowed in the unknown hold, want refusal")
 	}
-	if _, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: "未知时改名", BrowserID: "reg-b"}); err != nil {
-		t.Errorf("metadata/kernel edit refused in the unknown hold: %v", err)
+	if _, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: "未知时改内核", BrowserID: "reg-b"}); err == nil {
+		t.Error("kernel change allowed in the unknown hold, want refusal")
+	}
+	if _, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: "未知时改名", BrowserID: "reg-a"}); err != nil {
+		t.Errorf("name-only edit refused in the unknown hold: %v", err)
 	}
 }
 
@@ -1511,10 +1514,10 @@ func TestStartAbortCloseFailsProcessAliveHoldsUnknown(t *testing.T) {
 	if err := svc.DeleteInstanceAndProfile("", inst.ID); err == nil {
 		t.Error("delete-with-profile allowed while exit unconfirmed")
 	}
-	// Metadata-only kernel and name edits stay available while exit is unconfirmed
-	// (takes effect on next launch; per 7ed2327), whereas profile dir edits remain frozen.
-	if _, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: "中止无法确认退出", BrowserID: "reg-b"}); err != nil {
-		t.Errorf("kernel metadata edit refused while exit unconfirmed: %v", err)
+	// Name-only edits stay available while exit is unconfirmed,
+	// whereas kernel changes and profile dir edits remain frozen.
+	if _, err := svc.UpdateInstance("", UpdateInstanceInput{ID: inst.ID, Name: "中止无法确认退出", BrowserID: "reg-b"}); err == nil {
+		t.Error("kernel change allowed while exit unconfirmed, want refusal")
 	}
 	upd := UpdateInstanceInput{ID: inst.ID, Name: "中止无法确认退出", BrowserID: "reg-a"}
 	if _, err := svc.UpdateInstance("", upd); err != nil {
