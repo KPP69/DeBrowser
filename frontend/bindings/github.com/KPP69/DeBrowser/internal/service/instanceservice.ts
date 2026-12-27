@@ -9,7 +9,7 @@
  * stopping) and unverified holds (StatusUnknown) live in memory and overlay
  * reads, so a crash mid-transition falls back to the last verified state.
  * 
- * Lock order: fileLock -> nameMu -> rtMu.
+ * Lock order: fileLock -> nameMu -> kernelMu -> rtMu.
  * @module
  */
 
