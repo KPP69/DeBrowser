@@ -247,7 +247,6 @@ func TestSyncSessionStateMachineModelProp(t *testing.T) {
 				followers    map[string]*followerModel
 				nextTarget   int
 				nextFT       int
-
 			}
 
 			var svc *SyncService
@@ -492,7 +491,6 @@ func TestSyncSessionStateMachineModelProp(t *testing.T) {
 					text := fmt.Sprintf("t%d", (step+1)%3)
 					ev := PageEvent{Kind: "compositionend", Source: "MT-0", Text: text}
 					sess.dispatch(ev)
-
 					for fid, fm := range m.followers {
 						evs := drainFollowerQueue(fm)
 						if isPaused() && len(evs) != 0 {
