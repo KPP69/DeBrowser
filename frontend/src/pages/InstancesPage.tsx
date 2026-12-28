@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
-import { InstanceService, ProxyService } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { BrowserService, InstanceService, ProxyService, type BrowserView } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { Instance } from "../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import { useAppStore } from "../stores/useAppStore";
+import { useProxyLatencyStore } from "../stores/useProxyLatencyStore";
 import { useInstancesData } from "../hooks/useInstancesData";
 import { useKeyedAction } from "../hooks/useAsyncAction";
 import { useProfilePicker } from "../hooks/useProfilePicker";
 import { notifyError, notifySuccess, notifyWarning } from "../stores/useNotificationStore";
 import { notifyBatchResult } from "../lib/batchNotifications";
+import { PICKER_CANCELLED } from "../lib/constants";
 import { newOperationId, recordOperationFeedback } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { toggleSet } from "../lib/seqGuard";
@@ -25,16 +27,20 @@ import {
 import DeleteDialogs from "../components/instances/DeleteDialogs";
 import BatchCreateDialog, { type BatchCreateState } from "../components/instances/BatchCreateDialog";
 import InstanceTable from "../components/instances/InstanceTable";
-import InstancesToolbar from "../components/instances/InstancesToolbar";
+import InstancesToolbar, { type InstanceStatusFilter } from "../components/instances/InstancesToolbar";
 import ProfilePickerDialog from "../components/instances/ProfilePickerDialog";
 import InstanceFormDialog, { EMPTY_FORM, type FormState } from "../components/instances/InstanceFormDialog";
 import { AlertBanner, Button, PageShell } from "../components/ui";
 
 type PendingDelete = { instance: Instance; withProfile: boolean } | null;
 
+const BATCH_CONCURRENCY = 4;
+
 // 浏览器实例管理：单实例与批量启动/关闭/删除/创建，每个实例独立绑定一个 Profile 目录。
 export default function InstancesPage() {
   const setPage = useAppStore((state) => state.setPage);
+  const proxyTestResults = useProxyLatencyStore((state) => state.results);
+  const pruneProxyTestResults = useProxyLatencyStore((state) => state.pruneStale);
   const {
     instances,
     instancesError,
@@ -56,12 +62,16 @@ export default function InstancesPage() {
   const [editing, setEditing] = useState<Instance | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [formInitial, setFormInitial] = useState<FormState>(EMPTY_FORM);
+  const [quickAddBusy, setQuickAddBusy] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete>(null);
   const { pageLock, actingIds, isPageLocked, isRowActing, runPageLock, runRowAction } = useKeyedAction();
   const busy = pageLock === "form" || pageLock === "delete";
   const batchBusy = pageLock === "batch";
   const batchCreateBusy = pageLock === "batchCreate";
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const lastSelectedIdRef = useRef<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<InstanceStatusFilter>("all");
   const [batchProgress, setBatchProgress] = useState<{ verb: string; done: number; total: number; current: string } | null>(null);
   const [batchDeletePlan, setBatchDeletePlan] = useState<BatchPlanItem[] | null>(null);
   const [batchCreate, setBatchCreate] = useState<BatchCreateState | null>(null);
@@ -75,8 +85,39 @@ export default function InstancesPage() {
     });
   }, [instances]);
 
+  useEffect(() => {
+    if (proxyNodes.length > 0) {
+      pruneProxyTestResults(new Set(proxyNodes.map((n) => n.id)));
+    }
+  }, [proxyNodes, pruneProxyTestResults]);
+
+  const bindingByInstance = useMemo(() => new Map(proxyBindings.map((b) => [b.instanceId, b])), [proxyBindings]);
+
+  const filteredInstances = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return displayInstances.filter((inst) => {
+      if (statusFilter === "running") {
+        if (inst.status !== "running" && inst.status !== "starting" && inst.status !== "stopping") return false;
+      } else if (statusFilter === "stopped") {
+        if (inst.status !== "stopped") return false;
+      } else if (statusFilter === "error") {
+        if (inst.status !== "error" && inst.status !== "unknown") return false;
+      }
+      if (!q) return true;
+      const binding = bindingByInstance.get(inst.id);
+      return (
+        inst.name.toLowerCase().includes(q) ||
+        (inst.kernelName ?? "").toLowerCase().includes(q) ||
+        (binding?.nodeName ?? "").toLowerCase().includes(q) ||
+        (binding?.sourceName ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [displayInstances, searchQuery, statusFilter, bindingByInstance]);
+
+  const hasActiveFilter = searchQuery.trim() !== "" || statusFilter !== "all";
+
   const closeForm = () => {
-    if (isPageLocked()) return;
+    if (isPageLocked() || quickAddBusy) return;
     setFormOpen(false);
     setEditing(null);
   };
@@ -100,6 +141,28 @@ export default function InstancesPage() {
     });
     setFormOpen(true);
     picker.setProfileNote(null);
+  };
+
+  const handleQuickAddKernel = async (): Promise<BrowserView | null> => {
+    if (isPageLocked() || quickAddBusy) return null;
+    setQuickAddBusy(true);
+    const opId = newOperationId();
+    try {
+      const added = await BrowserService.AddBrowserManually(opId);
+      notifySuccess(`已添加浏览器：${added.name}`, { operationId: opId });
+      recordOperationFeedback(opId, true, `已添加浏览器：${added.name}`, "浏览器内核", "browser.add_manual");
+      await refresh();
+      return added;
+    } catch (err) {
+      const message = errText(err);
+      if (message !== PICKER_CANCELLED) {
+        notifyError(`添加浏览器内核失败：${message}`, { operationId: opId, important: true });
+        recordOperationFeedback(opId, false, `添加浏览器内核失败：${message}`, "浏览器内核", "browser.add_manual");
+      }
+      return null;
+    } finally {
+      setQuickAddBusy(false);
+    }
   };
 
   const handleFormSubmit = async (values: FormState) => {
@@ -166,6 +229,29 @@ export default function InstancesPage() {
     );
   };
 
+  const handleInlineProxyChange = async (inst: Instance, nodeId: string) => {
+    const clear = nodeId === "";
+    await runRowAction(
+      inst.id,
+      {
+        module: "代理",
+        action: "proxy.binding_set",
+        errorPrefix: clear ? `取消实例「${inst.name}」代理失败：` : `更新实例「${inst.name}」代理失败：`,
+        onFinally: async () => {
+          await refresh();
+        },
+      },
+      async (opId) => {
+        if (clear) {
+          await ProxyService.ClearBinding(opId, inst.id);
+          return `实例「${inst.name}」已取消代理`;
+        }
+        await ProxyService.SetBinding(opId, inst.id, nodeId);
+        return `实例「${inst.name}」的代理已更新（对新连接生效）`;
+      },
+    );
+  };
+
   const runAction = async (inst: Instance, kind: "start" | "stop") => {
     await runRowAction(
       inst.id,
@@ -229,28 +315,40 @@ export default function InstancesPage() {
       const skipped = plan.filter((p) => !p.run).map((p) => ({ name: p.name, reason: p.reason }));
       const items = plan.filter((p) => p.run);
       try {
-        for (let i = 0; i < items.length; i++) {
-          const item = items[i];
-          if (isRowActing(item.id)) {
-            skipped.push({ name: item.name, reason: "正在执行单行操作" });
-            continue;
+        let nextIndex = 0;
+        let doneCount = 0;
+        const worker = async () => {
+          while (nextIndex < items.length) {
+            const idx = nextIndex++;
+            const item = items[idx];
+            if (isRowActing(item.id)) {
+              skipped.push({ name: item.name, reason: "正在执行单行操作" });
+              doneCount += 1;
+              setBatchProgress({ verb, done: doneCount, total: items.length, current: item.name });
+              continue;
+            }
+            setBatchProgress({ verb, done: doneCount, total: items.length, current: item.name });
+            const opId = newOperationId();
+            try {
+              if (action === "start") await InstanceService.StartInstance(opId, item.id);
+              else if (action === "stop") await InstanceService.StopInstance(opId, item.id);
+              else await InstanceService.DeleteInstance(opId, item.id);
+              okNames.push(item.name);
+              const doneMsg = action === "delete" ? `实例已删除（实例文件保留）：${item.name}` : `实例已${verb}：${item.name}`;
+              recordOperationFeedback(opId, true, doneMsg, "浏览器实例", BATCH_OP_ACTION[action]);
+            } catch (err) {
+              const message = errText(err);
+              failed.push({ name: item.name, reason: message });
+              failedIds.push(item.id);
+              recordOperationFeedback(opId, false, `${verb}实例失败：${message}`, "浏览器实例", BATCH_OP_ACTION[action]);
+            } finally {
+              doneCount += 1;
+              setBatchProgress({ verb, done: doneCount, total: items.length, current: item.name });
+            }
           }
-          setBatchProgress({ verb, done: i, total: items.length, current: item.name });
-          const opId = newOperationId();
-          try {
-            if (action === "start") await InstanceService.StartInstance(opId, item.id);
-            else if (action === "stop") await InstanceService.StopInstance(opId, item.id);
-            else await InstanceService.DeleteInstance(opId, item.id);
-            okNames.push(item.name);
-            const doneMsg = action === "delete" ? `实例已删除（实例文件保留）：${item.name}` : `实例已${verb}：${item.name}`;
-            recordOperationFeedback(opId, true, doneMsg, "浏览器实例", BATCH_OP_ACTION[action]);
-          } catch (err) {
-            const message = errText(err);
-            failed.push({ name: item.name, reason: message });
-            failedIds.push(item.id);
-            recordOperationFeedback(opId, false, `${verb}实例失败：${message}`, "浏览器实例", BATCH_OP_ACTION[action]);
-          }
-        }
+        };
+        const poolSize = Math.min(BATCH_CONCURRENCY, items.length);
+        await Promise.all(Array.from({ length: poolSize }, () => worker()));
         await refreshInstances();
         setSelectedIds(new Set(failedIds));
         notifyBatchResult(`批量${verb}完成`, okNames, skipped, failed, {
@@ -330,7 +428,36 @@ export default function InstancesPage() {
     });
   };
 
-  const allSelected = displayInstances.length > 0 && displayInstances.every((i) => selectedIds.has(i.id));
+  const handleToggleSelected = (id: string, checked: boolean) => {
+    lastSelectedIdRef.current = id;
+    setSelectedIds((p) => toggleSet(p, id, checked));
+  };
+
+  const handleRangeSelect = (id: string, checked: boolean) => {
+    const anchor = lastSelectedIdRef.current;
+    const ids = filteredInstances.map((i) => i.id);
+    const toIdx = ids.indexOf(id);
+    const fromIdx = anchor ? ids.indexOf(anchor) : -1;
+    if (toIdx === -1 || fromIdx === -1) {
+      handleToggleSelected(id, checked);
+      return;
+    }
+    const [start, end] = fromIdx <= toIdx ? [fromIdx, toIdx] : [toIdx, fromIdx];
+    lastSelectedIdRef.current = id;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (let i = start; i <= end; i++) {
+        const curId = ids[i];
+        if (actingIds.has(curId)) continue;
+        if (checked) next.add(curId);
+        else next.delete(curId);
+      }
+      return next;
+    });
+  };
+
+  const selectableInstances = filteredInstances.filter((i) => !actingIds.has(i.id));
+  const allSelected = selectableInstances.length > 0 && selectableInstances.every((i) => selectedIds.has(i.id));
   const selectionSummary = summarizeBatchSelection(displayInstances, selectedIds);
   const closeBatchCreate = () => { if (!isPageLocked() && !batchCreateBusy) setBatchCreate(null); };
 
@@ -341,6 +468,10 @@ export default function InstancesPage() {
         selectionSummary={selectionSummary}
         batchProgress={batchProgress}
         pollPaused={pollPaused}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        statusFilter={statusFilter}
+        onStatusFilterChange={setStatusFilter}
         onCreate={openCreate}
         onOpenBatchCreate={() => {
           setBatchCreate({ prefix: "", count: "1", browserId: "" });
@@ -378,7 +509,7 @@ export default function InstancesPage() {
 
       <InstanceTable
         instances={instances}
-        displayInstances={displayInstances}
+        displayInstances={filteredInstances}
         loading={loading}
         instancesError={instancesError}
         onRetryLoad={() => void load()}
@@ -388,8 +519,31 @@ export default function InstancesPage() {
         browsersLoaded={browsersLoaded}
         actingIds={actingIds}
         proxyBindings={proxyBindings}
-        onToggleSelected={(id, checked) => setSelectedIds((p) => toggleSet(p, id, checked))}
-        onToggleSelectAll={(checked) => setSelectedIds(checked ? new Set(displayInstances.map((i) => i.id)) : new Set())}
+        proxyNodes={proxyNodes}
+        proxyTestResults={proxyTestResults}
+        hasActiveFilter={hasActiveFilter}
+        onClearFilter={() => {
+          setSearchQuery("");
+          setStatusFilter("all");
+        }}
+        onToggleSelected={handleToggleSelected}
+        onRangeSelect={handleRangeSelect}
+        onToggleSelectAll={(checked) => {
+          if (checked) {
+            setSelectedIds((prev) => {
+              const next = new Set(prev);
+              for (const inst of selectableInstances) next.add(inst.id);
+              return next;
+            });
+          } else {
+            setSelectedIds((prev) => {
+              const next = new Set(prev);
+              for (const inst of selectableInstances) next.delete(inst.id);
+              return next;
+            });
+          }
+        }}
+        onChangeProxy={handleInlineProxyChange}
         onRunAction={runAction}
         onEdit={openEdit}
         onDelete={(inst) => setPendingDelete({ instance: inst, withProfile: false })}
@@ -404,15 +558,18 @@ export default function InstancesPage() {
           browsersError={browsersError}
           proxyNodes={proxyNodes}
           proxyBindings={proxyBindings}
+          proxyTestResults={proxyTestResults}
           busy={busy}
+          quickAddBusy={quickAddBusy}
           pickerBusy={picker.pickerBusy}
           profileNote={picker.profileNote}
           appliedProfileName={picker.appliedProfileName}
           onAppliedProfileName={() => picker.setAppliedProfileName(null)}
           onOpenProfilePicker={(cur) => void picker.openProfilePicker(cur)}
           onClearProfileNote={() => picker.setProfileNote(null)}
+          onQuickAddKernel={handleQuickAddKernel}
           onNavigate={(page) => {
-            if (isPageLocked()) return;
+            if (isPageLocked() || quickAddBusy) return;
             setFormOpen(false);
             setEditing(null);
             setPage(page);

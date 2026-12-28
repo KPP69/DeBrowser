@@ -128,10 +128,14 @@ test("App close confirmation: ack, cancel, Escape, and single-emit confirm flow"
       "取消 must not emit app:confirm-close",
     );
 
-    // 4. Re-open and press Escape -> closes without emitting app:confirm-close.
-    dispatchBackendEvent(AppEvents.CloseRequested);
+    // 4. Re-open with { seq, runningCount } payload -> shows runningCount, echoes numeric seq, and Escape dismisses.
+    dispatchBackendEvent(AppEvents.CloseRequested, { seq: 5, runningCount: 3 });
     await flush(2);
-    assert.ok(container.querySelector('[role="dialog"]'), "dialog should re-open on second close request");
+    const secondDialog = container.querySelector('[role="dialog"]');
+    assert.ok(secondDialog, "dialog should re-open on second close request");
+    assert.ok(secondDialog.textContent?.includes("当前有 3 个浏览器实例正在运行"), "dialog should display runningCount");
+    const ackAfterObj = emittedEventPayloads.filter((e) => e.name === AppEvents.ClosePromptAck);
+    assert.equal(ackAfterObj[ackAfterObj.length - 1]?.data, 5, "app:close-prompt-ack must echo numeric seq from object payload");
     act(() => {
       document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });

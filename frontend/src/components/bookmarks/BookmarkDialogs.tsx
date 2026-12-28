@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { InstanceService } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
+import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import { Modal, ModalFooter } from "../Modal";
-import { SegmentedControl, type SegmentedOption } from "../ui";
+import { LoadingState, SegmentedControl, type SegmentedOption } from "../ui";
 import { errText } from "../../lib/errors";
 import { inputCls } from "../../lib/uiStyles";
 
@@ -67,7 +69,7 @@ function BookmarkFormModal(props: {
       <div className="mt-3 flex flex-col gap-3">
         <label className="flex flex-col gap-1 text-sm">
           名称
-          <input className={inputCls} value={name} disabled={props.busy} onChange={(e) => setName(e.target.value)} placeholder={props.namePlaceholder} />
+          <input data-autofocus className={inputCls} value={name} disabled={props.busy} onChange={(e) => setName(e.target.value)} placeholder={props.namePlaceholder} />
         </label>
         {props.isBookmark && (
           <label className="flex flex-col gap-1 text-sm">
@@ -146,5 +148,114 @@ export function EditBookmarkDialog(props: {
       onClose={props.onClose}
       onValidSubmit={(fields) => props.onSubmit({ id: props.node.id, ...fields })}
     />
+  );
+}
+
+export function ImportFromInstanceDialog(props: {
+  busy: boolean;
+  onClose: () => void;
+  onSubmit: (instanceId: string) => Promise<void>;
+}) {
+  const [instances, setInstances] = useState<Instance[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedId, setSelectedId] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    InstanceService.ListInstances()
+      .then((list) => {
+        if (cancelled) return;
+        const arr = list ?? [];
+        setInstances(arr);
+        const firstStopped = arr.find((i) => i.status === "stopped");
+        if (firstStopped) setSelectedId(firstStopped.id);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setError(`加载实例列表失败：${errText(e)}`);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleClose = () => {
+    if (!props.busy) props.onClose();
+  };
+
+  const submit = async () => {
+    if (props.busy) return;
+    if (!selectedId) {
+      setError("请选择一个已关闭的实例。");
+      return;
+    }
+    setError(null);
+    try {
+      await props.onSubmit(selectedId);
+    } catch (e) {
+      setError(errText(e));
+    }
+  };
+
+  const stoppedInstances = instances.filter((i) => i.status === "stopped");
+
+  return (
+    <Modal
+      open
+      title="从实例导入书签"
+      busy={props.busy}
+      onClose={handleClose}
+      onSubmit={() => void submit()}
+      footer={
+        <ModalFooter
+          busy={props.busy}
+          cancelDisabled={props.busy}
+          submitDisabled={props.busy || loading || !selectedId}
+          submitLabel="开始导入"
+          onCancel={handleClose}
+          onSubmit={() => void submit()}
+        />
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <p className="text-xs leading-relaxed text-(--text-dim)">
+          从已关闭浏览器实例的书签栏与其他书签中提取有效书签到资源库，同级重复项将自动跳过，不会修改原实例文件。
+        </p>
+        {loading ? (
+          <LoadingState label="正在加载实例列表…" />
+        ) : instances.length === 0 ? (
+          <p className="text-sm text-(--text-faint)">尚无浏览器实例，请先在「浏览器实例」页面创建实例。</p>
+        ) : (
+          <label className="flex flex-col gap-1 text-sm">
+            来源实例
+            <select
+              data-autofocus
+              className={inputCls}
+              value={selectedId}
+              disabled={props.busy || stoppedInstances.length === 0}
+              onChange={(e) => {
+                setSelectedId(e.target.value);
+                setError(null);
+              }}
+            >
+              {stoppedInstances.length === 0 ? (
+                <option value="">暂无已关闭的实例（请先关闭目标浏览器）</option>
+              ) : (
+                instances.map((inst) => {
+                  const isStopped = inst.status === "stopped";
+                  return (
+                    <option key={inst.id} value={inst.id} disabled={!isStopped}>
+                      {inst.name}{isStopped ? "" : "（运行中，请先关闭）"}
+                    </option>
+                  );
+                })
+              )}
+            </select>
+          </label>
+        )}
+        {error && <p className="text-sm text-(--danger)">{error}</p>}
+      </div>
+    </Modal>
   );
 }

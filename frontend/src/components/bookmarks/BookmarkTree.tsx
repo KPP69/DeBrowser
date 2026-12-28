@@ -1,5 +1,6 @@
-// 书签资源库树：行渲染、行内按钮（折叠/编辑）、勾选与拖拽。
+// 书签资源库树：行渲染、行内按钮（折叠/编辑）、勾选与带位置提示的拖拽。
 // 只收 props，不调用任何 Service；行数据与折叠/选择状态由页面持有。
+import { useState } from "react";
 import { Bookmark, ChevronDown, ChevronRight, Folder } from "lucide-react";
 import type { VisibleRow } from "../../pages/bookmarksLogic";
 
@@ -16,7 +17,6 @@ export interface BookmarkTreeProps {
   rows: VisibleRow[];
   selected: ReadonlySet<string>;
   collapsed: ReadonlySet<string>;
-  editMode: boolean;
   busy: boolean;
   onToggleSelect: (id: string) => void;
   onToggleCollapse: (id: string) => void;
@@ -30,7 +30,6 @@ export default function BookmarkTree({
   rows,
   selected,
   collapsed,
-  editMode,
   busy,
   onToggleSelect,
   onToggleCollapse,
@@ -39,6 +38,8 @@ export default function BookmarkTree({
   onDragEnd,
   onDrop,
 }: BookmarkTreeProps) {
+  const [dropIndicator, setDropIndicator] = useState<{ id: string; position: BookmarkDropPosition } | null>(null);
+
   return (
     <>
       {rows.map((row) => (
@@ -47,49 +48,87 @@ export default function BookmarkTree({
           row={row}
           checked={selected.has(row.node.id)}
           collapsed={collapsed.has(row.node.id)}
-          editMode={editMode}
           busy={busy}
+          dropPosition={dropIndicator?.id === row.node.id ? dropIndicator.position : null}
           onToggleSelect={() => onToggleSelect(row.node.id)}
           onToggleCollapse={() => onToggleCollapse(row.node.id)}
           onEdit={() => onEdit(row.node.id)}
           onDragStart={() => onDragStart(row.node.id)}
-          onDragEnd={onDragEnd}
-          onDrop={(pos) => onDrop(row.node, pos)}
+          onDragEnd={() => {
+            setDropIndicator(null);
+            onDragEnd?.();
+          }}
+          onDragHover={(pos) => {
+            setDropIndicator((cur) => (cur?.id === row.node.id && cur.position === pos ? cur : { id: row.node.id, position: pos }));
+          }}
+          onDragLeaveRow={() => {
+            setDropIndicator((cur) => (cur?.id === row.node.id ? null : cur));
+          }}
+          onDrop={(pos) => {
+            setDropIndicator(null);
+            onDrop(row.node, pos);
+          }}
         />
       ))}
     </>
   );
 }
 
+function resolveDropPosition(isFolder: boolean, clientY: number, rect: DOMRect): BookmarkDropPosition {
+  const height = rect.height || 1;
+  const ratio = (clientY - rect.top) / height;
+  if (isFolder && ratio > 0.3 && ratio < 0.7) return "into";
+  return ratio <= 0.5 ? "before" : "after";
+}
+
 function LibraryRow(props: {
   row: VisibleRow;
   checked: boolean;
   collapsed: boolean;
-  editMode: boolean;
   busy: boolean;
+  dropPosition: BookmarkDropPosition | null;
   onToggleSelect: () => void;
   onToggleCollapse: () => void;
   onEdit: () => void;
   onDragStart: () => void;
   onDragEnd?: () => void;
-  onDrop: (pos: "before" | "into" | "after") => void;
+  onDragHover: (pos: BookmarkDropPosition) => void;
+  onDragLeaveRow: () => void;
+  onDrop: (pos: BookmarkDropPosition) => void;
 }) {
-  const { row } = props;
+  const { row, dropPosition } = props;
   const node = row.node;
   const isFolder = node.kind === "folder";
+  const dropCls =
+    dropPosition === "into"
+      ? "bg-(--accent-soft) ring-1 ring-(--accent)"
+      : dropPosition === "before"
+        ? "shadow-[inset_0_2px_0_0_var(--accent)]"
+        : dropPosition === "after"
+          ? "shadow-[inset_0_-2px_0_0_var(--accent)]"
+          : "";
+
   return (
     <div
-      className="flex items-center gap-1.5 rounded-md px-1.5 py-1 text-sm hover:bg-(--hover-bg)"
+      className={`group flex items-center gap-1.5 rounded-md px-1.5 py-1 text-sm hover:bg-(--hover-bg) ${dropCls}`}
       style={{ paddingLeft: 6 + row.depth * 18 }}
       draggable={!props.busy}
       onDragStart={props.onDragStart}
       onDragEnd={props.onDragEnd}
-      onDragOver={(e) => e.preventDefault()}
+      onDragOver={(e) => {
+        e.preventDefault();
+        const pos = resolveDropPosition(isFolder, e.clientY, (e.currentTarget as HTMLDivElement).getBoundingClientRect());
+        props.onDragHover(pos);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          props.onDragLeaveRow();
+        }
+      }}
       onDrop={(e) => {
         e.preventDefault();
-        const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
-        const ratio = (e.clientY - rect.top) / rect.height;
-        props.onDrop(isFolder && ratio > 0.3 && ratio < 0.7 ? "into" : ratio <= 0.5 ? "before" : "after");
+        const pos = resolveDropPosition(isFolder, e.clientY, (e.currentTarget as HTMLDivElement).getBoundingClientRect());
+        props.onDrop(pos);
       }}
     >
       {isFolder ? (
@@ -121,16 +160,14 @@ function LibraryRow(props: {
         {node.name}
         {!isFolder && <span className="ml-2 truncate text-xs text-(--text-faint)">{node.url}</span>}
       </span>
-      {props.editMode && (
-        <button
-          type="button"
-          className="shrink-0 rounded px-1.5 py-0.5 text-xs text-(--accent) enabled:hover:bg-(--panel-bg) disabled:opacity-40 disabled:cursor-not-allowed"
-          disabled={props.busy}
-          onClick={props.onEdit}
-        >
-          编辑
-        </button>
-      )}
+      <button
+        type="button"
+        className="shrink-0 rounded px-1.5 py-0.5 text-xs text-(--accent) opacity-70 transition group-hover:opacity-100 focus:opacity-100 enabled:hover:bg-(--panel-bg) disabled:cursor-not-allowed disabled:opacity-40"
+        disabled={props.busy}
+        onClick={props.onEdit}
+      >
+        编辑
+      </button>
     </div>
   );
 }

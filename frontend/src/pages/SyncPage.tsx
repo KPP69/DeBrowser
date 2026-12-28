@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AppWindow, Pause, Play, RotateCcw, Square } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppWindow, CheckSquare, Pause, Play, RotateCcw, Square } from "lucide-react";
 import { SyncService, type SyncCandidate, type SyncMonitor, type SyncStateView } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { runOperation } from "../lib/operations";
 import { errText } from "../lib/errors";
 import { createSeqGuard } from "../lib/seqGuard";
-import { notifyError } from "../stores/useNotificationStore";
+import { notifyError, notifyWarning } from "../stores/useNotificationStore";
 import { useAppStore } from "../stores/useAppStore";
 import { AppEvents, subscribeEvent } from "../lib/events";
 import { usePageRefresh } from "../hooks/usePageRefresh";
@@ -38,6 +38,7 @@ export default function SyncPage() {
   const [state, setState] = useState<SyncStateView | null>(null);
   const [monitors, setMonitors] = useState<SyncMonitor[]>([]);
   const [monitorId, setMonitorId] = useState(0);
+  const [autoArrange, setAutoArrange] = useState(true);
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -63,6 +64,11 @@ export default function SyncPage() {
   const sessionActive = state !== null && phaseCode !== "stopped";
   const controls = phaseControls(phaseCode);
   const primaryMeta = syncPrimaryToggleMeta(phaseCode, starting);
+
+  const sortedCandidates = useMemo(() => {
+    const rank = (c: SyncCandidate) => (c.cdpAvailable ? 0 : c.running ? 1 : 2);
+    return [...candidates].sort((a, b) => rank(a) - rank(b));
+  }, [candidates]);
 
   const refresh = useCallback(async () => {
     const seq = refreshGuard.next();
@@ -178,9 +184,42 @@ export default function SyncPage() {
     setSelection({ ...cur, followerIds: checked ? [...cur.followerIds, id] : cur.followerIds.filter((f) => f !== id) });
   };
 
+  const eligibleFollowerIds = useMemo(
+    () => sortedCandidates.filter((c) => c.cdpAvailable && c.instanceId !== selection.masterId).map((c) => c.instanceId),
+    [sortedCandidates, selection.masterId],
+  );
+  const allFollowersSelected =
+    eligibleFollowerIds.length > 0 && eligibleFollowerIds.every((id) => selection.followerIds.includes(id));
+
+  const toggleAllFollowers = () => {
+    const cur = selectionRef.current;
+    if (allFollowersSelected) {
+      setSelection({ ...cur, followerIds: [] });
+    } else {
+      setSelection({ ...cur, followerIds: [...eligibleFollowerIds] });
+    }
+  };
+
   const arrangeIds = [...(selection.masterId ? [selection.masterId] : []), ...selection.followerIds];
   const hasValidMonitor = monitors.length > 0 && monitors.some((m) => m.id === monitorId);
   const hasSavedPlacements = Boolean(state?.hasSavedPlacements);
+
+  const handleStartSync = () => {
+    void run(
+      "start",
+      async (op) => {
+        if (autoArrange && hasValidMonitor && arrangeIds.length > 0) {
+          try {
+            await SyncService.ArrangeSyncWindows(op, arrangeIds, monitorId);
+          } catch (err) {
+            notifyWarning(`自动排列窗口失败，将继续开始同步：${errText(err)}`);
+          }
+        }
+        await SyncService.StartSync(op, selection.masterId, selection.followerIds);
+      },
+      "同步已开始",
+    );
+  };
 
   return (
     <PageShell variant="standard">
@@ -191,7 +230,7 @@ export default function SyncPage() {
               variant="primary"
               size="md"
               disabled={busy || !controls.start || !canStart(selection)}
-              onClick={() => void run("start", (op) => SyncService.StartSync(op, selection.masterId, selection.followerIds), "同步已开始")}
+              onClick={handleStartSync}
             >
               <Play size={14} /> {primaryMeta.label}
             </Button>
@@ -243,6 +282,28 @@ export default function SyncPage() {
           >
             <RotateCcw size={14} /> 恢复窗口
           </Button>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoArrange}
+            disabled={sessionActive || starting || busy}
+            onClick={() => setAutoArrange((v) => !v)}
+            className="inline-flex h-9 items-center gap-2 rounded-md border border-(--border) bg-(--panel-bg) px-2.5 text-xs text-(--text-main) transition enabled:hover:bg-(--hover-bg) disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                autoArrange ? "bg-(--accent)" : "bg-(--border-strong)"
+              }`}
+            >
+              <span
+                className={`inline-block h-3 w-3 rounded-full bg-(--panel-bg) transition-transform ${
+                  autoArrange ? "translate-x-3.5" : "translate-x-0.5"
+                }`}
+              />
+            </span>
+            <span>开始时自动排列窗口</span>
+          </button>
         </div>
         <div className="flex shrink-0 flex-nowrap items-center gap-2">
           <select
@@ -289,7 +350,18 @@ export default function SyncPage() {
         <SurfaceCard>
           <div className="mb-3 flex items-center justify-between gap-2">
             <h2 className="text-sm font-medium text-(--text-main)">同步控制</h2>
-            <StatusBadge live tone={syncPhaseTone(phaseCode, starting)} label={starting ? "启动中" : (state?.phase ?? "已停止")} />
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={sessionActive || starting || busy || eligibleFollowerIds.length === 0}
+                onClick={toggleAllFollowers}
+              >
+                <CheckSquare size={13} />
+                {allFollowersSelected ? "取消全选跟随" : "全选跟随"}
+              </Button>
+              <StatusBadge live tone={syncPhaseTone(phaseCode, starting)} label={starting ? "启动中" : (state?.phase ?? "已停止")} />
+            </div>
           </div>
           <table className="w-full text-sm">
             <thead>
@@ -302,7 +374,7 @@ export default function SyncPage() {
               </tr>
             </thead>
             <tbody>
-              {candidates.map((c) => {
+              {sortedCandidates.map((c) => {
                 const participant = state?.participants?.find((p) => p.instanceId === c.instanceId);
                 const statusText = participant
                   ? participant.status + (participant.reason ? `（${participant.reason}）` : "")
@@ -340,7 +412,7 @@ export default function SyncPage() {
                   </tr>
                 );
               })}
-              {candidates.length === 0 && state !== null && (
+              {sortedCandidates.length === 0 && state !== null && (
                 <tr>
                   <td colSpan={5} className="py-3 text-(--text-faint)">尚无浏览器实例。请先在「浏览器实例」中创建并启动实例。</td>
                 </tr>
@@ -353,8 +425,8 @@ export default function SyncPage() {
         <SurfaceCard className="text-sm leading-relaxed text-(--text-dim)">
           <h2 className="mb-2 text-sm font-medium text-(--text-main)">使用说明</h2>
           <ul className="list-disc space-y-1 pl-5">
-            <li>选一个主控，勾选跟随实例</li>
-            <li>先点「排列窗口」，后点「开始同步」</li>
+            <li>选一个主控，勾选跟随实例（可一键「全选跟随」）</li>
+            <li>默认开启「开始时自动排列窗口」，点击「开始同步」即可自动平铺并启动同步</li>
             <li>同步期间窗口重叠，同步暂停，再点「排列窗口」即可恢复</li>
           </ul>
         </SurfaceCard>

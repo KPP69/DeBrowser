@@ -347,8 +347,8 @@ test("D6-P2-2, D6-P2-4, D6-P2-11: ProxyNodePicker shows 已失效节点, preserv
 
     // Open dropdown popover inside Modal.
     act(() => trigger.click());
-    assert.ok(container.textContent?.includes("HK-01"), "dropdown must open");
-    assert.ok(container.textContent?.includes("当前节点已失效"), "dropdown must explain invalid binding");
+    assert.ok(document.body.textContent?.includes("HK-01"), "dropdown must open");
+    assert.ok(document.body.textContent?.includes("当前节点已失效"), "dropdown must explain invalid binding");
 
     // P2-2: Tab from outside MUST still trap focus inside parent Modal while popover is open.
     outsideBtn.focus();
@@ -364,7 +364,7 @@ test("D6-P2-2, D6-P2-4, D6-P2-11: ProxyNodePicker shows 已失效节点, preserv
       backdrop.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }));
     });
     assert.equal(modalClosed, 0, "backdrop mousedown while ProxyNodePicker is open must not close parent Modal");
-    assert.equal(container.textContent?.includes("HK-01"), false, "backdrop mousedown must close ProxyNodePicker");
+    assert.equal(document.body.textContent?.includes("HK-01"), false, "backdrop mousedown must close ProxyNodePicker");
   } finally {
     unmount(root, container);
     outsideBtn.remove();

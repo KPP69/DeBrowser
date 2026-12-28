@@ -124,6 +124,15 @@ export interface DataView {
 }
 
 /**
+ * ImportBookmarksResult reports how many items were imported from an instance into the library.
+ */
+export interface ImportBookmarksResult {
+    "addedBookmarks": number;
+    "addedFolders": number;
+    "skippedBookmarks": number;
+}
+
+/**
  * NodeTestResultView reports a single node's on-demand connectivity test result.
  */
 export interface NodeTestResultView {

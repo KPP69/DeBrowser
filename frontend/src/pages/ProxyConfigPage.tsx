@@ -5,7 +5,6 @@ import {
   ProxyService,
   type BindingView,
   type CoreStatusView,
-  type NodeTestResultView,
   type NodeView,
   type SourceView,
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
@@ -13,6 +12,7 @@ import type { Instance } from "../../bindings/github.com/KPP69/DeBrowser/interna
 import { notifyError, notifyWarning } from "../stores/useNotificationStore";
 import { runOperation } from "../lib/operations";
 import { useAppStore } from "../stores/useAppStore";
+import { useProxyLatencyStore } from "../stores/useProxyLatencyStore";
 import { AppEvents, subscribeEvent } from "../lib/events";
 import { useExclusiveAction } from "../hooks/useAsyncAction";
 import { usePageRefresh } from "../hooks/usePageRefresh";
@@ -46,7 +46,11 @@ export default function ProxyConfigPage() {
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [confirmDeleteSource, setConfirmDeleteSource] = useState<SourceView | null>(null);
-  const [testResults, setTestResults] = useState<Record<string, NodeTestResultView>>({});
+  const testResults = useProxyLatencyStore((state) => state.results);
+  const mergeTestResults = useProxyLatencyStore((state) => state.mergeResults);
+  const pruneTestResults = useProxyLatencyStore((state) => state.pruneStale);
+  const [refreshingSourceIds, setRefreshingSourceIds] = useState<Set<string>>(() => new Set());
+  const refreshingIdsRef = useRef<Set<string>>(new Set());
   const loadedRef = useRef(false);
   const lastStatusRef = useRef("");
   const reloadGuard = useRef(createSeqGuard()).current;
@@ -77,15 +81,7 @@ export default function ProxyConfigPage() {
       nodesRef.current = nextNodes;
       setSources(srcs ?? []);
       setNodes(nextNodes);
-      setTestResults((prev) => {
-        const filtered: Record<string, NodeTestResultView> = {};
-        let changed = false;
-        for (const [id, r] of Object.entries(prev)) {
-          if (liveIds.has(id)) filtered[id] = r;
-          else changed = true;
-        }
-        return changed ? filtered : prev;
-      });
+      pruneTestResults(liveIds);
       setBindings(bds ?? []);
       setInstances(insts ?? []);
       loadedRef.current = true;
@@ -101,7 +97,7 @@ export default function ProxyConfigPage() {
     } finally {
       if (reloadGuard.isCurrent(seq)) setLoading(false);
     }
-  }, [reloadGuard, statusGuard]);
+  }, [reloadGuard, statusGuard, pruneTestResults]);
 
   const reloadWithNotify = useCallback(() => {
     void reload().then((msg) => { if (msg) notifyError(`加载代理配置失败：${msg}`); });
@@ -165,24 +161,56 @@ export default function ProxyConfigPage() {
     const seq = testGuard.next();
     await action.run(
       "test",
-      { module: "代理", action: "proxy.node_test", errorPrefix: "测速失败：", important: true },
+      {
+        module: "代理",
+        action: "proxy.node_test",
+        errorPrefix: "测速失败：",
+        important: true,
+        onFinally: async () => {
+          await reloadStatus();
+        },
+      },
       async (opId) => {
+        if (!status?.running) {
+          await ProxyService.StartCore(opId);
+        }
         const results = (await ProxyService.TestNodes(opId, nodeIds)) ?? [];
         if (!testGuard.isCurrent(seq)) return;
         const liveIds = new Set(nodesRef.current.map((n) => n.id));
-        const validEntries = results.filter((r) => liveIds.has(r.nodeId)).map((r) => [r.nodeId, r] as const);
-        setTestResults((prev) => ({ ...prev, ...Object.fromEntries(validEntries) }));
+        mergeTestResults(results, liveIds);
         return `测速完成：${results.filter((r) => r.ok).length}/${nodeIds.length} 个节点可用`;
       },
     );
   };
 
   const updateSource = (src: SourceView) => {
-    if (src.kind === "subscription") {
-      void run(`refresh-${src.id}`, "proxy.source_refresh", `订阅「${src.name}」已更新`, async (opId) => { await ProxyService.RefreshSource(opId, src.id); }, `更新订阅「${src.name}」失败：`, undefined, true);
-    } else {
-      void run(`refresh-${src.id}`, "proxy.source_reimport", `本地配置「${src.name}」已更新`, async (opId) => { await ProxyService.ReimportFileSource(opId, src.id); }, `更新本地配置「${src.name}」失败：`, PICKER_CANCELLED, true);
+    if (hasCoreBusy()) {
+      notifyWarning("代理核心正在切换状态，请稍后再试", { important: true });
+      return;
     }
+    if (refreshingIdsRef.current.has(src.id)) return;
+    refreshingIdsRef.current.add(src.id);
+    setRefreshingSourceIds(new Set(refreshingIdsRef.current));
+    const isSub = src.kind === "subscription";
+    void runOperation(
+      {
+        module: "代理",
+        action: isSub ? "proxy.source_refresh" : "proxy.source_reimport",
+        successMessage: isSub ? `订阅「${src.name}」已更新` : `本地配置「${src.name}」已更新`,
+        errorPrefix: isSub ? `更新订阅「${src.name}」失败：` : `更新本地配置「${src.name}」失败：`,
+        ignoreError: isSub ? undefined : PICKER_CANCELLED,
+        important: true,
+        onFinally: async () => {
+          refreshingIdsRef.current.delete(src.id);
+          setRefreshingSourceIds(new Set(refreshingIdsRef.current));
+          await reload();
+        },
+      },
+      async (opId) => {
+        if (isSub) await ProxyService.RefreshSource(opId, src.id);
+        else await ProxyService.ReimportFileSource(opId, src.id);
+      },
+    );
   };
 
   const toggleCore = () => {
@@ -349,6 +377,7 @@ export default function ProxyConfigPage() {
         open={sourcesOpen}
         sources={sources}
         disabled={busy !== null}
+        refreshingSourceIds={refreshingSourceIds}
         onClose={() => setSourcesOpen(false)}
         onAdd={() => setAddOpen(true)}
         onRefresh={updateSource}

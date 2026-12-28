@@ -46,6 +46,7 @@ export default function App() {
 
   // 主窗口关闭二次确认弹窗状态（拦截右上角关闭按钮，防止误关）。
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const [closeRunningCount, setCloseRunningCount] = useState<number | null>(null);
   const [closing, setClosing] = useState(false);
   const [slowShutdown, setSlowShutdown] = useState(false);
   const closingRef = useRef(false);
@@ -166,10 +167,20 @@ export default function App() {
         setStatus(data);
       }
     });
-    // 订阅后端主窗口关闭请求，携带序号回执弹窗已打开，并通知后端前端已就绪。
-    const cancelCloseRequest = subscribeEvent(AppEvents.CloseRequested, (seq) => {
+    // 订阅后端主窗口关闭请求，兼容数字序号或 { seq, runningCount } 载荷，携带数字序号回执弹窗已打开。
+    const cancelCloseRequest = subscribeEvent(AppEvents.CloseRequested, (payload) => {
+      let seq = 0;
+      let runningCount: number | null = null;
+      if (typeof payload === "number") {
+        seq = payload;
+      } else if (payload && typeof payload === "object") {
+        const obj = payload as { seq?: unknown; runningCount?: unknown };
+        if (typeof obj.seq === "number") seq = obj.seq;
+        if (typeof obj.runningCount === "number") runningCount = obj.runningCount;
+      }
+      setCloseRunningCount(runningCount);
       setCloseConfirmOpen(true);
-      void emitEvent(AppEvents.ClosePromptAck, seq ?? 0);
+      void emitEvent(AppEvents.ClosePromptAck, seq);
     });
     void emitEvent(AppEvents.FrontendReady);
     return () => {
@@ -218,7 +229,13 @@ export default function App() {
         open={closeConfirmOpen}
         title="确认退出"
         impact="确认退出 DeBrowser 吗？"
-        note={slowShutdown ? "正在等待后台服务安全退出…" : "退出后将关闭主程序、所有运行中的浏览器实例、窗口同步和代理服务。"}
+        note={
+          slowShutdown
+            ? "正在等待后台服务安全退出…"
+            : closeRunningCount && closeRunningCount > 0
+              ? `当前有 ${closeRunningCount} 个浏览器实例正在运行，退出后将关闭主程序、所有运行中的浏览器实例、窗口同步和代理服务。`
+              : "退出后将关闭主程序、所有运行中的浏览器实例、窗口同步和代理服务。"
+        }
         confirmLabel={closing ? "正在退出..." : "确认退出"}
         cancelLabel="取消"
         danger

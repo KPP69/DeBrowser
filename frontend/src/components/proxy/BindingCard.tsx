@@ -105,6 +105,7 @@ export default function BindingCard({
                         nodes={nodes}
                         value={binding?.nodeId ?? ""}
                         disabled={disabled}
+                        testResults={testResults}
                         onChange={(nodeId) => onChangeBinding(inst, nodeId)}
                         ariaLabel={`实例 ${inst.name} 的代理节点`}
                       />

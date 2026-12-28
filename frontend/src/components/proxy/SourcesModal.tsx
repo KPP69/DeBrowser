@@ -7,6 +7,7 @@ export interface SourcesModalProps {
   open: boolean;
   sources: SourceView[];
   disabled: boolean;
+  refreshingSourceIds?: ReadonlySet<string>;
   onClose: () => void;
   onAdd: () => void;
   onRefresh: (source: SourceView) => void;
@@ -17,6 +18,7 @@ export default function SourcesModal({
   open,
   sources,
   disabled,
+  refreshingSourceIds,
   onClose,
   onAdd,
   onRefresh,
@@ -54,31 +56,35 @@ export default function SourcesModal({
               <span>状态</span>
               <span>操作</span>
             </div>
-            {sources.map((src) => (
-              <div
-                key={src.id}
-                className="grid grid-cols-[minmax(0,1fr)_4.5rem_5rem_4.5rem_9.5rem] items-center gap-2 border-b border-(--border) px-3 py-2 text-center last:border-b-0"
-              >
-                <span className="truncate text-left text-sm font-medium" title={src.name}>
-                  {src.name}
-                </span>
-                <span className="text-sm tabular-nums">{src.nodeCount} 个</span>
-                <span className="text-sm">{src.kind === "subscription" ? "订阅" : "本地文件"}</span>
-                <span className={`text-sm ${src.nodeCount > 0 ? "text-(--ok)" : "text-(--danger)"}`}>
-                  {src.nodeCount > 0 ? "正常" : "无节点"}
-                </span>
-                <span className="flex items-center justify-center gap-1.5">
-                  <Button variant="secondary" size="sm" disabled={disabled} onClick={() => onRefresh(src)}>
-                    <RefreshCw size={13} />
-                    更新
-                  </Button>
-                  <Button variant="soft-danger" size="sm" disabled={disabled} onClick={() => onRequestDelete(src)}>
-                    <Trash2 size={13} />
-                    删除
-                  </Button>
-                </span>
-              </div>
-            ))}
+            {sources.map((src) => {
+              const refreshing = refreshingSourceIds?.has(src.id) ?? false;
+              const rowDisabled = disabled || refreshing;
+              return (
+                <div
+                  key={src.id}
+                  className="grid grid-cols-[minmax(0,1fr)_4.5rem_5rem_4.5rem_9.5rem] items-center gap-2 border-b border-(--border) px-3 py-2 text-center last:border-b-0"
+                >
+                  <span className="truncate text-left text-sm font-medium" title={src.name}>
+                    {src.name}
+                  </span>
+                  <span className="text-sm tabular-nums">{src.nodeCount} 个</span>
+                  <span className="text-sm">{src.kind === "subscription" ? "订阅" : "本地文件"}</span>
+                  <span className={`text-sm ${src.nodeCount > 0 ? "text-(--ok)" : "text-(--danger)"}`}>
+                    {src.nodeCount > 0 ? "正常" : "无节点"}
+                  </span>
+                  <span className="flex items-center justify-center gap-1.5">
+                    <Button variant="secondary" size="sm" loading={refreshing} disabled={rowDisabled} onClick={() => onRefresh(src)}>
+                      {!refreshing && <RefreshCw size={13} />}
+                      更新
+                    </Button>
+                    <Button variant="soft-danger" size="sm" disabled={rowDisabled} onClick={() => onRequestDelete(src)}>
+                      <Trash2 size={13} />
+                      删除
+                    </Button>
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

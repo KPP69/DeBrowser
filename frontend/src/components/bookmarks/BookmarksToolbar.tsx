@@ -1,16 +1,15 @@
-import { Pencil, Plus, Send } from "lucide-react";
+import { Download, Plus, Send } from "lucide-react";
 import type { SelectionScope } from "../../pages/bookmarksLogic";
 import { Button } from "../ui";
 import BookmarkDeleteBar from "./BookmarkDeleteBar";
 
 export interface BookmarksToolbarProps {
-  editMode: boolean;
   busy: boolean;
   selectedCount: number;
   scope: SelectionScope;
   deleteArmed: boolean;
   onNew: () => void;
-  onToggleEditMode: () => void;
+  onImportClick: () => void;
   onArmDelete: () => void;
   onConfirmDelete: () => void;
   onCancelDelete: () => void;
@@ -18,31 +17,24 @@ export interface BookmarksToolbarProps {
 }
 
 export default function BookmarksToolbar({
-  editMode,
   busy,
   selectedCount,
   scope,
   deleteArmed,
   onNew,
-  onToggleEditMode,
+  onImportClick,
   onArmDelete,
   onConfirmDelete,
   onCancelDelete,
   onSyncClick,
 }: BookmarksToolbarProps) {
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <Button variant="primary" size="md" disabled={busy} onClick={onNew}>
         <Plus size={14} /> 新建
       </Button>
-      <Button
-        variant={editMode ? "soft-accent" : "secondary"}
-        size="md"
-        aria-pressed={editMode}
-        disabled={busy}
-        onClick={onToggleEditMode}
-      >
-        <Pencil size={14} /> 编辑
+      <Button variant="secondary" size="md" disabled={busy} onClick={onImportClick}>
+        <Download size={14} /> 从实例导入
       </Button>
       <BookmarkDeleteBar
         selectedCount={selectedCount}

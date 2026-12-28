@@ -9,12 +9,12 @@ import { useExclusiveAction } from "../hooks/useAsyncAction";
 import { buildTree, descendantIds, folderOptions, searchVisibleIds, selectionScope, siblingIds, visibleRows } from "./bookmarksLogic";
 import SyncDialog from "./BookmarksPageSync";
 import BookmarkTree from "../components/bookmarks/BookmarkTree";
-import { CreateBookmarkDialog, EditBookmarkDialog } from "../components/bookmarks/BookmarkDialogs";
+import { CreateBookmarkDialog, EditBookmarkDialog, ImportFromInstanceDialog } from "../components/bookmarks/BookmarkDialogs";
 import BookmarksToolbar from "../components/bookmarks/BookmarksToolbar";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { ErrorState, LoadingState, PageShell, SurfaceCard } from "../components/ui";
 
-// 书签管理：独立维护资源库，通过同步弹窗向目标实例分发/搜索编辑删除。
+// 书签管理：独立维护资源库，支持从实例导入、直接拖拽与编辑，并通过同步弹窗向目标实例分发/搜索编辑删除。
 export default function BookmarksPage() {
   const [nodes, setNodes] = useState<BookmarkNode[]>([]);
   const [loading, setLoading] = useState(true);
@@ -22,8 +22,8 @@ export default function BookmarksPage() {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [libQuery, setLibQuery] = useState("");
-  const [editMode, setEditMode] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [editNode, setEditNode] = useState<BookmarkNode | null>(null);
   const [deleteArmed, setDeleteArmed] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
@@ -127,13 +127,12 @@ export default function BookmarksPage() {
   return (
     <PageShell variant="workspace">
       <BookmarksToolbar
-        editMode={editMode}
         busy={action.busy}
         selectedCount={selected.size}
         scope={scope}
         deleteArmed={deleteArmed}
         onNew={() => setCreateOpen(true)}
-        onToggleEditMode={() => setEditMode((v) => !v)}
+        onImportClick={() => setImportOpen(true)}
         onArmDelete={() => setDeleteArmed(true)}
         onConfirmDelete={() => void doDelete()}
         onCancelDelete={() => setDeleteArmed(false)}
@@ -159,14 +158,13 @@ export default function BookmarksPage() {
               />
             ) : rows.length === 0 ? (
               <p className="px-3 py-4 text-sm text-(--text-faint)">
-                {nodes.length === 0 ? "资源库为空，点击「新建」添加书签或文件夹。" : "没有匹配的书签。"}
+                {nodes.length === 0 ? "资源库为空，点击「新建」或「从实例导入」添加书签。" : "没有匹配的书签。"}
               </p>
             ) : (
               <BookmarkTree
                 rows={rows}
                 selected={selected}
                 collapsed={collapsed}
-                editMode={editMode}
                 busy={action.busy}
                 onToggleSelect={(id) => { setDeleteArmed(false); setSelected((p) => toggleSet(p, id)); }}
                 onToggleCollapse={(id) => setCollapsed((p) => toggleSet(p, id))}
@@ -191,6 +189,25 @@ export default function BookmarksPage() {
               setCreateOpen(false);
               await reload();
               return input.kind === "folder" ? "文件夹已创建" : "书签已创建";
+            });
+          }}
+        />
+      )}
+
+      {importOpen && (
+        <ImportFromInstanceDialog
+          busy={action.busy}
+          onClose={() => setImportOpen(false)}
+          onSubmit={async (instanceId) => {
+            await runModal("import", "从实例导入书签", async (opId) => {
+              const res = await BookmarkService.ImportFromInstance(opId, instanceId);
+              setImportOpen(false);
+              await reload();
+              const parts: string[] = [];
+              if (res.addedBookmarks > 0) parts.push(`新增 ${res.addedBookmarks} 条书签`);
+              if (res.addedFolders > 0) parts.push(`新增 ${res.addedFolders} 个文件夹`);
+              if (res.skippedBookmarks > 0) parts.push(`跳过 ${res.skippedBookmarks} 条重复或无效项`);
+              return parts.length > 0 ? `导入完成：${parts.join("，")}` : "该实例中未找到可导入的新书签";
             });
           }}
         />

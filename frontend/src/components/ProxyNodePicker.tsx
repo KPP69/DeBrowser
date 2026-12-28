@@ -1,23 +1,25 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, Search } from "lucide-react";
-import type { NodeView } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
+import type { NodeTestResultView, NodeView } from "../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { isImeComposing } from "../lib/ime";
 import { useTopLayer } from "./Modal";
 
-const MENU_WIDTH = 256;
+const MENU_WIDTH = 272;
 const MENU_MAX_HEIGHT = 336;
 const MENU_GAP = 4;
 const VIEWPORT_MARGIN = 8;
 
 // 代理节点选择器：代理配置页与浏览器实例页共用的同一个组件。
-// 菜单使用 fixed 浮层定位，避免被外层滚动容器裁切，同时保留
-// useTopLayer(open, "popover") 与 isInvalid 提示。
+// 菜单通过 Portal 挂载到 document.body 并使用 fixed 浮层定位，避免被外层
+// overflow/transform 容器裁切，同时保留 useTopLayer(open, "popover") 与 isInvalid 提示。
 export default function ProxyNodePicker({
   nodes,
   value,
   onChange,
   disabled,
   ariaLabel,
+  testResults,
 }: {
   nodes: NodeView[];
   // 当前绑定的节点 ID；"" 表示未设置。
@@ -25,30 +27,72 @@ export default function ProxyNodePicker({
   onChange: (nodeId: string) => void;
   disabled?: boolean;
   ariaLabel?: string;
+  testResults?: Record<string, NodeTestResultView>;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(-1);
   const [menuPos, setMenuPos] = useState<{ left: number; width: number; top?: number; bottom?: number; maxHeight?: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const isTopLayer = useTopLayer(open, "popover");
 
   const selected = nodes.find((n) => n.id === value);
   const isInvalid = value !== "" && !selected;
+
+  const duplicateNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const n of nodes) {
+      counts.set(n.name, (counts.get(n.name) ?? 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [name, count] of counts) {
+      if (count > 1) dups.add(name);
+    }
+    return dups;
+  }, [nodes]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return nodes;
-    return nodes.filter((n) => n.name.toLowerCase().includes(q));
-  }, [nodes, query]);
+    const matched = q
+      ? nodes.filter((n) => n.name.toLowerCase().includes(q) || n.sourceName.toLowerCase().includes(q))
+      : nodes;
+    if (!testResults || Object.keys(testResults).length === 0) return matched;
+    const rank = (n: NodeView): [number, number] => {
+      const r = testResults[n.id];
+      if (!r) return [1, 0];
+      if (r.ok) return [0, r.delayMs];
+      return [2, 0];
+    };
+    return [...matched].sort((a, b) => {
+      const [ga, da] = rank(a);
+      const [gb, db] = rank(b);
+      if (ga !== gb) return ga - gb;
+      return da - db;
+    });
+  }, [nodes, query, testResults]);
 
   useEffect(() => {
     if (disabled) setOpen(false);
   }, [disabled]);
 
   useEffect(() => {
-    if (!open) setQuery("");
+    if (!open) {
+      setQuery("");
+      setActiveIndex(-1);
+    }
   }, [open]);
+
+  useEffect(() => {
+    setActiveIndex(-1);
+  }, [query]);
+
+  useEffect(() => {
+    if (activeIndex < 0) return;
+    optionRefs.current[activeIndex]?.scrollIntoView?.({ block: "nearest" });
+  }, [activeIndex]);
 
   const updateMenuPosition = useCallback(() => {
     const btn = triggerRef.current;
@@ -85,13 +129,14 @@ export default function ProxyNodePicker({
     updateMenuPosition();
   }, [open, updateMenuPosition]);
 
-  // 点击组件外、滚动外层容器或按 Escape 关闭菜单。
+  // 点击组件外（排除触发器与 Portal 菜单）、滚动外层容器或按 Escape 关闭菜单。
   useEffect(() => {
     if (!open) return;
     const onDoc = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+      const target = e.target as Node | null;
+      if (rootRef.current?.contains(target)) return;
+      if (menuRef.current?.contains(target)) return;
+      setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || isImeComposing(e)) return;
@@ -130,11 +175,122 @@ export default function ProxyNodePicker({
     if (disabled) return;
     setOpen(false);
     setQuery("");
+    setActiveIndex(-1);
     onChange(nodeId);
   };
 
+  const totalOptions = filtered.length + 1; // index 0 = "未设置", 1..filtered.length = filtered[i-1]
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposing(e.nativeEvent)) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      e.stopPropagation();
+      setActiveIndex((prev) => (prev + 1) % totalOptions);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      setActiveIndex((prev) => (prev <= 0 ? totalOptions - 1 : prev - 1));
+    } else if (e.key === "Enter" && activeIndex >= 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (activeIndex === 0) {
+        choose("");
+      } else {
+        const target = filtered[activeIndex - 1];
+        if (target) choose(target.id);
+      }
+    }
+  };
+
+  const selectedResult = selected && testResults ? testResults[selected.id] : undefined;
   const rowCls =
     "flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-(--text-main) transition hover:bg-(--hover-bg)";
+
+  optionRefs.current.length = totalOptions;
+
+  const menuNode = open && !disabled ? (
+    <div
+      ref={menuRef}
+      style={menuPos ?? undefined}
+      className="fixed z-50 flex flex-col overflow-hidden rounded-lg border border-(--border-strong) bg-(--panel-bg) shadow-xl"
+    >
+      {isInvalid && (
+        <p className="border-b border-(--border) bg-(--warn-bg) px-3 py-1.5 text-xs text-(--warn)">
+          当前节点已失效，请重新选择或改为未设置
+        </p>
+      )}
+      <div className="border-b border-(--border) p-2">
+        <div className="relative">
+          <Search
+            size={14}
+            className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-(--text-faint)"
+          />
+          <input
+            autoFocus
+            data-no-submit
+            className="w-full rounded-md border border-(--border) bg-(--input-bg) py-1.5 pl-7 pr-2 text-sm text-(--text-main) outline-none placeholder:text-(--text-faint)"
+            placeholder="搜索节点名称"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleSearchKeyDown}
+          />
+        </div>
+      </div>
+      <div role="listbox" aria-label={ariaLabel || "代理节点"} className="flex min-h-0 flex-1 flex-col">
+        <button
+          ref={(el) => { optionRefs.current[0] = el; }}
+          type="button"
+          role="option"
+          aria-selected={value === ""}
+          disabled={disabled}
+          className={`shrink-0 ${rowCls} ${activeIndex === 0 ? "bg-(--hover-bg)" : ""}`}
+          onMouseEnter={() => setActiveIndex(0)}
+          onClick={() => choose("")}
+        >
+          <span className="min-w-0 flex-1 truncate">未设置</span>
+          {value === "" && <Check size={14} className="shrink-0 text-(--accent)" />}
+        </button>
+        <div role="presentation" className="min-h-0 flex-1 max-h-60 overflow-y-auto border-t border-(--border) py-1">
+          {filtered.length === 0 ? (
+            <p className="px-3 py-2 text-sm text-(--text-faint)">无匹配结果</p>
+          ) : (
+            filtered.map((n, idx) => {
+              const optIdx = idx + 1;
+              const result = testResults?.[n.id];
+              const showSource = duplicateNames.has(n.name) && n.sourceName;
+              return (
+                <button
+                  key={n.id}
+                  ref={(el) => { optionRefs.current[optIdx] = el; }}
+                  type="button"
+                  role="option"
+                  aria-selected={value === n.id}
+                  disabled={disabled}
+                  title={n.sourceName ? `${n.name}（${n.sourceName}）` : n.name}
+                  className={`${rowCls} ${activeIndex === optIdx ? "bg-(--hover-bg)" : ""}`}
+                  onMouseEnter={() => setActiveIndex(optIdx)}
+                  onClick={() => choose(n.id)}
+                >
+                  <span className="min-w-0 flex-1 truncate">
+                    {n.name}
+                    {showSource && <span className="ml-1.5 text-xs text-(--text-faint)">{n.sourceName}</span>}
+                  </span>
+                  {result && (
+                    result.ok ? (
+                      <span className="shrink-0 font-mono text-xs tabular-nums text-(--accent)">{result.delayMs} ms</span>
+                    ) : (
+                      <span className="shrink-0 text-xs text-(--danger)">不可用</span>
+                    )
+                  )}
+                  {value === n.id && <Check size={14} className="shrink-0 text-(--accent)" />}
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  ) : null;
 
   return (
     <div ref={rootRef} className="relative w-full">
@@ -145,76 +301,23 @@ export default function ProxyNodePicker({
         aria-label={ariaLabel}
         aria-expanded={open}
         aria-haspopup="listbox"
+        title={selected && selected.sourceName ? `${selected.name}（${selected.sourceName}）` : undefined}
         className={`flex w-full items-center gap-2 rounded-md border bg-(--input-bg) px-2.5 py-1.5 text-left text-sm outline-none transition enabled:hover:bg-(--hover-bg) disabled:opacity-40 disabled:cursor-not-allowed ${
           isInvalid ? "border-(--warn) text-(--warn)" : "border-(--border) text-(--text-main)"
         }`}
         onClick={() => { if (!disabled) setOpen((v) => !v); }}
       >
         <span className="min-w-0 flex-1 truncate">{selected ? selected.name : isInvalid ? "已失效节点" : "未设置"}</span>
+        {selectedResult && (
+          selectedResult.ok ? (
+            <span className="shrink-0 font-mono text-xs tabular-nums text-(--accent)">{selectedResult.delayMs} ms</span>
+          ) : (
+            <span className="shrink-0 text-xs text-(--danger)">不可用</span>
+          )
+        )}
         <ChevronDown size={14} className="shrink-0 text-(--text-faint)" />
       </button>
-      {open && !disabled && (
-        <div
-          ref={menuRef}
-          style={menuPos ?? undefined}
-          className="fixed z-50 flex flex-col overflow-hidden rounded-lg border border-(--border-strong) bg-(--panel-bg) shadow-xl"
-        >
-          {isInvalid && (
-            <p className="border-b border-(--border) bg-(--warn-bg) px-3 py-1.5 text-xs text-(--warn)">
-              当前节点已失效，请重新选择或改为未设置
-            </p>
-          )}
-          <div className="border-b border-(--border) p-2">
-            <div className="relative">
-              <Search
-                size={14}
-                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-(--text-faint)"
-              />
-              <input
-                autoFocus
-                data-no-submit
-                className="w-full rounded-md border border-(--border) bg-(--input-bg) py-1.5 pl-7 pr-2 text-sm text-(--text-main) outline-none placeholder:text-(--text-faint)"
-                placeholder="搜索节点名称"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </div>
-          </div>
-          <div role="listbox" aria-label={ariaLabel || "代理节点"} className="flex min-h-0 flex-1 flex-col">
-            <button
-              type="button"
-              role="option"
-              aria-selected={value === ""}
-              disabled={disabled}
-              className={`shrink-0 ${rowCls}`}
-              onClick={() => choose("")}
-            >
-              <span className="min-w-0 flex-1 truncate">未设置</span>
-              {value === "" && <Check size={14} className="shrink-0 text-(--accent)" />}
-            </button>
-            <div role="presentation" className="min-h-0 flex-1 max-h-60 overflow-y-auto border-t border-(--border) py-1">
-              {filtered.length === 0 ? (
-                <p className="px-3 py-2 text-sm text-(--text-faint)">无匹配结果</p>
-              ) : (
-                filtered.map((n) => (
-                  <button
-                    key={n.id}
-                    type="button"
-                    role="option"
-                    aria-selected={value === n.id}
-                    disabled={disabled}
-                    className={rowCls}
-                    onClick={() => choose(n.id)}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{n.name}</span>
-                    {value === n.id && <Check size={14} className="shrink-0 text-(--accent)" />}
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {menuNode && createPortal(menuNode, document.body)}
     </div>
   );
 }

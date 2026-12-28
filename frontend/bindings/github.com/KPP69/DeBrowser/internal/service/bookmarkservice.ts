@@ -50,6 +50,15 @@ export function DeleteLibraryNodes(operationID: string, ids: string[] | null): $
 }
 
 /**
+ * ImportFromInstance reads a stopped instance's Chromium Bookmarks file
+ * (bookmark_bar and other) and merges valid http/https bookmarks and folders
+ * into the SQLite bookmark library, skipping duplicates at the same level.
+ */
+export function ImportFromInstance(operationID: string, instanceID: string): $CancellablePromise<$models.ImportBookmarksResult> {
+    return $Call.ByID(3711926423, operationID, instanceID);
+}
+
+/**
  * ListLibrary returns all library nodes in stable order; the caller assembles the tree.
  */
 export function ListLibrary(): $CancellablePromise<model$0.BookmarkNode[] | null> {

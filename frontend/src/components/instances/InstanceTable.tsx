@@ -1,9 +1,10 @@
 import { useMemo } from "react";
-import { AppWindow, Pencil, Play, Square, Trash2 } from "lucide-react";
+import { AppWindow, Pencil, Play, SearchX, Square, Trash2 } from "lucide-react";
 import { ACTIVE_STATUSES, STATUS_LABEL } from "../../pages/instancesLogic";
 import { Button, EmptyState, ErrorState, LoadingState, StatusDot, SurfaceCard, TONE_TEXT_CLS, type StatusTone } from "../ui";
+import ProxyNodePicker from "../ProxyNodePicker";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
-import type { BindingView } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
+import type { BindingView, NodeTestResultView, NodeView } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 
 const TH_CLS = "sticky top-0 z-[1] border-b border-(--border) bg-(--panel-bg) px-4 py-2.5 font-medium";
 
@@ -15,7 +16,6 @@ const STATUS_TONE: Record<string, StatusTone> = {
   error: "danger",
   unknown: "danger",
 };
-
 
 export interface InstanceTableProps {
   instances: Instance[];
@@ -29,8 +29,14 @@ export interface InstanceTableProps {
   browsersLoaded: boolean;
   actingIds: ReadonlySet<string>;
   proxyBindings: BindingView[];
+  proxyNodes?: NodeView[];
+  proxyTestResults?: Record<string, NodeTestResultView>;
+  hasActiveFilter?: boolean;
+  onClearFilter?: () => void;
   onToggleSelected: (id: string, checked: boolean) => void;
+  onRangeSelect?: (id: string, checked: boolean) => void;
   onToggleSelectAll: (checked: boolean) => void;
+  onChangeProxy?: (inst: Instance, nodeId: string) => void | Promise<void>;
   onRunAction: (inst: Instance, kind: "start" | "stop") => void | Promise<void>;
   onEdit: (inst: Instance) => void;
   onDelete: (inst: Instance) => void;
@@ -48,8 +54,14 @@ export default function InstanceTable({
   browsersLoaded,
   actingIds,
   proxyBindings,
+  proxyNodes,
+  proxyTestResults,
+  hasActiveFilter,
+  onClearFilter,
   onToggleSelected,
+  onRangeSelect,
   onToggleSelectAll,
+  onChangeProxy,
   onRunAction,
   onEdit,
   onDelete,
@@ -66,6 +78,19 @@ export default function InstanceTable({
           icon={<AppWindow size={20} />}
           title="暂无浏览器实例"
           description="点击上方「新建实例」创建第一个实例。"
+        />
+      ) : displayInstances.length === 0 && hasActiveFilter ? (
+        <EmptyState
+          icon={<SearchX size={20} />}
+          title="无匹配实例"
+          description="没有符合当前搜索或状态条件的浏览器实例。"
+          action={
+            onClearFilter ? (
+              <Button variant="secondary" size="sm" onClick={onClearFilter}>
+                清除筛选
+              </Button>
+            ) : undefined
+          }
         />
       ) : (
         <table className="w-full text-sm">
@@ -105,16 +130,37 @@ export default function InstanceTable({
                       className="h-4 w-4 accent-(--accent)"
                       checked={selectedIds.has(inst.id)}
                       disabled={batchBusy || rowActing}
+                      onClick={(e) => {
+                        if (e.shiftKey && onRangeSelect) {
+                          e.preventDefault();
+                          onRangeSelect(inst.id, !selectedIds.has(inst.id));
+                        }
+                      }}
                       onChange={(e) => onToggleSelected(inst.id, e.target.checked)}
                     />
                   </td>
                   <td className="px-4 py-2.5 font-medium">{inst.name}</td>
                   <td className="px-4 py-2.5 text-center text-(--text-dim)">
-                    {binding
-                      ? binding.nodeId
-                        ? `${binding.nodeName}（${binding.sourceName}）`
-                        : <span className="text-(--warn)">节点已失效</span>
-                      : "未设置"}
+                    {onChangeProxy && proxyNodes ? (
+                      <div className="mx-auto w-44">
+                        <ProxyNodePicker
+                          nodes={proxyNodes}
+                          value={binding?.nodeId ?? ""}
+                          disabled={batchBusy || rowActing}
+                          testResults={proxyTestResults}
+                          onChange={(nodeId) => void onChangeProxy(inst, nodeId)}
+                          ariaLabel={`实例 ${inst.name} 的代理节点`}
+                        />
+                      </div>
+                    ) : binding ? (
+                      binding.nodeId ? (
+                        `${binding.nodeName}（${binding.sourceName}）`
+                      ) : (
+                        <span className="text-(--warn)">节点已失效</span>
+                      )
+                    ) : (
+                      "未设置"
+                    )}
                   </td>
                   <td className="px-4 py-2.5 text-center text-(--text-dim)">
                     <span title={inst.kernelExecutablePath || undefined}>

@@ -553,7 +553,7 @@ test("ProxyNodePicker closes dropdown and blocks selection when disabled turns t
     const trigger = container.querySelector('button[aria-label="选择代理节点"]') as HTMLButtonElement;
     assert.ok(trigger);
     act(() => trigger.click());
-    assert.ok(container.textContent?.includes("JP-01"), "popover must open");
+    assert.ok(document.body.textContent?.includes("JP-01"), "popover must open");
 
     // Parent transitions disabled -> true while popover was open
     act(() => {
@@ -567,7 +567,7 @@ test("ProxyNodePicker closes dropdown and blocks selection when disabled turns t
         />,
       );
     });
-    assert.equal(container.textContent?.includes("JP-01"), false, "popover must close when disabled becomes true");
+    assert.equal(document.body.textContent?.includes("JP-01"), false, "popover must close when disabled becomes true");
     assert.equal(changes.length, 0);
   } finally {
     act(() => root.unmount());

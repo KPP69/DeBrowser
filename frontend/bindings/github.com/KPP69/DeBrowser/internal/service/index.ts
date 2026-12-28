@@ -29,6 +29,7 @@ export type {
     CreateInstanceInput,
     CreateLibraryNodeInput,
     DataView,
+    ImportBookmarksResult,
     NodeTestResultView,
     NodeView,
     SourceView,
