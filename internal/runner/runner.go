@@ -76,8 +76,8 @@ type Process interface {
 // Launcher starts and re-attaches browser main processes.
 type Launcher interface {
 	// Launch starts executable with args as a new process and
-	// returns it tracked. The process is NOT tied to DeBrowser's
-	// lifetime: it keeps running if DeBrowser exits.
+	// returns it tracked. The process is not bound to a Windows Job
+	// Object; confirmed exit closes tracked browsers via StopAllInstancesForShutdown.
 	Launch(executable string, args ...string) (Process, error)
 	// Inspect reads the current identity of a live process.
 	// ErrProcessGone / ErrAccessDenied distinguish "definitely

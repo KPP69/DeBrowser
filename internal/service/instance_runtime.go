@@ -464,6 +464,30 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 // graceful close (WM_CLOSE) up to timeout, then falls back to identity-verified
 // ForceClose (2s) so no managed browser is orphaned. Package-level so Wails
 // never exposes a shutdown RPC on InstanceService.
+// ActiveInstanceCount returns the live count of tracked running or starting
+// browser instances. Package-level so Wails never exposes an extra RPC.
+func ActiveInstanceCount(s *InstanceService) int {
+	if s == nil {
+		return 0
+	}
+	s.rtMu.Lock()
+	defer s.rtMu.Unlock()
+	count := 0
+	for _, w := range s.procs {
+		if w != nil && w.proc != nil && !w.exited {
+			count++
+		}
+	}
+	for id, st := range s.transient {
+		if st == model.StatusStarting {
+			if w, ok := s.procs[id]; !ok || w == nil || w.proc == nil || w.exited {
+				count++
+			}
+		}
+	}
+	return count
+}
+
 func StopAllInstancesForShutdown(s *InstanceService, timeout time.Duration) {
 	if s == nil {
 		return
@@ -475,9 +499,15 @@ func StopAllInstancesForShutdown(s *InstanceService, timeout time.Duration) {
 		id string
 		w  *procWatch
 	}
-	// Gate new launches and drain in-flight startInstance calls before snapshotting.
+	// Gate new launches and ensure shutdown runs at most once even when both
+	// App.beginConfirmedClose and ShutdownServices invoke it.
 	s.rtMu.Lock()
+	if s.shutdownStopped {
+		s.rtMu.Unlock()
+		return
+	}
 	s.shuttingDown = true
+	s.shutdownStopped = true
 	s.rtMu.Unlock()
 	s.startWG.Wait()
 

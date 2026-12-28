@@ -80,6 +80,8 @@ func run() error {
 	defer func() {
 		_ = lock.Release()
 	}()
+	// Clear any stale activation signal left over from a crashed prior session.
+	_, _ = singleinstance.ConsumeActivation(cfg.Layout.ActivationFile)
 
 	if err := cfg.Layout.Ensure(); err != nil {
 		return fmt.Errorf("configuration: %w", err)

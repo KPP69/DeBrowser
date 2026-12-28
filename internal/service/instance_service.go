@@ -44,8 +44,9 @@ type InstanceService struct {
 	// starting/stopping transitions, StatusUnknown safety holds, and shutdown gate.
 	kernelMu     sync.RWMutex
 	rtMu         sync.Mutex
-	shuttingDown bool
-	procs        map[string]*procWatch
+	shuttingDown    bool
+	shutdownStopped bool
+	procs           map[string]*procWatch
 	transient    map[string]model.InstanceStatus
 	unverified   map[string]unverifiedKind
 
@@ -120,7 +121,7 @@ func newInstanceServiceWithStore(st *store.Store, ownsStore bool, layout paths.L
 }
 
 // shutdown stops all background process-watcher goroutines cleanly.
-// Running user browsers are never closed.
+// Managed browsers are closed beforehand via StopAllInstancesForShutdown on confirmed exit.
 func (s *InstanceService) shutdown() error {
 	s.rtMu.Lock()
 	s.shuttingDown = true

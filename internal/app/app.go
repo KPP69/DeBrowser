@@ -156,14 +156,18 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 			e.Cancel()
 			return
 		}
-		if !a.frontendReady.Load() {
+		runningCount := service.ActiveInstanceCount(a.instanceService)
+		if !a.frontendReady.Load() || runningCount == 0 {
 			e.Cancel()
 			a.beginConfirmedClose()
 			return
 		}
 		e.Cancel()
 		seq := a.closePromptSeq.Add(1)
-		a.wails.Event.Emit(eventCloseRequested, seq)
+		a.wails.Event.Emit(eventCloseRequested, map[string]any{
+			"seq":          seq,
+			"runningCount": runningCount,
+		})
 		a.spawnTracked("app:focus-window", a.focusWindow)
 		a.spawnTracked("app:close-prompt-fallback", func() {
 			timer := time.NewTimer(closePromptAckTimeout)
@@ -199,6 +203,9 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 	activationFile := cfg.Layout.ActivationFile
 	a.loops = append(a.loops, lifecycle.RunTicker(ctx, 500*time.Millisecond, func() {
 		a.emitLive(func() {
+			if a.closeState.Load() != closeStateOpen {
+				return
+			}
 			pending, err := singleinstance.ConsumeActivation(activationFile)
 			if err != nil {
 				log.Debug("activation signal check failed", "error", err)

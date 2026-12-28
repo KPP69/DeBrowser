@@ -12,11 +12,17 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 const volumeNameDOS = 0
+
+var (
+	kernel32WinFS       = syscall.NewLazyDLL("kernel32.dll")
+	procQueryDosDeviceW = kernel32WinFS.NewProc("QueryDosDeviceW")
+)
 
 var defaultRenameBackoff = []time.Duration{
 	10 * time.Millisecond,
@@ -144,7 +150,7 @@ func OpenRegularNoReparse(path string, maxBytes int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	expectedPath := longPathOrSelf(absPath)
+	expectedPath := longPathOrSelf(resolveSubstDrive(absPath))
 	if !SamePath(finalPath, expectedPath) {
 		return nil, fmt.Errorf("%w: resolved path %s differs from %s", ErrReparsePoint, finalPath, expectedPath)
 	}
@@ -382,4 +388,40 @@ func isTransientRenameErr(err error) bool {
 	return errno == windows.ERROR_ACCESS_DENIED ||
 		errno == windows.ERROR_SHARING_VIOLATION ||
 		errno == windows.ERROR_LOCK_VIOLATION
+}
+
+// resolveSubstDrive expands a Windows subst drive letter (e.g. X:\dir -> C:\real\dir)
+// via QueryDosDeviceW so OpenRegularNoReparse does not false-positive on subst
+// drives while still rejecting real directory junctions and symlinks.
+func resolveSubstDrive(absPath string) string {
+	if len(absPath) < 2 || absPath[1] != ':' || procQueryDosDeviceW.Find() != nil {
+		return absPath
+	}
+	drivePtr, err := windows.UTF16PtrFromString(absPath[:2])
+	if err != nil {
+		return absPath
+	}
+	buf := make([]uint16, 1024)
+	n, _, _ := procQueryDosDeviceW.Call(
+		uintptr(unsafe.Pointer(drivePtr)),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)),
+	)
+	if n == 0 {
+		return absPath
+	}
+	target := syscall.UTF16ToString(buf[:n])
+	if !strings.HasPrefix(target, `\??\`) {
+		return absPath
+	}
+	realPrefix := strings.TrimPrefix(target, `\??\`)
+	if strings.HasPrefix(realPrefix, `UNC\`) {
+		realPrefix = `\\` + strings.TrimPrefix(realPrefix, `UNC\`)
+	}
+	realPrefix = strings.TrimRight(realPrefix, `\`)
+	rest := absPath[2:]
+	if rest == "" {
+		return realPrefix
+	}
+	return realPrefix + rest
 }
