@@ -282,21 +282,27 @@ func (s *BookmarkService) ApplySearchEdit(operationID string, token string, grou
 		finishOp(op, err)
 		return ApplySearchResult{}, err
 	}
-	result, err := s.applySearch(token, groupKeys, func(node map[string]any, kind string) error {
+	result, err := s.applySearch(token, groupKeys, func(node map[string]any, kind string) (bool, error) {
+		changed := false
 		if kind == model.BookmarkKindBookmark {
-			if trimmedName != "" {
+			if trimmedName != "" && chromebookmarks.NameOf(node) != trimmedName {
 				chromebookmarks.SetName(node, trimmedName)
+				changed = true
 			}
-			if trimmedURL != "" {
+			if trimmedURL != "" && chromebookmarks.URLOf(node) != trimmedURL {
 				chromebookmarks.SetURL(node, trimmedURL)
+				changed = true
 			}
-			return nil
+			return changed, nil
 		}
 		if trimmedName == "" {
-			return fmt.Errorf("文件夹名称不能为空")
+			return false, fmt.Errorf("文件夹名称不能为空")
 		}
-		chromebookmarks.SetName(node, trimmedName)
-		return nil
+		if chromebookmarks.NameOf(node) != trimmedName {
+			chromebookmarks.SetName(node, trimmedName)
+			changed = true
+		}
+		return changed, nil
 	})
 	finishOp(op, err)
 	return result, err
@@ -311,7 +317,7 @@ func (s *BookmarkService) ApplySearchDelete(operationID string, token string, gr
 	return result, err
 }
 
-func (s *BookmarkService) applySearch(token string, groupKeys []string, mutate func(node map[string]any, kind string) error) (ApplySearchResult, error) {
+func (s *BookmarkService) applySearch(token string, groupKeys []string, mutate func(node map[string]any, kind string) (bool, error)) (ApplySearchResult, error) {
 	result := ApplySearchResult{}
 	session, err := s.lookupSession(token)
 	if err != nil {
@@ -350,7 +356,7 @@ func (s *BookmarkService) applySearch(token string, groupKeys []string, mutate f
 	return result, nil
 }
 
-func (s *BookmarkService) applyToInstance(instanceID string, targets []bookmarkTarget, kind string, mutate func(node map[string]any, kind string) error, result *ApplySearchResult) {
+func (s *BookmarkService) applyToInstance(instanceID string, targets []bookmarkTarget, kind string, mutate func(node map[string]any, kind string) (bool, error), result *ApplySearchResult) {
 	// Re-acquire the stop-gate lock before mutating: if the instance started
 	// since the search, skip it rather than racing with a running browser.
 	unlock, _, dir, gate, err := s.instances.lockBookmarkAccess(instanceID)
@@ -420,12 +426,15 @@ func (s *BookmarkService) applyToInstance(instanceID string, targets []bookmarkT
 	applied := 0
 	if mutate != nil {
 		for _, v := range verified {
-			if err := mutate(v.node, kind); err != nil {
+			changed, err := mutate(v.node, kind)
+			if err != nil {
 				result.FailedInstances++
 				result.FailedNodes += len(targets)
 				return
 			}
-			applied++
+			if changed {
+				applied++
+			}
 		}
 	} else {
 		sort.SliceStable(verified, func(i, j int) bool { return verified[i].depth > verified[j].depth })

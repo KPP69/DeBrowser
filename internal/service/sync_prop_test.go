@@ -181,24 +181,15 @@ func TestProp_Sync_CompositionDedupAndButtonBounds(t *testing.T) {
 			followers:    map[string]*followerWorker{"f1": w},
 		}
 		var want []string
-		compPending := false
-		compText := ""
 
 		for step := range 30 {
 			text := vocab[rng.IntN(len(vocab))]
 			if rng.IntN(2) == 0 {
 				sess.dispatch(PageEvent{Kind: "compositionend", Text: text})
-				compPending = true
-				compText = text
 				want = append(want, "compositionend:"+text)
 			} else {
 				sess.dispatch(PageEvent{Kind: "input", Text: text})
-				if compPending && text == compText {
-					compPending = false
-				} else {
-					compPending = false
-					want = append(want, "input:"+text)
-				}
+				want = append(want, "input:"+text)
 			}
 
 			// Out-of-range mouse buttons (< 0 or >= 5) must never set unreleased bits.
@@ -256,8 +247,7 @@ func TestSyncSessionStateMachineModelProp(t *testing.T) {
 				followers    map[string]*followerModel
 				nextTarget   int
 				nextFT       int
-				compPending  bool
-				compText     string
+
 			}
 
 			var svc *SyncService
@@ -484,12 +474,6 @@ func TestSyncSessionStateMachineModelProp(t *testing.T) {
 					ev := PageEvent{Kind: "input", Source: "MT-0", Text: fmt.Sprintf("t%d", step%3)}
 					sess.dispatch(ev)
 					expectDelivered := !isPaused()
-					if expectDelivered && m.compPending {
-						m.compPending = false
-						if ev.Text == m.compText {
-							expectDelivered = false
-						}
-					}
 					for fid, fm := range m.followers {
 						evs := drainFollowerQueue(fm)
 						if isPaused() && len(evs) != 0 {
@@ -508,10 +492,7 @@ func TestSyncSessionStateMachineModelProp(t *testing.T) {
 					text := fmt.Sprintf("t%d", (step+1)%3)
 					ev := PageEvent{Kind: "compositionend", Source: "MT-0", Text: text}
 					sess.dispatch(ev)
-					if !isPaused() {
-						m.compPending = true
-						m.compText = text
-					}
+
 					for fid, fm := range m.followers {
 						evs := drainFollowerQueue(fm)
 						if isPaused() && len(evs) != 0 {

@@ -12,6 +12,7 @@ import (
 var (
 	user32 = syscall.NewLazyDLL("user32.dll")
 	shcore = syscall.NewLazyDLL("shcore.dll")
+	dwmapi = syscall.NewLazyDLL("dwmapi.dll")
 
 	procEnumWindows              = user32.NewProc("EnumWindows")
 	procGetWindowThreadProcessID = user32.NewProc("GetWindowThreadProcessId")
@@ -24,13 +25,24 @@ var (
 	procGetMonitorInfoW          = user32.NewProc("GetMonitorInfoW")
 	procGetClassNameW            = user32.NewProc("GetClassNameW")
 	procGetWindowTextW           = user32.NewProc("GetWindowTextW")
+	procGetWindow                = user32.NewProc("GetWindow")
+	procGetWindowLongPtrW        = user32.NewProc("GetWindowLongPtrW")
+	procAllowSetForegroundWindow = user32.NewProc("AllowSetForegroundWindow")
+	procSetForegroundWindow      = user32.NewProc("SetForegroundWindow")
+	procMonitorFromWindow        = user32.NewProc("MonitorFromWindow")
 
-	procGetDpiForMonitor = shcore.NewProc("GetDpiForMonitor")
+	procGetDpiForMonitor      = shcore.NewProc("GetDpiForMonitor")
+	procDwmGetWindowAttribute = dwmapi.NewProc("DwmGetWindowAttribute")
 )
 
 const (
-	mdtEffectiveDPI   = 0
-	defaultMonitorDPI = 96
+	mdtEffectiveDPI          = 0
+	defaultMonitorDPI        = 96
+	dwmwaExtendedFrameBounds = 9
+	gwOwner                  = 4
+	gwlExStyle               = ^uintptr(19) // GWL_EXSTYLE (-20)
+	wsExToolWindow           = 0x00000080
+	monitorDefaultToNearest  = 2
 )
 
 func monitorDPI(hMonitor uintptr) uint32 {
@@ -148,6 +160,71 @@ func setWindowRect(hwnd uintptr, r Rect) error {
 	return nil
 }
 
+// windowVisibleFrameInsets returns the invisible DWM shadow border insets
+// (left, top, right, bottom) between GetWindowRect and DWMWA_EXTENDED_FRAME_BOUNDS.
+// DwmGetWindowAttribute returns HRESULT S_OK (0) on success.
+func windowVisibleFrameInsets(hwnd uintptr) (left, top, right, bottom int32) {
+	if procDwmGetWindowAttribute.Find() != nil {
+		return 0, 0, 0, 0
+	}
+	var wr, fr winRect
+	ret, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
+	if ret == 0 {
+		return 0, 0, 0, 0
+	}
+	hr, _, _ := procDwmGetWindowAttribute.Call(
+		hwnd,
+		uintptr(dwmwaExtendedFrameBounds),
+		uintptr(unsafe.Pointer(&fr)),
+		unsafe.Sizeof(fr),
+	)
+	if hr != 0 {
+		return 0, 0, 0, 0
+	}
+	l := fr.Left - wr.Left
+	t := fr.Top - wr.Top
+	r := wr.Right - fr.Right
+	b := wr.Bottom - fr.Bottom
+	if l < 0 || l >= 64 || t < 0 || t >= 64 || r < 0 || r >= 64 || b < 0 || b >= 64 {
+		return 0, 0, 0, 0
+	}
+	return l, t, r, b
+}
+
+func setWindowVisibleRect(hwnd uintptr, r Rect) error {
+	l, t, ri, b := windowVisibleFrameInsets(hwnd)
+	adjusted := Rect{
+		X:      r.X - l,
+		Y:      r.Y - t,
+		Width:  r.Width + l + ri,
+		Height: r.Height + t + b,
+	}
+	return setWindowRect(hwnd, adjusted)
+}
+
+func windowMonitorDPI(hwnd uintptr) uint32 {
+	if hwnd == 0 || procMonitorFromWindow.Find() != nil {
+		return defaultMonitorDPI
+	}
+	hMon, _, _ := procMonitorFromWindow.Call(hwnd, uintptr(monitorDefaultToNearest))
+	if hMon == 0 {
+		return defaultMonitorDPI
+	}
+	return monitorDPI(hMon)
+}
+
+func focusWindow(hwnd uintptr, pid int) {
+	if hwnd == 0 {
+		return
+	}
+	if pid > 0 && procAllowSetForegroundWindow.Find() == nil {
+		_, _, _ = procAllowSetForegroundWindow.Call(uintptr(uint32(pid)))
+	}
+	if procSetForegroundWindow.Find() == nil {
+		_, _, _ = procSetForegroundWindow.Call(hwnd)
+	}
+}
+
 func windowOwnerPID(hwnd uintptr) int {
 	if hwnd == 0 {
 		return 0
@@ -218,6 +295,12 @@ var enumProcessWindowsCallback = syscall.NewCallback(func(hwnd uintptr, _ uintpt
 	}
 	if r, err := windowScreenRect(hwnd); err == nil {
 		info.Area = int64(r.Width) * int64(r.Height)
+	}
+	if ownerHwnd, _, _ := procGetWindow.Call(hwnd, uintptr(gwOwner)); ownerHwnd != 0 {
+		info.Owned = true
+	}
+	if exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle); exStyle&wsExToolWindow != 0 {
+		info.ToolWindow = true
 	}
 	enumWindowResult = append(enumWindowResult, info)
 	return 1

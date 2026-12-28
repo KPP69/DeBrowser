@@ -85,11 +85,38 @@ func (s *SyncService) startFollower(sess *syncSession, followerID string, master
 		}
 	}()
 	client.On("Page.javascriptDialogOpening", func(ev cdp.Event) {
+		if w.isFailed() {
+			return
+		}
 		tid, ok := w.track.TargetOfSession(ev.SessionID)
 		if !ok {
 			return
 		}
 		sess.openDialog(scope, tid)
+	})
+	client.On("Target.targetCreated", func(ev cdp.Event) {
+		if w.isFailed() {
+			return
+		}
+		var p struct {
+			TargetInfo struct {
+				TargetID string `json:"targetId"`
+				Type     string `json:"type"`
+				URL      string `json:"url"`
+				OpenerID string `json:"openerId"`
+			} `json:"targetInfo"`
+		}
+		if err := json.Unmarshal(ev.Params, &p); err != nil || p.TargetInfo.Type != "page" || p.TargetInfo.OpenerID == "" {
+			return
+		}
+		ftid := p.TargetInfo.TargetID
+		if matched := sess.matchFollowerPopup(w, ftid, p.TargetInfo.OpenerID, p.TargetInfo.URL); matched != "" {
+			lifecycle.SafeGo(nil, "sync.attachFollowerPopup", func() {
+				actx, acancel := context.WithTimeout(sess.ctx, 10*time.Second)
+				defer acancel()
+				_ = w.track.Attach(actx, ftid)
+			})
+		}
 	})
 	client.On("Page.javascriptDialogClosed", func(ev cdp.Event) {
 		if tid, ok := w.track.TargetOfSession(ev.SessionID); ok {

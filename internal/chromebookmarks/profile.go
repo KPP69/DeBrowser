@@ -181,3 +181,35 @@ func checkedProfileDir(userDataDir, name string) (string, error) {
 	}
 	return dir, nil
 }
+
+// ResolveOrInitProfileDir behaves like ResolveProfileDir, except when a
+// never-launched instance has an empty user data directory (no Local State
+// and no existing profile subdirectories), it initializes the standard
+// "Default" profile directory so library bookmarks can be synced before the
+// first browser launch.
+func ResolveOrInitProfileDir(userDataDir string) (string, error) {
+	dir, err := ResolveProfileDir(userDataDir)
+	if err == nil {
+		return dir, nil
+	}
+	if _, lsErr := os.Lstat(filepath.Join(userDataDir, LocalStateName)); !errors.Is(lsErr, os.ErrNotExist) {
+		return "", err
+	}
+	isReparse, rerr := winfs.IsReparsePoint(userDataDir)
+	if rerr != nil || isReparse {
+		return "", err
+	}
+	info, serr := os.Lstat(userDataDir)
+	if serr != nil || !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return "", err
+	}
+	entries, derr := os.ReadDir(userDataDir)
+	if derr != nil || len(entries) != 0 {
+		return "", err
+	}
+	defaultDir := filepath.Join(userDataDir, defaultProfileName)
+	if mkErr := os.Mkdir(defaultDir, 0o755); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+		return "", fmt.Errorf("chromebookmarks: initialize default profile: %w", mkErr)
+	}
+	return checkedProfileDir(userDataDir, defaultProfileName)
+}

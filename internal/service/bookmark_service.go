@@ -551,7 +551,7 @@ func (s *BookmarkService) syncToInstance(instanceID string, tops []model.Bookmar
 		res.Status, res.Reason = "skipped", "实例运行状态无法确认，已跳过以保护书签数据"
 		return res
 	}
-	pdir, rerr := bookmarkProfileDir(dir)
+	pdir, rerr := bookmarkProfileDirForWrite(dir)
 	if rerr != nil {
 		res.Status, res.Reason = "failed", "无法确定该实例实际的书签目录（浏览器配置无效）"
 		return res
@@ -665,6 +665,149 @@ func (s *BookmarkService) addLibraryNode(
 	idx.urls[node.URL] = struct{}{}
 	*dirty = true
 	res.Added++
+}
+
+// ImportBookmarksResult reports how many items were imported from an instance into the library.
+type ImportBookmarksResult struct {
+	AddedBookmarks   int `json:"addedBookmarks"`
+	AddedFolders     int `json:"addedFolders"`
+	SkippedBookmarks int `json:"skippedBookmarks"`
+}
+
+// ImportFromInstance reads a stopped instance's Chromium Bookmarks file
+// (bookmark_bar and other) and merges valid http/https bookmarks and folders
+// into the SQLite bookmark library, skipping duplicates at the same level.
+func (s *BookmarkService) ImportFromInstance(operationID string, instanceID string) (ImportBookmarksResult, error) {
+	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.import_instance", "browser_instance", instanceID)
+	res, err := s.importFromInstance(instanceID)
+	finishOp(op, err)
+	return res, err
+}
+
+func (s *BookmarkService) importFromInstance(instanceID string) (ImportBookmarksResult, error) {
+	var res ImportBookmarksResult
+	if strings.TrimSpace(instanceID) == "" {
+		return res, fmt.Errorf("请选择要导入书签的实例")
+	}
+	unlock, _, dir, gate, err := s.instances.lockBookmarkAccess(instanceID)
+	if unlock != nil {
+		defer unlock()
+	}
+	if err != nil {
+		return res, err
+	}
+	switch gate {
+	case BookmarkGateRunning:
+		return res, fmt.Errorf("实例正在运行，请先关闭浏览器后再导入")
+	case BookmarkGateUnknown:
+		return res, fmt.Errorf("实例运行状态无法确认，已取消导入以保护书签数据")
+	}
+	pdir, rerr := bookmarkProfileDir(dir)
+	if rerr != nil {
+		return res, fmt.Errorf("该实例尚未生成浏览器书签目录，无法导入")
+	}
+	profileUnlock := chromebookmarks.LockProfile(pdir)
+	defer profileUnlock()
+	loaded, lerr := chromebookmarks.Load(pdir)
+	if lerr != nil {
+		return res, fmt.Errorf("该实例暂无可导入的书签文件或文件不可读")
+	}
+
+	var roots []map[string]any
+	if bar := loaded.Root("bookmark_bar"); bar != nil {
+		roots = append(roots, bar)
+	}
+	if other := loaded.Root("other"); other != nil {
+		roots = append(roots, other)
+	}
+	if len(roots) == 0 {
+		return res, nil
+	}
+
+	err = s.withLibraryTx(func(c context.Context, tx *store.Store, byID map[string]model.BookmarkNode, children map[string][]model.BookmarkNode) error {
+		var importChildren func(parentID *string, items []map[string]any) error
+		importChildren = func(parentID *string, items []map[string]any) error {
+			key := parentKey(parentID)
+			siblings := children[key]
+			existingFolders := make(map[string]string)
+			existingURLs := make(map[string]struct{})
+			for _, sib := range siblings {
+				if sib.Kind == model.BookmarkKindFolder {
+					if _, ok := existingFolders[sib.Name]; !ok {
+						existingFolders[sib.Name] = sib.ID
+					}
+				} else if sib.Kind == model.BookmarkKindBookmark {
+					existingURLs[sib.URL] = struct{}{}
+				}
+			}
+			for _, item := range items {
+				switch chromebookmarks.TypeOf(item) {
+				case "folder":
+					name := strings.TrimSpace(chromebookmarks.NameOf(item))
+					if name == "" {
+						continue
+					}
+					folderID, exists := existingFolders[name]
+					if !exists {
+						created, cerr := tx.CreateBookmarkNode(c, model.BookmarkNode{
+							Kind:      model.BookmarkKindFolder,
+							Name:      name,
+							ParentID:  parentID,
+							SortOrder: nextSortOrder(children[key]),
+						})
+						if cerr != nil {
+							return cerr
+						}
+						folderID = created.ID
+						existingFolders[name] = folderID
+						byID[folderID] = created
+						children[key] = append(children[key], created)
+						res.AddedFolders++
+					}
+					fid := folderID
+					if err := importChildren(&fid, chromebookmarks.Children(item)); err != nil {
+						return err
+					}
+				case "url":
+					rawURL := strings.TrimSpace(chromebookmarks.URLOf(item))
+					if err := validateLibraryURL(rawURL); err != nil {
+						res.SkippedBookmarks++
+						continue
+					}
+					if _, dup := existingURLs[rawURL]; dup {
+						res.SkippedBookmarks++
+						continue
+					}
+					name := strings.TrimSpace(chromebookmarks.NameOf(item))
+					if name == "" {
+						name = rawURL
+					}
+					created, cerr := tx.CreateBookmarkNode(c, model.BookmarkNode{
+						Kind:      model.BookmarkKindBookmark,
+						Name:      name,
+						URL:       rawURL,
+						ParentID:  parentID,
+						SortOrder: nextSortOrder(children[key]),
+					})
+					if cerr != nil {
+						return cerr
+					}
+					existingURLs[rawURL] = struct{}{}
+					byID[created.ID] = created
+					children[key] = append(children[key], created)
+					res.AddedBookmarks++
+				}
+			}
+			return nil
+		}
+		for _, root := range roots {
+			if err := importChildren(nil, chromebookmarks.Children(root)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return res, err
 }
 
 // shutdown releases cached SQLite prepared statements held by BookmarkService.

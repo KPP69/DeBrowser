@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -33,7 +34,7 @@ type syncSession struct {
 
 	// dispatchMu linearizes hot-path dispatch (RLock across live() + enqueue)
 	// against pause transitions (Lock across pause mutation + follower purge).
-	// Lock order: dispatchMu -> sess.mu -> compMu / w.queue.mu.
+	// Lock order: dispatchMu -> sess.mu -> w.queue.mu.
 	dispatchMu sync.RWMutex
 
 	mu           sync.Mutex
@@ -63,13 +64,13 @@ type syncSession struct {
 
 	navMu   sync.Mutex
 	navSeen map[string]time.Time
+	navHist map[string]masterNavState
 
-	targetMu   sync.Mutex
-	targetURLs map[string]string
-
-	compMu      sync.Mutex
-	compPending bool
-	compText    string
+	targetMu       sync.Mutex
+	targetURLs     map[string]string
+	popupMu        sync.Mutex
+	masterPopups   []pendingMasterPopup
+	followerPopups []pendingFollowerPopup
 
 	onChange func()
 
@@ -304,9 +305,7 @@ func (sess *syncSession) followerByID(id string) *followerWorker {
 }
 
 // dispatch fans one master page event out to every healthy follower.
-// Chromium emits a trailing "input" event with identical text immediately after
-// "compositionend"; compPending/compText suppresses only that single matching
-// twin and resets on any non-input event so subsequent identical typing is kept.
+// IME compositionend/input dedup is handled at the source in capture/script.go.
 func (sess *syncSession) dispatch(ev PageEvent) {
 	sess.dispatchMu.RLock()
 	defer sess.dispatchMu.RUnlock()
@@ -315,21 +314,6 @@ func (sess *syncSession) dispatch(ev PageEvent) {
 		return
 	}
 	ev.Epoch = epoch
-	sess.compMu.Lock()
-	if ev.Kind == "input" && sess.compPending {
-		sess.compPending = false
-		if ev.Text == sess.compText {
-			sess.compMu.Unlock()
-			return
-		}
-	}
-	if ev.Kind == "compositionend" {
-		sess.compPending = true
-		sess.compText = ev.Text
-	} else if ev.Kind != "input" {
-		sess.compPending = false
-	}
-	sess.compMu.Unlock()
 
 	if lp := sess.followerList.Load(); lp != nil {
 		for _, w := range *lp {
@@ -373,12 +357,28 @@ func (sess *syncSession) hasTargetURL(tid string) bool {
 }
 
 func (sess *syncSession) offerTarget(tid string) {
-	url := sess.targetURL(tid)
-	if url == "" {
+	targetURL := sess.targetURL(tid)
+	if targetURL == "" {
 		return
 	}
+	sess.dispatchMu.RLock()
+	defer sess.dispatchMu.RUnlock()
+	sess.mu.Lock()
+	if sess.epoch == 0 {
+		sess.epoch = 1
+	}
+	epoch := sess.epoch
+	allowed := !sess.tornDown && (sess.phase == syncStarting || (sess.phase == syncRunning && !sess.pausedLocked()))
+	sess.mu.Unlock()
+	if !allowed {
+		return
+	}
+	ev := PageEvent{Kind: "targetcreated", Source: tid, Text: targetURL, Epoch: epoch}
 	sess.forEachFollower(func(w *followerWorker) {
-		w.enqueue(PageEvent{Kind: "targetcreated", Source: tid, Text: url})
+		if _, mapped := w.mappedTarget(tid); mapped {
+			return
+		}
+		w.enqueue(ev)
 	})
 }
 
@@ -621,4 +621,145 @@ func (sess *syncSession) failedReason(id string) string {
 		return w.failureReason()
 	}
 	return "同步失败"
+}
+
+type masterNavState struct {
+	index   int
+	entries map[int]int // entryID -> index
+}
+
+const popupPairingWindow = 3 * time.Second
+
+type pendingMasterPopup struct {
+	masterTID    string
+	masterOpener string
+	origin       string
+	at           time.Time
+	paired       map[string]bool // followerID -> paired
+}
+
+type pendingFollowerPopup struct {
+	followerID     string
+	followerTID    string
+	followerOpener string
+	origin         string
+	at             time.Time
+}
+
+func popupOrigin(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+}
+
+func originsCompatible(a, b string) bool {
+	return a == "" || b == "" || a == b
+}
+
+func (sess *syncSession) prunePopupsLocked(now time.Time) {
+	keptM := sess.masterPopups[:0]
+	for _, mp := range sess.masterPopups {
+		if now.Sub(mp.at) <= popupPairingWindow {
+			keptM = append(keptM, mp)
+		}
+	}
+	sess.masterPopups = keptM
+	keptF := sess.followerPopups[:0]
+	for _, fp := range sess.followerPopups {
+		if now.Sub(fp.at) <= popupPairingWindow {
+			keptF = append(keptF, fp)
+		}
+	}
+	sess.followerPopups = keptF
+}
+
+// registerMasterPopup records a master popup opened via openerId and immediately
+// pairs it with any already-arrived matching follower popup within the 3s window.
+func (sess *syncSession) registerMasterPopup(masterTID, masterOpener, rawURL string) {
+	now := time.Now()
+	orig := popupOrigin(rawURL)
+	type pairMatch struct {
+		followerID  string
+		followerTID string
+	}
+	var matches []pairMatch
+
+	sess.popupMu.Lock()
+	sess.prunePopupsLocked(now)
+	mp := pendingMasterPopup{
+		masterTID:    masterTID,
+		masterOpener: masterOpener,
+		origin:       orig,
+		at:           now,
+		paired:       map[string]bool{},
+	}
+	var remaining []pendingFollowerPopup
+	for _, fp := range sess.followerPopups {
+		if !mp.paired[fp.followerID] && originsCompatible(orig, fp.origin) {
+			w := sess.followerByID(fp.followerID)
+			if w != nil && !w.isFailed() {
+				if mappedOpener, ok := w.mappedTarget(masterOpener); ok && mappedOpener == fp.followerOpener {
+					mp.paired[fp.followerID] = true
+					matches = append(matches, pairMatch{followerID: fp.followerID, followerTID: fp.followerTID})
+					continue
+				}
+			}
+		}
+		remaining = append(remaining, fp)
+	}
+	sess.followerPopups = remaining
+	sess.masterPopups = append(sess.masterPopups, mp)
+	sess.popupMu.Unlock()
+
+	for _, m := range matches {
+		if w := sess.followerByID(m.followerID); w != nil && !w.isFailed() {
+			w.pairWith(masterTID, m.followerTID)
+			worker, ftid := w, m.followerTID
+			lifecycle.SafeGo(nil, "sync.attachMatchedFollowerPopup", func() {
+				actx, acancel := context.WithTimeout(sess.ctx, 10*time.Second)
+				defer acancel()
+				_ = worker.track.Attach(actx, ftid)
+			})
+		}
+	}
+}
+
+// matchFollowerPopup tries to pair a follower-side popup (opened by a mirrored
+// click) with a pending master popup sharing the same mapped opener within 3s.
+// Returns the paired masterTargetID (or "" if buffered for a later master event).
+func (sess *syncSession) matchFollowerPopup(w *followerWorker, followerTID, followerOpener, rawURL string) string {
+	now := time.Now()
+	orig := popupOrigin(rawURL)
+	var matchedMaster string
+
+	sess.popupMu.Lock()
+	sess.prunePopupsLocked(now)
+	for i := range sess.masterPopups {
+		mp := &sess.masterPopups[i]
+		if mp.paired[w.id] || !originsCompatible(mp.origin, orig) {
+			continue
+		}
+		if mappedOpener, ok := w.mappedTarget(mp.masterOpener); ok && mappedOpener == followerOpener {
+			mp.paired[w.id] = true
+			matchedMaster = mp.masterTID
+			break
+		}
+	}
+	if matchedMaster == "" {
+		sess.followerPopups = append(sess.followerPopups, pendingFollowerPopup{
+			followerID:     w.id,
+			followerTID:    followerTID,
+			followerOpener: followerOpener,
+			origin:         orig,
+			at:             now,
+		})
+	}
+	sess.popupMu.Unlock()
+
+	if matchedMaster != "" {
+		w.pairWith(matchedMaster, followerTID)
+	}
+	return matchedMaster
 }

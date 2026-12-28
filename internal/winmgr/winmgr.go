@@ -4,7 +4,10 @@
 // applying workspace-coordinate WINDOWPLACEMENT, and tiling windows on a monitor.
 package winmgr
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 var (
 	errNoWindow        = fmt.Errorf("未找到实例的浏览器窗口")
@@ -50,10 +53,12 @@ type Monitor struct {
 // WindowInfo describes one visible top-level window of a process, used for
 // main-window disambiguation.
 type WindowInfo struct {
-	HWND      uintptr
-	ClassName string
-	Title     string
-	Area      int64
+	HWND       uintptr
+	ClassName  string
+	Title      string
+	Area       int64
+	Owned      bool
+	ToolWindow bool
 }
 
 // PlacementsEqual reports whether two Placement values are identical.
@@ -73,6 +78,16 @@ func WindowScreenRect(hwnd uintptr) (Rect, error) { return windowScreenRect(hwnd
 // SetWindowRect moves/resizes a window to a screen-coordinate rectangle without
 // activating it or changing its Z-order (SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER).
 func SetWindowRect(hwnd uintptr, r Rect) error { return setWindowRect(hwnd, r) }
+
+// SetWindowVisibleRect moves/resizes a window so its visible DWM extended frame
+// matches r, eliminating invisible Win10/11 shadow gaps when tiling windows.
+func SetWindowVisibleRect(hwnd uintptr, r Rect) error { return setWindowVisibleRect(hwnd, r) }
+
+// WindowMonitorDPI returns the effective DPI of the monitor nearest to hwnd.
+func WindowMonitorDPI(hwnd uintptr) uint32 { return windowMonitorDPI(hwnd) }
+
+// FocusWindow grants foreground permission to pid and activates hwnd.
+func FocusWindow(hwnd uintptr, pid int) { focusWindow(hwnd, pid) }
 
 // WindowOwnerPID returns the PID owning hwnd, or 0 if the window is invalid.
 func WindowOwnerPID(hwnd uintptr) int { return windowOwnerPID(hwnd) }
@@ -161,6 +176,18 @@ const chromiumMainWindowClass = "Chrome_WidgetWin_1"
 // PickMainWindow uniquely identifies a process's main browser window;
 // ambiguous candidates always return an error rather than guessing.
 func PickMainWindow(wins []WindowInfo) (uintptr, error) {
+	// Exclude owned popups, tool windows, and docked/undocked DevTools windows
+	// when primary candidates exist.
+	var primary []WindowInfo
+	for _, w := range wins {
+		if w.Owned || w.ToolWindow || strings.HasPrefix(w.Title, "DevTools") {
+			continue
+		}
+		primary = append(primary, w)
+	}
+	if len(primary) > 0 {
+		wins = primary
+	}
 	var chromium []WindowInfo
 	for _, w := range wins {
 		if w.ClassName == chromiumMainWindowClass {

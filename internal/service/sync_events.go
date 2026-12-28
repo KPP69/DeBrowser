@@ -7,24 +7,26 @@ package service
 // increments, IME results) exist only in the Text field of the
 // relevant kinds.
 type PageEvent struct {
-	Kind      string  `json:"kind"`
-	X         float64 `json:"x"`
-	Y         float64 `json:"y"`
-	Button    int     `json:"button"`
-	Buttons   int     `json:"buttons"`
-	DeltaX    float64 `json:"deltaX"`
-	DeltaY    float64 `json:"deltaY"`
-	Key       string  `json:"key"`
-	Code      string  `json:"code"`
-	Location  int     `json:"location"`
-	Repeat    bool    `json:"repeat"`
-	Ctrl      bool    `json:"ctrl"`
-	Alt       bool    `json:"alt"`
-	Shift     bool    `json:"shift"`
-	Meta      bool    `json:"meta"`
-	Composing bool    `json:"composing"`
-	Text      string  `json:"text"`
-	Visible   bool    `json:"visible"`
+	Kind       string  `json:"kind"`
+	X          float64 `json:"x"`
+	Y          float64 `json:"y"`
+	Button     int     `json:"button"`
+	Buttons    int     `json:"buttons"`
+	ClickCount int     `json:"clickCount"`
+	DeltaX     float64 `json:"deltaX"`
+	DeltaY     float64 `json:"deltaY"`
+	Delta      int     `json:"delta"`
+	Key        string  `json:"key"`
+	Code       string  `json:"code"`
+	Location   int     `json:"location"`
+	Repeat     bool    `json:"repeat"`
+	Ctrl       bool    `json:"ctrl"`
+	Alt        bool    `json:"alt"`
+	Shift      bool    `json:"shift"`
+	Meta       bool    `json:"meta"`
+	Composing  bool    `json:"composing"`
+	Text       string  `json:"text"`
+	Visible    bool    `json:"visible"`
 
 	// Source is set server-side: the CDP target the event was
 	// observed on. The script never sets it.
@@ -35,12 +37,13 @@ type PageEvent struct {
 }
 
 // IsCritical reports events whose loss would corrupt the
-// follower's input state (releases) or the session's document
-// flow (text, navigation, target lifecycle).
+// follower's input state (presses/releases) or the session's document
+// flow (text, select, navigation, target lifecycle).
 func (e PageEvent) IsCritical() bool {
 	switch e.Kind {
-	case "keyup", "pointerup", "pointercancel", "input", "compositionend",
-		"navigate", "reload", "release",
+	case "keydown", "keyup", "pointerdown", "pointerup", "pointercancel",
+		"input", "compositionend", "selectchange",
+		"navigate", "reload", "historydelta", "release",
 		"targetcreated", "targetclosed", "targetactivated":
 		return true
 	}

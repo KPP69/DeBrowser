@@ -13,24 +13,29 @@ const BindingName = "__debrowserSyncReport"
 
 // Script is the page observer. Installed only on the MASTER
 // instance's pages, only in an isolated execution world, only
-// on the top frame. It reports compact event descriptors; it
-// never reads element values, text content or the DOM, and it
+// on the top frame. It reports compact event descriptors and
 // never calls preventDefault — the page behaves exactly as if
-// the script were absent.
+// the script were absent. For native <select> elements, it
+// reports the selected option value on change so followers can
+// mirror OS-rendered dropdowns that do not respond to synthetic
+// mouse clicks.
 //
 // Event model (JSON):
 //
-//	pointerdown/pointerup/pointermove {x, y, button, buttons}
-//	wheel   {x, y, deltaX, deltaY}
+//	pointerdown/pointerup {x, y, button, buttons, clickCount, ctrl, alt, shift, meta}
+//	pointermove/pointercancel {x, y, button, buttons, ctrl, alt, shift, meta}
+//	wheel   {x, y, deltaX, deltaY, ctrl, alt, shift, meta}
 //	keydown/keyup {key, code, location, repeat, ctrl, alt, shift, meta, composing}
 //	input   {text}          — an insertion increment only
 //	compositionend {text}   — final IME text
+//	selectchange {x, y, text} — native <select> value selection
 //	visibility {visible}
 //	blur
 //
 // High-rate pointermove/wheel traffic is coalesced per animation frame
 // (requestAnimationFrame) and flushed immediately before any discrete
-// event so causal ordering is strictly preserved without flooding CDP.
+// event or modifier/button transition so causal ordering is strictly
+// preserved without flooding CDP.
 //
 // Input increments: the script diffs nothing and stores no
 // field content; it forwards the InputEvent's own data payload
@@ -51,14 +56,21 @@ const Script = `
   function mods(e) {
     return { ctrl: !!e.ctrlKey, alt: !!e.altKey, shift: !!e.shiftKey, meta: !!e.metaKey };
   }
+  function sameMods(a, b) {
+    return a.ctrl === b.ctrl && a.alt === b.alt && a.shift === b.shift && a.meta === b.meta;
+  }
   var pendingMove = null;
   var pendingWheel = null;
   var pendingFirst = "";
   var rafScheduled = false;
-  var pressedButtons = 0;
   var lastCompKind = "";
   var lastCompText = "";
   var lastCompAt = 0;
+  var lastClickAt = 0;
+  var lastClickX = 0;
+  var lastClickY = 0;
+  var lastClickBtn = -1;
+  var curClickCount = 1;
   function flushMove() {
     if (pendingMove) {
       var m = pendingMove;
@@ -99,35 +111,53 @@ const Script = `
   window.addEventListener("pointerdown", function (e) {
     flushPending();
     lastCompKind = "";
-    if (typeof e.button === "number" && e.button >= 0 && e.button < 5) {
-      pressedButtons |= (1 << e.button);
+    var now = Date.now();
+    var dx = e.clientX - lastClickX;
+    var dy = e.clientY - lastClickY;
+    if (e.button === lastClickBtn && (now - lastClickAt) <= 500 && (dx * dx + dy * dy) <= 25) {
+      curClickCount = curClickCount < 3 ? curClickCount + 1 : 3;
+    } else {
+      curClickCount = 1;
     }
-    var f = { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons };
+    lastClickAt = now;
+    lastClickX = e.clientX;
+    lastClickY = e.clientY;
+    lastClickBtn = e.button;
+    var f = { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons, clickCount: curClickCount };
+    var m = mods(e); for (var k in m) f[k] = m[k];
     send("pointerdown", f);
   }, true);
   window.addEventListener("pointerup", function (e) {
     flushPending();
-    if (typeof e.button === "number" && e.button >= 0 && e.button < 5) {
-      pressedButtons &= ~(1 << e.button);
-    }
-    var f = { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons };
+    var f = { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons, clickCount: curClickCount };
+    var m = mods(e); for (var k in m) f[k] = m[k];
     send("pointerup", f);
   }, true);
   window.addEventListener("pointercancel", function (e) {
     flushPending();
-    pressedButtons = 0;
+    curClickCount = 1;
     var btn = (typeof e.button === "number" && e.button >= 0 && e.button < 5) ? e.button : -1;
-    send("pointercancel", { x: e.clientX, y: e.clientY, button: btn, buttons: 0 });
+    var f = { x: e.clientX, y: e.clientY, button: btn, buttons: 0 };
+    var m = mods(e); for (var k in m) f[k] = m[k];
+    send("pointercancel", f);
   }, true);
   window.addEventListener("pointermove", function (e) {
+    var m = mods(e);
+    if (pendingMove && (pendingMove.buttons !== e.buttons || !sameMods(pendingMove, m))) {
+      flushMove();
+    }
     if (!pendingMove && !pendingFirst) pendingFirst = "move";
-    pendingMove = { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons };
+    pendingMove = { x: e.clientX, y: e.clientY, button: e.button, buttons: e.buttons, ctrl: m.ctrl, alt: m.alt, shift: m.shift, meta: m.meta };
     scheduleFlush();
   }, true);
   window.addEventListener("wheel", function (e) {
+    var m = mods(e);
+    if (pendingWheel && !sameMods(pendingWheel, m)) {
+      flushWheel();
+    }
     if (!pendingWheel && !pendingFirst) pendingFirst = "wheel";
     if (!pendingWheel) {
-      pendingWheel = { x: e.clientX, y: e.clientY, deltaX: e.deltaX, deltaY: e.deltaY };
+      pendingWheel = { x: e.clientX, y: e.clientY, deltaX: e.deltaX, deltaY: e.deltaY, ctrl: m.ctrl, alt: m.alt, shift: m.shift, meta: m.meta };
     } else {
       pendingWheel.x = e.clientX;
       pendingWheel.y = e.clientY;
@@ -157,12 +187,13 @@ const Script = `
     if ((t === "insertText" || t === "insertFromComposition" || t === "insertReplacementText" || t === "insertFromDrop") &&
         typeof e.data === "string" && e.data) {
       flushPending();
+      var now = Date.now();
+      if ((t === "insertText" || t === "insertFromComposition") &&
+          lastCompKind === "compositionend" && lastCompText === e.data && now - lastCompAt < 50) {
+        lastCompKind = "";
+        return;
+      }
       if (t === "insertFromComposition") {
-        var now = Date.now();
-        if (lastCompKind === "compositionend" && lastCompText === e.data && now - lastCompAt < 50) {
-          lastCompKind = "";
-          return;
-        }
         lastCompKind = "insertFromComposition";
         lastCompText = e.data;
         lastCompAt = now;
@@ -186,9 +217,21 @@ const Script = `
     lastCompAt = now;
     send("compositionend", { text: text });
   }, true);
+  window.addEventListener("change", function (e) {
+    var el = e.target;
+    if (!el || el.tagName !== "SELECT") return;
+    flushPending();
+    var rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    send("selectchange", {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+      text: typeof el.value === "string" ? el.value : ""
+    });
+  }, true);
   window.addEventListener("blur", function () {
     flushPending();
-    pressedButtons = 0;
+    curClickCount = 1;
     lastCompKind = "";
     send("blur", {});
   });

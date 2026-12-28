@@ -22,22 +22,27 @@ func TestFormal_SyncQueueRingBuffer_EquivalenceAndBounds(t *testing.T) {
 			switch op := rng.Intn(10); {
 			case op < 5: // push
 				ev := PageEvent{
-					Kind:   kinds[rng.Intn(len(kinds))],
-					Source: sources[rng.Intn(len(sources))],
-					X:      float64(rng.Intn(500)),
-					Y:      float64(rng.Intn(500)),
-					DeltaX: float64(rng.Intn(20) - 10),
-					DeltaY: float64(rng.Intn(20) - 10),
+					Kind:    kinds[rng.Intn(len(kinds))],
+					Source:  sources[rng.Intn(len(sources))],
+					Buttons: rng.Intn(3),
+					Ctrl:    rng.Intn(2) == 0,
+					Shift:   rng.Intn(2) == 0,
+					X:       float64(rng.Intn(500)),
+					Y:       float64(rng.Intn(500)),
+					DeltaX:  float64(rng.Intn(20) - 10),
+					DeltaY:  float64(rng.Intn(20) - 10),
 				}
 				gotOverflow := q.push(ev)
 				wantOverflow := false
 				coalesced := false
 				if len(oracle) > 0 {
 					last := &oracle[len(oracle)-1]
-					if ev.Kind == "pointermove" && last.Kind == "pointermove" && last.Source == ev.Source {
+					if ev.Kind == "pointermove" && last.Kind == "pointermove" &&
+						last.Source == ev.Source && last.Modifiers() == ev.Modifiers() && last.Buttons == ev.Buttons {
 						*last = ev
 						coalesced = true
-					} else if ev.Kind == "wheel" && last.Kind == "wheel" && last.Source == ev.Source {
+					} else if ev.Kind == "wheel" && last.Kind == "wheel" &&
+						last.Source == ev.Source && last.Modifiers() == ev.Modifiers() {
 						last.DeltaX += ev.DeltaX
 						last.DeltaY += ev.DeltaY
 						last.X, last.Y = ev.X, ev.Y

@@ -179,7 +179,7 @@ func (s *SyncService) applyArrangePlan(wins []arrangeWinRef, rects []winmgr.Rect
 			moved = append(moved, w)
 		}
 		if screen != nil {
-			if err := s.applyWindowRect(w.hwnd, *screen); err != nil {
+			if err := s.applyWindowVisibleRect(w.hwnd, *screen); err != nil {
 				return rollback(err)
 			}
 			if restore == nil {
@@ -288,6 +288,9 @@ func (s *SyncService) startMirror(sess *syncSession) {
 	sess.followerHWNDs = resolvedFollowers
 	sess.mu.Unlock()
 	s.winMu.Unlock()
+	if s.getWindowGeometry == nil {
+		winmgr.FocusWindow(masterHWND, sess.master.PID)
+	}
 	if sess.isTornDown() {
 		return
 	}
@@ -376,7 +379,16 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 		if err != nil {
 			continue
 		}
-		screen, placement := winmgr.PlanWindowMirror(pl, scr, fpl, fscr)
+		targetMasterScr := scr
+		if s.getWindowGeometry == nil {
+			mDPI := winmgr.WindowMonitorDPI(masterHWND)
+			fDPI := winmgr.WindowMonitorDPI(ref.hwnd)
+			if mDPI > 0 && fDPI > 0 && mDPI != fDPI {
+				targetMasterScr.Width = int32(int64(scr.Width) * int64(fDPI) / int64(mDPI))
+				targetMasterScr.Height = int32(int64(scr.Height) * int64(fDPI) / int64(mDPI))
+			}
+		}
+		screen, placement := winmgr.PlanWindowMirror(pl, targetMasterScr, fpl, fscr)
 		if screen != nil {
 			_ = s.applyWindowRect(ref.hwnd, *screen)
 		} else if placement != nil {
@@ -409,6 +421,13 @@ func (s *SyncService) applyWindowRect(hwnd uintptr, r winmgr.Rect) error {
 		return s.setWindowRect(hwnd, r)
 	}
 	return winmgr.SetWindowRect(hwnd, r)
+}
+
+func (s *SyncService) applyWindowVisibleRect(hwnd uintptr, r winmgr.Rect) error {
+	if s.setWindowRect != nil {
+		return s.setWindowRect(hwnd, r)
+	}
+	return winmgr.SetWindowVisibleRect(hwnd, r)
 }
 
 func (s *SyncService) ownerPID(hwnd uintptr) int {

@@ -67,3 +67,7 @@ func (s *InstanceService) instanceBookmarkAccess(id string) (model.Instance, str
 func bookmarkProfileDir(userDataDir string) (string, error) {
 	return chromebookmarks.ResolveProfileDir(userDataDir)
 }
+
+func bookmarkProfileDirForWrite(userDataDir string) (string, error) {
+	return chromebookmarks.ResolveOrInitProfileDir(userDataDir)
+}

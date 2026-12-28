@@ -46,11 +46,13 @@ func (q *syncQueue) push(ev PageEvent) (overflow bool) {
 	if q.count > 0 {
 		lastIdx := (q.head + q.count - 1) % q.cap
 		last := &q.items[lastIdx]
-		if ev.Kind == "pointermove" && last.Kind == "pointermove" && last.Source == ev.Source {
+		if ev.Kind == "pointermove" && last.Kind == "pointermove" &&
+			last.Source == ev.Source && last.Modifiers() == ev.Modifiers() && last.Buttons == ev.Buttons {
 			*last = ev
 			return false
 		}
-		if ev.Kind == "wheel" && last.Kind == "wheel" && last.Source == ev.Source {
+		if ev.Kind == "wheel" && last.Kind == "wheel" &&
+			last.Source == ev.Source && last.Modifiers() == ev.Modifiers() {
 			last.DeltaX += ev.DeltaX
 			last.DeltaY += ev.DeltaY
 			last.X, last.Y = ev.X, ev.Y
@@ -580,6 +582,8 @@ func (w *followerWorker) dispatch(ctx context.Context, ev PageEvent) {
 			w.clearFollowerInputs(ft)
 			_, _ = w.client.Call(cctx, sid, "Page.reload", nil)
 		}
+	case "historydelta":
+		w.dispatchHistoryDelta(cctx, ev.Source, ev.Delta)
 	case "release":
 		w.releaseAllInputs(cctx)
 	default:
@@ -820,6 +824,8 @@ type (
 		Type                  string `json:"type"`
 		Key                   string `json:"key,omitempty"`
 		Code                  string `json:"code"`
+		Text                  string `json:"text,omitempty"`
+		UnmodifiedText        string `json:"unmodifiedText,omitempty"`
 		WindowsVirtualKeyCode int    `json:"windowsVirtualKeyCode"`
 		Modifiers             int    `json:"modifiers,omitempty"`
 		IsKeypad              bool   `json:"isKeypad,omitempty"`
@@ -841,18 +847,26 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 			return // right-click opens native context menu
 		}
 		x, y := w.scale(ev.X, ev.Y)
+		btn := cdpMouseButton(ev.Button)
+		if ev.Kind == "pointermove" && ev.Button < 0 {
+			btn = cdpMouseButtonFromMask(ev.Buttons)
+		}
+		cc := ev.ClickCount
+		if cc < 1 {
+			cc = 1
+		}
 		p := mouseEventParam{
 			Type:      "mouseMoved",
 			X:         x,
 			Y:         y,
-			Button:    cdpMouseButton(ev.Button),
+			Button:    btn,
 			Buttons:   ev.Buttons,
 			Modifiers: ev.Modifiers(),
 		}
 		if ev.Kind == "pointerdown" {
-			p.Type, p.ClickCount = "mousePressed", 1
+			p.Type, p.ClickCount = "mousePressed", cc
 		} else if ev.Kind == "pointerup" {
-			p.Type, p.ClickCount = "mouseReleased", 1
+			p.Type, p.ClickCount = "mouseReleased", cc
 		}
 		_, err := w.client.Call(ctx, sid, "Input.dispatchMouseEvent", p)
 		switch ev.Kind {
@@ -925,13 +939,13 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 				vk = held.vk
 			}
 		}
-		// Key events omit text intentionally: characters are inserted once via
-		// Input.insertText on input/compositionend events.
+		// Printable characters are inserted via Input.insertText, but Enter
+		// requires Text:"\r" on keyDown for Chromium form submit and newlines.
 		typ := "keyDown"
 		if ev.Kind == "keyup" {
 			typ = "keyUp"
 		}
-		_, err := w.client.Call(ctx, sid, "Input.dispatchKeyEvent", keyEventParam{
+		keyParam := keyEventParam{
 			Type:                  typ,
 			Key:                   key,
 			Code:                  ev.Code,
@@ -939,7 +953,12 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 			Modifiers:             ev.Modifiers(),
 			IsKeypad:              ev.Location == 3,
 			AutoRepeat:            ev.Repeat,
-		})
+		}
+		if typ == "keyDown" && (key == "Enter" || ev.Code == "NumpadEnter") {
+			keyParam.Text = "\r"
+			keyParam.UnmodifiedText = "\r"
+		}
+		_, err := w.client.Call(ctx, sid, "Input.dispatchKeyEvent", keyParam)
 		if ev.Kind == "keydown" {
 			if err == nil {
 				w.recordKey(ft, key, ev.Code, vk, true)
@@ -951,7 +970,53 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 		if ev.Text != "" {
 			_, _ = w.client.Call(ctx, sid, "Input.insertText", insertTextParam{Text: ev.Text})
 		}
+	case "selectchange":
+		x, y := w.scale(ev.X, ev.Y)
+		w.dispatchSelectChange(ctx, sid, x, y, ev.Text)
 	}
+}
+
+func (w *followerWorker) dispatchSelectChange(ctx context.Context, sid string, x, y float64, value string) {
+	valJSON, err := json.Marshal(value)
+	if err != nil {
+		return
+	}
+	expr := fmt.Sprintf(`(function(x,y,val){var el=document.elementFromPoint(x,y);if(el&&el.tagName!=="SELECT"&&el.closest)el=el.closest("select");if(!el||el.tagName!=="SELECT")return;var d=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value");if(d&&d.set){d.set.call(el,val);}else{el.value=val;}el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));})(%v,%v,%s)`, x, y, string(valJSON))
+	_, _ = w.client.Call(ctx, sid, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": true,
+	})
+}
+
+func (w *followerWorker) dispatchHistoryDelta(ctx context.Context, masterTarget string, delta int) {
+	if delta == 0 {
+		return
+	}
+	ft, sid, ok := w.sessionFor(masterTarget)
+	if !ok {
+		return
+	}
+	raw, err := w.client.Call(ctx, sid, "Page.getNavigationHistory", nil)
+	if err != nil {
+		return
+	}
+	var hist struct {
+		CurrentIndex int `json:"currentIndex"`
+		Entries      []struct {
+			ID int `json:"id"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(raw, &hist); err != nil {
+		return
+	}
+	idx := hist.CurrentIndex + delta
+	if idx < 0 || idx >= len(hist.Entries) {
+		return
+	}
+	w.clearFollowerInputs(ft)
+	_, _ = w.client.Call(ctx, sid, "Page.navigateToHistoryEntry", map[string]any{
+		"entryId": hist.Entries[idx].ID,
+	})
 }
 
 func (w *followerWorker) releaseTargetInputs(ctx context.Context, ft string) {
@@ -1086,4 +1151,21 @@ func cdpMouseButton(b int) string {
 		return cdpMouseButtons[b]
 	}
 	return "none"
+}
+
+func cdpMouseButtonFromMask(mask int) string {
+	switch {
+	case mask&1 != 0:
+		return "left"
+	case mask&2 != 0:
+		return "right"
+	case mask&4 != 0:
+		return "middle"
+	case mask&8 != 0:
+		return "back"
+	case mask&16 != 0:
+		return "forward"
+	default:
+		return "none"
+	}
 }

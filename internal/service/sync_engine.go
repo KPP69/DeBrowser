@@ -34,6 +34,10 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 		// still empty for a new tab. offerTarget below only
 		// creates follower tabs once the URL is known.
 		sess.noteTargetURL(tid, p.TargetInfo.URL)
+		openerID := p.TargetInfo.OpenerID
+		if openerID != "" {
+			sess.registerMasterPopup(tid, openerID, p.TargetInfo.URL)
+		}
 		lifecycle.SafeGo(nil, "sync.attachMasterTarget", func() {
 			ctx, cancel := context.WithTimeout(sess.ctx, 10*time.Second)
 			defer cancel()
@@ -52,10 +56,23 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 			if !sess.live() {
 				return
 			}
+			if openerID != "" {
+				// Wait up to 2.5s for followers to open and pair their own
+				// popup from the mirrored click before falling back to offerTarget.
+				timer := time.NewTimer(2500 * time.Millisecond)
+				select {
+				case <-sess.ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				if !sess.hasTargetURL(tid) || !sess.live() {
+					return
+				}
+			}
 			// A user-created tab becomes a follower tab
-			// exactly once: offerTarget is URL-gated and the
-			// worker's ensure path is single-flight, shared
-			// with the visibility path.
+			// exactly once: offerTarget is URL-gated and skips
+			// already-paired followers.
 			sess.offerTarget(tid)
 		})
 	})
@@ -113,6 +130,9 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 
 	client.On("Page.frameStartedNavigating", func(ev cdp.Event) {
 		s.onMasterNavigation(sess, ev)
+	})
+	client.On("Page.frameNavigated", func(ev cdp.Event) {
+		s.onMasterFrameNavigated(sess, ev)
 	})
 
 	// A JavaScript dialog on the master pauses dispatch until
@@ -184,45 +204,141 @@ func (s *SyncService) onMasterNavigation(sess *syncSession, ev cdp.Event) {
 	if frameID := sess.masterTrack.mainFrameOf(active); frameID == "" || frameID != p.FrameID {
 		return
 	}
-	if !sess.live() {
+	sess.dispatchMu.RLock()
+	defer sess.dispatchMu.RUnlock()
+	live, epoch := sess.liveEpoch()
+	if !live {
 		return
 	}
-	// Short-window dedup by loader: one navigation is handled
-	// exactly once even if the event is delivered twice.
+	if !sess.claimNavLoader(p.LoaderID) {
+		return
+	}
+
+	var ev2 PageEvent
+	switch p.NavigationType {
+	case "reload", "reloadBypassingCache", "Reload", "ReloadBypassingCache":
+		ev2 = PageEvent{Kind: "reload", Source: active, Epoch: epoch}
+	case "backForward", "BackForward":
+		ev2 = PageEvent{Kind: "navigate", Source: active, Text: p.URL, Epoch: epoch}
+	default:
+		ev2 = PageEvent{Kind: "navigate", Source: active, Text: p.URL, Epoch: epoch}
+	}
+	sess.forEachFollower(func(w *followerWorker) {
+		w.enqueue(ev2)
+	})
+}
+
+func (sess *syncSession) claimNavLoader(loaderID string) bool {
 	sess.navMu.Lock()
+	defer sess.navMu.Unlock()
 	now := time.Now()
+	if sess.navSeen == nil {
+		sess.navSeen = map[string]time.Time{}
+	}
 	for k, at := range sess.navSeen {
 		if now.Sub(at) > 15*time.Second {
 			delete(sess.navSeen, k)
 		}
 	}
-	if p.LoaderID != "" {
-		if _, dup := sess.navSeen[p.LoaderID]; dup {
-			sess.navMu.Unlock()
+	if loaderID != "" {
+		if _, dup := sess.navSeen[loaderID]; dup {
+			return false
+		}
+		sess.navSeen[loaderID] = now
+	}
+	return true
+}
+
+// onMasterFrameNavigated handles stable CDP Page.frameNavigated events for
+// address-bar/bookmark navigations and back/forward history moves.
+func (s *SyncService) onMasterFrameNavigated(sess *syncSession, ev cdp.Event) {
+	var p struct {
+		Frame struct {
+			ID       string `json:"id"`
+			ParentID string `json:"parentId"`
+			LoaderID string `json:"loaderId"`
+			URL      string `json:"url"`
+		} `json:"frame"`
+	}
+	if err := json.Unmarshal(ev.Params, &p); err != nil || p.Frame.ParentID != "" {
+		return
+	}
+	sess.mu.Lock()
+	active := sess.activeTarget
+	client := sess.masterClient
+	sess.mu.Unlock()
+	if active == "" || ev.SessionID == "" || client == nil {
+		return
+	}
+	if sid, ok := sess.masterTrack.Session(active); !ok || sid != ev.SessionID {
+		return
+	}
+	if frameID := sess.masterTrack.mainFrameOf(active); frameID != "" && frameID != p.Frame.ID {
+		return
+	}
+	lifecycle.SafeGo(nil, "sync.masterFrameNavigated", func() {
+		hctx, cancel := context.WithTimeout(sess.ctx, 1500*time.Millisecond)
+		defer cancel()
+		raw, err := client.Call(hctx, ev.SessionID, "Page.getNavigationHistory", nil)
+		if err != nil {
 			return
 		}
-		sess.navSeen[p.LoaderID] = now
-	}
-	sess.navMu.Unlock()
+		var hist struct {
+			CurrentIndex int `json:"currentIndex"`
+			Entries      []struct {
+				ID             int    `json:"id"`
+				URL            string `json:"url"`
+				TransitionType string `json:"transitionType"`
+			} `json:"entries"`
+		}
+		if err := json.Unmarshal(raw, &hist); err != nil ||
+			hist.CurrentIndex < 0 || hist.CurrentIndex >= len(hist.Entries) {
+			return
+		}
+		cur := hist.Entries[hist.CurrentIndex]
+		newEntries := make(map[int]int, len(hist.Entries))
+		for i, e := range hist.Entries {
+			newEntries[e.ID] = i
+		}
 
-	var ev2 PageEvent
-	switch p.NavigationType {
-	case "Reload", "ReloadBypassingCache":
-		ev2 = PageEvent{Kind: "reload", Source: active}
-	case "BackForward":
-		// Direction is not carried by this event; the
-		// transition is ambiguous, so history moves are
-		// driven by the keyboard path instead (Backspace/Alt
-		// arrows are ordinary key events). A BackForward
-		// navigation initiated from the browser UI is
-		// detected via the URL change below as a plain
-		// navigation to the same URL the master landed on.
-		ev2 = PageEvent{Kind: "navigate", Source: active, Text: p.URL}
-	default:
-		ev2 = PageEvent{Kind: "navigate", Source: active, Text: p.URL}
-	}
-	sess.forEachFollower(func(w *followerWorker) {
-		w.enqueue(ev2)
+		sess.navMu.Lock()
+		if sess.navHist == nil {
+			sess.navHist = map[string]masterNavState{}
+		}
+		prev, hadPrev := sess.navHist[active]
+		sess.navHist[active] = masterNavState{index: hist.CurrentIndex, entries: newEntries}
+		sess.navMu.Unlock()
+
+		var historyDelta int
+		if hadPrev {
+			if _, wasInPrior := prev.entries[cur.ID]; wasInPrior && hist.CurrentIndex != prev.index {
+				historyDelta = hist.CurrentIndex - prev.index
+			}
+		}
+
+		sess.dispatchMu.RLock()
+		defer sess.dispatchMu.RUnlock()
+		live, epoch := sess.liveEpoch()
+		if !live {
+			return
+		}
+		if !sess.claimNavLoader(p.Frame.LoaderID) {
+			return
+		}
+		var ev2 PageEvent
+		if historyDelta != 0 {
+			ev2 = PageEvent{Kind: "historydelta", Source: active, Delta: historyDelta, Epoch: epoch}
+		} else {
+			switch cur.TransitionType {
+			case "typed", "auto_bookmark", "generated", "keyword":
+				ev2 = PageEvent{Kind: "navigate", Source: active, Text: cur.URL, Epoch: epoch}
+			default:
+				return
+			}
+		}
+		sess.forEachFollower(func(w *followerWorker) {
+			w.enqueue(ev2)
+		})
 	})
 }
 
@@ -239,10 +355,6 @@ func (s *SyncService) onMasterEvent(sess *syncSession, targetID string, ev PageE
 		return // only the confirmed active page is a source
 	}
 	if ev.Kind == "blur" {
-		sess.compMu.Lock()
-		sess.compPending = false
-		sess.compText = ""
-		sess.compMu.Unlock()
 		sess.forEachFollower(func(w *followerWorker) {
 			w.enqueue(PageEvent{Kind: "release", Source: targetID})
 		})
