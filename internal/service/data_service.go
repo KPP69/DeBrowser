@@ -165,7 +165,7 @@ func (s *DataService) SetLogCapacity(operationID string, bytes int64) error {
 	op.Step("保存容量设置", logging.StatusSuccess, nil)
 	if _, err := s.logs.SetCapacityLimit(bytes); err != nil {
 		if rerr := s.app.saveLogCapacity(prevLimit); rerr != nil {
-			op.Step("回滚容量设置", logging.StatusFailed, map[string]any{"error": logging.ScrubErrorText(rerr.Error())})
+			op.Step("回滚容量设置", logging.StatusFailed, map[string]string{"error": logging.ScrubErrorText(rerr.Error())})
 		}
 		op.Step("执行容量清理", logging.StatusFailed, nil)
 		finishOp(op, err)
