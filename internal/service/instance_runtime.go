@@ -459,11 +459,6 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	return fmt.Errorf("关闭未完成：浏览器未能正常退出，实例仍在运行")
 }
 
-// StopAllInstancesForShutdown closes every DeBrowser-tracked running browser
-// instance concurrently during confirmed application exit: it first sends a
-// graceful close (WM_CLOSE) up to timeout, then falls back to identity-verified
-// ForceClose (2s) so no managed browser is orphaned. Package-level so Wails
-// never exposes a shutdown RPC on InstanceService.
 // ActiveInstanceCount returns the live count of tracked running or starting
 // browser instances. Package-level so Wails never exposes an extra RPC.
 func ActiveInstanceCount(s *InstanceService) int {
@@ -488,6 +483,11 @@ func ActiveInstanceCount(s *InstanceService) int {
 	return count
 }
 
+// StopAllInstancesForShutdown closes every DeBrowser-tracked running browser
+// instance concurrently during confirmed application exit: it first sends a
+// graceful close (WM_CLOSE) up to timeout, then falls back to identity-verified
+// ForceClose (2s) so no managed browser is orphaned. Package-level so Wails
+// never exposes a shutdown RPC on InstanceService.
 func StopAllInstancesForShutdown(s *InstanceService, timeout time.Duration) {
 	if s == nil {
 		return

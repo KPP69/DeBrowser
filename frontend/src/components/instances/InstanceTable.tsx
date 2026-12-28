@@ -103,7 +103,12 @@ export default function InstanceTable({
                   className="h-4 w-4 accent-(--accent)"
                   checked={allSelected}
                   disabled={batchBusy}
-                  ref={(el) => { if (el) el.indeterminate = !allSelected && selectedIds.size > 0; }}
+                  ref={(el) => {
+                    if (el) {
+                      const visibleSelected = displayInstances.some((i) => selectedIds.has(i.id));
+                      el.indeterminate = !allSelected && visibleSelected;
+                    }
+                  }}
                   onChange={(e) => onToggleSelectAll(e.target.checked)}
                 />
               </th>

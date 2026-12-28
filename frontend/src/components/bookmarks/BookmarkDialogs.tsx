@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { InstanceService } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import { Modal, ModalFooter } from "../Modal";
@@ -199,6 +199,13 @@ export function ImportFromInstanceDialog(props: {
   };
 
   const stoppedInstances = instances.filter((i) => i.status === "stopped");
+  const selectRef = useRef<HTMLSelectElement | null>(null);
+
+  useEffect(() => {
+    if (!loading && stoppedInstances.length > 0) {
+      selectRef.current?.focus();
+    }
+  }, [loading, stoppedInstances.length]);
 
   return (
     <Modal
@@ -230,6 +237,7 @@ export function ImportFromInstanceDialog(props: {
           <label className="flex flex-col gap-1 text-sm">
             来源实例
             <select
+              ref={selectRef}
               data-autofocus
               className={inputCls}
               value={selectedId}

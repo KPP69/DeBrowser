@@ -173,7 +173,7 @@ DeBrowser 采用模块化单体：单个 Go 二进制内嵌 React 前端，通�
 实例与 `data/profiles/` 下目录一对一绑定，由数据库唯一约束与服务检查共同保证：
 - 新建支持顺序编号（`P-1`、`P-2`……只增不复用）、自定新建或复用未绑定目录（不复制内容）；编辑支持重命名（连带数据移动）或换绑（原目录保留）。
 - 删除默认仅删记录；显式“删除实例及实例文件”时，先证明真实路径严格位于受管目录内并拒绝符号链接/重解析点 → 移入隔离目录 → 删除数据库记录（失败则重命名回原路径）→ 清理隔离目录（遇只读属性清除后重试）。
-- 书签目录由 `chromebookmarks.ResolveProfileDir` 优先按 `Local State` 的 `profile.last_used` 解析，缺失时仅在 `Default` 存在时回退，并拒绝越界符号链接或 junction。
+- 书签目录由 `chromebookmarks.ResolveProfileDir` 优先按 `Local State` 的 `profile.last_used` 解析（只读场景缺失时仅在 `Default` 存在时回退；首次写入场景由 `chromebookmarks.ResolveOrInitProfileDir` 按需初始化 `Default` 目录），并拒绝越界符号链接或 junction。
 
 ### 6.4 代理
 
@@ -187,6 +187,7 @@ DeBrowser 采用模块化单体：单个 Go 二进制内嵌 React 前端，通�
 两套独立数据：SQLite 资源库树与各实例原生 Chromium `Bookmarks` 文件，互不自动回写，仅通过显式分发同步：
 - 读写前按运行时生效状态确认所选目标实例已停止，运行中或无法确认一律禁止；同步弹窗仅处理所选目标实例。
 - 写盘走「同目录临时文件 → 校验 → 原文件备份为 `Bookmarks.debwbak` → 原子替换」，分发只增不删、同名文件夹复用、同文件夹重复 URL 跳过。
+- 支持通过 `BookmarkService.ImportFromInstance` 从已关闭实例的原生 `Bookmarks` 导入有效书签到资源库（同级同名文件夹复用、重复 URL 跳过，不修改源实例文件）。
 - 聚合搜索仅返回名称、URL 与不同实例数，不暴露实例明细；精确目标仅暂存后端短期会话，执行前重新核验实例状态与节点路径。
 
 ### 6.6 多开同步

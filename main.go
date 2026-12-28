@@ -105,7 +105,7 @@ func run() error {
 	}
 
 	// The startup record deliberately carries no filesystem paths:
-	// log files leave the machine in log exports, and
+	// log files may be shared for diagnostics, and
 	// absolute paths disclose the user's directory layout.
 	logger.Info("starting debrowser")
 

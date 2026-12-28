@@ -19,6 +19,7 @@ import type {
 } from "../../bindings/github.com/KPP69/DeBrowser/internal/service/models.ts";
 
 // Binding method IDs from bindings/github.com/KPP69/DeBrowser/internal/service/syncservice.ts.
+const ARRANGE_SYNC_WINDOWS_ID = 3619196690;
 const GET_SYNC_CANDIDATES_ID = 2682537635;
 const GET_SYNC_STATE_ID = 2179054590;
 const LIST_SYNC_MONITORS_ID = 897972822;
@@ -321,6 +322,7 @@ test("SyncPage selects master & follower, starts sync, and stops sync", async ()
   let syncState: SyncStateView = STOPPED_STATE;
 
   handler = (methodID, args) => {
+    if (methodID === ARRANGE_SYNC_WINDOWS_ID) return null;
     if (methodID === LIST_SYNC_MONITORS_ID) return DEFAULT_MONITORS;
     if (methodID === GET_SYNC_CANDIDATES_ID) return candidates;
     if (methodID === GET_SYNC_STATE_ID) return syncState;
@@ -383,6 +385,11 @@ test("SyncPage selects master & follower, starts sync, and stops sync", async ()
       findButton(container, "开始同步").click();
     });
     await flush();
+
+    const arrangeCalls = calls.filter((c) => c.methodID === ARRANGE_SYNC_WINDOWS_ID);
+    assert.equal(arrangeCalls.length, 1);
+    assert.deepEqual(arrangeCalls[0].args[1], ["m-1", "f-1"]);
+    assert.equal(arrangeCalls[0].args[2], 1);
 
     const startCalls = calls.filter((c) => c.methodID === START_SYNC_ID);
     assert.equal(startCalls.length, 1);

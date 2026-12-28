@@ -68,6 +68,7 @@ type syncSession struct {
 
 	targetMu       sync.Mutex
 	targetURLs     map[string]string
+	popupGrace     map[string]time.Time
 	popupMu        sync.Mutex
 	masterPopups   []pendingMasterPopup
 	followerPopups []pendingFollowerPopup
@@ -658,6 +659,41 @@ func originsCompatible(a, b string) bool {
 	return a == "" || b == "" || a == b
 }
 
+func (sess *syncSession) setPopupGrace(tid string, until time.Time) {
+	if tid == "" {
+		return
+	}
+	sess.targetMu.Lock()
+	if sess.popupGrace == nil {
+		sess.popupGrace = map[string]time.Time{}
+	}
+	sess.popupGrace[tid] = until
+	sess.targetMu.Unlock()
+}
+
+func (sess *syncSession) clearPopupGrace(tid string) {
+	if tid == "" {
+		return
+	}
+	sess.targetMu.Lock()
+	delete(sess.popupGrace, tid)
+	sess.targetMu.Unlock()
+}
+
+func (sess *syncSession) inPopupGrace(tid string) bool {
+	if tid == "" {
+		return false
+	}
+	sess.targetMu.Lock()
+	until, ok := sess.popupGrace[tid]
+	if ok && !time.Now().Before(until) {
+		delete(sess.popupGrace, tid)
+		ok = false
+	}
+	sess.targetMu.Unlock()
+	return ok
+}
+
 func (sess *syncSession) prunePopupsLocked(now time.Time) {
 	keptM := sess.masterPopups[:0]
 	for _, mp := range sess.masterPopups {
@@ -665,6 +701,7 @@ func (sess *syncSession) prunePopupsLocked(now time.Time) {
 			keptM = append(keptM, mp)
 		}
 	}
+	clear(sess.masterPopups[len(keptM):])
 	sess.masterPopups = keptM
 	keptF := sess.followerPopups[:0]
 	for _, fp := range sess.followerPopups {
@@ -672,6 +709,7 @@ func (sess *syncSession) prunePopupsLocked(now time.Time) {
 			keptF = append(keptF, fp)
 		}
 	}
+	clear(sess.followerPopups[len(keptF):])
 	sess.followerPopups = keptF
 }
 

@@ -19,28 +19,30 @@ func bareSession() *syncSession {
 	}
 }
 
-func TestCompositionTwinDedup(t *testing.T) {
+func TestDispatchForwardsCompositionAndInput(t *testing.T) {
+	// IME compositionend/input dedup is performed at the source in capture/script.go;
+	// syncSession.dispatch forwards all captured events in order without dropping.
 	sess := bareSession()
 	w := newFollowerWorker("f1", nil, nil)
 	sess.followers["f1"] = w
 
 	sess.dispatch(PageEvent{Kind: "compositionend", Source: "M", Text: "你好"})
-	sess.dispatch(PageEvent{Kind: "input", Source: "M", Text: "你好"}) // twin: dropped
-	sess.dispatch(PageEvent{Kind: "input", Source: "M", Text: "!"})  // real: kept
+	sess.dispatch(PageEvent{Kind: "input", Source: "M", Text: "你好"})
+	sess.dispatch(PageEvent{Kind: "input", Source: "M", Text: "!"})
 
 	got := []PageEvent{}
-	for i := 0; i < 2; i++ {
+	for i := 0; i < 3; i++ {
 		ev, ok := popQueueForTest(w.queue, 2*time.Second)
 		if !ok {
 			t.Fatalf("expected queued event %d", i)
 		}
 		got = append(got, ev)
 	}
-	if got[0].Kind != "compositionend" || got[1].Text != "!" {
-		t.Fatalf("queue = %+v, want compositionend + '!'", got)
+	if got[0].Kind != "compositionend" || got[1].Text != "你好" || got[2].Text != "!" {
+		t.Fatalf("queue = %+v, want compositionend + '你好' + '!'", got)
 	}
 	if _, ok := popQueueForTest(w.queue, 50*time.Millisecond); ok {
-		t.Fatal("unexpected third event in queue")
+		t.Fatal("unexpected fourth event in queue")
 	}
 }
 

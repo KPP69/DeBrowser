@@ -192,6 +192,7 @@ func windowVisibleFrameInsets(hwnd uintptr) (left, top, right, bottom int32) {
 }
 
 func setWindowVisibleRect(hwnd uintptr, r Rect) error {
+	beforeDPI := windowMonitorDPI(hwnd)
 	l, t, ri, b := windowVisibleFrameInsets(hwnd)
 	adjusted := Rect{
 		X:      r.X - l,
@@ -199,7 +200,22 @@ func setWindowVisibleRect(hwnd uintptr, r Rect) error {
 		Width:  r.Width + l + ri,
 		Height: r.Height + t + b,
 	}
-	return setWindowRect(hwnd, adjusted)
+	if err := setWindowRect(hwnd, adjusted); err != nil {
+		return err
+	}
+	if windowMonitorDPI(hwnd) != beforeDPI {
+		l2, t2, ri2, b2 := windowVisibleFrameInsets(hwnd)
+		if l2 != l || t2 != t || ri2 != ri || b2 != b {
+			adjusted2 := Rect{
+				X:      r.X - l2,
+				Y:      r.Y - t2,
+				Width:  r.Width + l2 + ri2,
+				Height: r.Height + t2 + b2,
+			}
+			return setWindowRect(hwnd, adjusted2)
+		}
+	}
+	return nil
 }
 
 func windowMonitorDPI(hwnd uintptr) uint32 {

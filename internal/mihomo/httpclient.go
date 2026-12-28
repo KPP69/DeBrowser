@@ -249,6 +249,14 @@ func hasEnvProxyConfig() bool {
 	return false
 }
 
+const (
+	// ControllerPort is the loopback port used by DeBrowser's managed Mihomo API.
+	ControllerPort = 19097
+	// ListenerPortBase and ListenerPortSpan define DeBrowser's per-instance proxy listener range.
+	ListenerPortBase = 21001
+	ListenerPortSpan = 1000
+)
+
 func isDeBrowserSelfProxyURL(u *url.URL) bool {
 	if u == nil {
 		return false
@@ -257,7 +265,7 @@ func isDeBrowserSelfProxyURL(u *url.URL) bool {
 	if err != nil {
 		return false
 	}
-	if port != 19097 && (port < 21001 || port >= 22001) {
+	if port != ControllerPort && (port < ListenerPortBase || port >= ListenerPortBase+ListenerPortSpan) {
 		return false
 	}
 	host := strings.TrimSuffix(strings.ToLower(strings.Trim(u.Hostname(), "[]")), ".")

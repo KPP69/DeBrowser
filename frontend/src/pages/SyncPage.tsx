@@ -215,7 +215,8 @@ export default function SyncPage() {
             notifyWarning(`自动排列窗口失败，将继续开始同步：${errText(err)}`);
           }
         }
-        await SyncService.StartSync(op, selection.masterId, selection.followerIds);
+        const cur = selectionRef.current;
+        await SyncService.StartSync(op, cur.masterId, cur.followerIds);
       },
       "同步已开始",
     );

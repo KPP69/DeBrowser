@@ -305,10 +305,7 @@ func (s *ProxyService) commitReplacedNodes(src model.ProxySource, nodes []parsed
 		res, rerr := s.markDesiredAndReloadDetailed(ctx)
 		if rerr != nil {
 			if isMihomoConfigRejection(rerr) {
-				if res.restoreErr != nil {
-					return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效；且恢复原配置失败：%w）：%w", res.restoreErr, rerr)
-				}
-				return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效）：%w", rerr)
+				return formatConfigRejectionErr(res, rerr)
 			}
 			return rerr
 		}

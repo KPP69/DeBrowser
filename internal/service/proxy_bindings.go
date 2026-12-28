@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	proxyListenerBase = 21001
-	proxyListenerSpan = 1000
+	proxyListenerBase = mihomo.ListenerPortBase
+	proxyListenerSpan = mihomo.ListenerPortSpan
 )
 
 // ListBindings returns all instance-to-node bindings with resolved display names.
@@ -178,10 +178,7 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 		res, err := s.markDesiredAndReloadDetailed(ctx)
 		if err != nil && isMihomoConfigRejection(err) {
 			if !liveSwitch {
-				if res.restoreErr != nil {
-					return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效；且恢复原配置失败：%w）：%w", res.restoreErr, err)
-				}
-				return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效）：%w", err)
+				return formatConfigRejectionErr(res, err)
 			}
 			// Explicit Mihomo rejection on live switch: roll back SQLite to previous node
 			// so DB, disk, and running core stay consistent without forcing restart.

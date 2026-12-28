@@ -59,6 +59,8 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 			if openerID != "" {
 				// Wait up to 2.5s for followers to open and pair their own
 				// popup from the mirrored click before falling back to offerTarget.
+				sess.setPopupGrace(tid, time.Now().Add(2500*time.Millisecond))
+				defer sess.clearPopupGrace(tid)
 				timer := time.NewTimer(2500 * time.Millisecond)
 				select {
 				case <-sess.ctx.Done():
@@ -66,6 +68,7 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 					return
 				case <-timer.C:
 				}
+				sess.clearPopupGrace(tid)
 				if !sess.hasTargetURL(tid) || !sess.live() {
 					return
 				}
@@ -99,7 +102,7 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 		}
 		wasKnown := sess.targetURL(tid) != ""
 		sess.noteTargetURL(tid, p.TargetInfo.URL)
-		if !wasKnown && sess.live() {
+		if !wasKnown && sess.live() && !sess.inPopupGrace(tid) {
 			sess.offerTarget(tid)
 		}
 	})
@@ -112,6 +115,10 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 			return
 		}
 		sess.forgetTargetURL(p.TargetID)
+		sess.clearPopupGrace(p.TargetID)
+		sess.navMu.Lock()
+		delete(sess.navHist, p.TargetID)
+		sess.navMu.Unlock()
 		sid := sess.masterTrack.Forget(p.TargetID)
 		sess.dropDialogTarget("master", p.TargetID)
 		if sid != "" {
@@ -210,6 +217,11 @@ func (s *SyncService) onMasterNavigation(sess *syncSession, ev cdp.Event) {
 	if !live {
 		return
 	}
+	// Let onMasterFrameNavigated claim backForward navigations so it can
+	// compute and emit the exact historydelta instead of a plain navigate.
+	if p.NavigationType == "backForward" || p.NavigationType == "BackForward" {
+		return
+	}
 	if !sess.claimNavLoader(p.LoaderID) {
 		return
 	}
@@ -218,8 +230,6 @@ func (s *SyncService) onMasterNavigation(sess *syncSession, ev cdp.Event) {
 	switch p.NavigationType {
 	case "reload", "reloadBypassingCache", "Reload", "ReloadBypassingCache":
 		ev2 = PageEvent{Kind: "reload", Source: active, Epoch: epoch}
-	case "backForward", "BackForward":
-		ev2 = PageEvent{Kind: "navigate", Source: active, Text: p.URL, Epoch: epoch}
 	default:
 		ev2 = PageEvent{Kind: "navigate", Source: active, Text: p.URL, Epoch: epoch}
 	}
@@ -299,6 +309,13 @@ func (s *SyncService) onMasterFrameNavigated(sess *syncSession, ev cdp.Event) {
 		newEntries := make(map[int]int, len(hist.Entries))
 		for i, e := range hist.Entries {
 			newEntries[e.ID] = i
+		}
+
+		sess.mu.Lock()
+		stillActive := sess.activeTarget == active
+		sess.mu.Unlock()
+		if !stillActive || !sess.hasTargetURL(active) {
+			return
 		}
 
 		sess.navMu.Lock()

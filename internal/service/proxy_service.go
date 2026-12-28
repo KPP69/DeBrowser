@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	proxyControllerPort = 19097
+	proxyControllerPort = mihomo.ControllerPort
 	nodeTestURL         = "http://www.gstatic.com/generate_204"
 	nodeTestTimeoutMs   = 5000
 	proxyDBTimeout      = 10 * time.Second
@@ -188,10 +188,11 @@ func (s *ProxyService) ensureCoreReady() error {
 		}
 		state := s.state
 		done := s.startDone
+		desired, applied := s.desiredGen, s.appliedGen
 		mgr, cl, hasStartHook := s.manager, s.httpClient, s.startCoreFn != nil
 		s.mu.Unlock()
 
-		if state == coreRunning && s.probeCoreHealthy(mgr, cl, hasStartHook) {
+		if state == coreRunning && applied == desired && s.probeCoreHealthy(mgr, cl, hasStartHook) {
 			return nil
 		}
 		if state == coreStarting && done != nil {
@@ -216,9 +217,10 @@ func (s *ProxyService) ensureCoreReady() error {
 		return err
 	}
 	s.mu.Lock()
-	state, mgr, cl, hasStartHook := s.state, s.manager, s.httpClient, s.startCoreFn != nil
+	state, desired, applied := s.state, s.desiredGen, s.appliedGen
+	mgr, cl, hasStartHook := s.manager, s.httpClient, s.startCoreFn != nil
 	s.mu.Unlock()
-	if state == coreRunning && s.probeCoreHealthy(mgr, cl, hasStartHook) {
+	if state == coreRunning && applied == desired && s.probeCoreHealthy(mgr, cl, hasStartHook) {
 		return nil
 	}
 	return fmt.Errorf("代理核心未能就绪，请重试")
@@ -248,6 +250,12 @@ func (s *ProxyService) closeInboundConnectionsAfterReload(epoch uint64, ports []
 			continue
 		}
 		seen[p] = struct{}{}
+		s.mu.Lock()
+		stillCurrent := s.state == coreRunning && s.coreEpoch == epoch && !s.shuttingDown
+		s.mu.Unlock()
+		if !stillCurrent {
+			return
+		}
 		if err := cl.CloseInboundConnections(cctx, fmt.Sprintf("inst-%d", p), p); err != nil {
 			s.warnLog("proxy: close inbound connections after reload failed", "port", p, "error", err)
 		}
@@ -700,13 +708,17 @@ func (s *ProxyService) markDesiredAndReloadDetailed(ctx context.Context) (reload
 // reconcileReload converges appliedGen -> desiredGen strictly outside s.mu
 // under single-flight s.reloadMu. If ReloadConfig fails, appliedGen stays
 // strictly behind desiredGen so proxyPortForInstance fails closed.
+func formatConfigRejectionErr(res reloadResult, err error) error {
+	if res.restoreErr != nil {
+		return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效；且恢复原配置失败：%w）：%w", res.restoreErr, err)
+	}
+	return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效）：%w", err)
+}
+
 func (s *ProxyService) reconcileReload(ctx context.Context, expectedEpoch uint64) error {
 	res, err := s.reconcileReloadDetailed(ctx, expectedEpoch)
 	if err != nil && isMihomoConfigRejection(err) {
-		if res.restoreErr != nil {
-			return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效；且恢复原配置失败：%w）：%w", res.restoreErr, err)
-		}
-		return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效）：%w", err)
+		return formatConfigRejectionErr(res, err)
 	}
 	return err
 }

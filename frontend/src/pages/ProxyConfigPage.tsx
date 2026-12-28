@@ -156,8 +156,8 @@ export default function ProxyConfigPage() {
   };
 
   const runTest = async () => {
-    const nodeIds = nodes.map((n) => n.id);
-    if (hasCoreBusy() || nodeIds.length === 0) return;
+    const nodeIds = nodesRef.current.map((n) => n.id);
+    if (hasCoreBusy() || refreshingIdsRef.current.size > 0 || nodeIds.length === 0) return;
     const seq = testGuard.next();
     await action.run(
       "test",
@@ -165,6 +165,7 @@ export default function ProxyConfigPage() {
         module: "代理",
         action: "proxy.node_test",
         errorPrefix: "测速失败：",
+        ignoreError: CORE_START_CANCELLED,
         important: true,
         onFinally: async () => {
           await reloadStatus();
@@ -172,7 +173,16 @@ export default function ProxyConfigPage() {
       },
       async (opId) => {
         if (!status?.running) {
-          await ProxyService.StartCore(opId);
+          coreInFlightRef.current += 1;
+          coreStartingRef.current = true;
+          setCoreStarting(true);
+          try {
+            await ProxyService.StartCore(opId);
+          } finally {
+            coreInFlightRef.current = Math.max(0, coreInFlightRef.current - 1);
+            coreStartingRef.current = false;
+            setCoreStarting(false);
+          }
         }
         const results = (await ProxyService.TestNodes(opId, nodeIds)) ?? [];
         if (!testGuard.isCurrent(seq)) return;
@@ -214,7 +224,7 @@ export default function ProxyConfigPage() {
   };
 
   const toggleCore = () => {
-    if (action.isBusy()) return;
+    if (action.isBusy() || refreshingIdsRef.current.size > 0) return;
     const isStarting = coreStarting || coreStartingRef.current;
     const isStopping = coreStopping || coreStoppingRef.current;
     if (isCoreToggleDisabled(busy, status, isStarting, isStopping)) return;

@@ -90,6 +90,11 @@ export default function ProxyNodePicker({
   }, [query]);
 
   useEffect(() => {
+    const maxIdx = filtered.length; // 0 = "未设置", 1..filtered.length = nodes
+    setActiveIndex((prev) => (prev > maxIdx ? maxIdx : prev));
+  }, [filtered.length]);
+
+  useEffect(() => {
     if (activeIndex < 0) return;
     optionRefs.current[activeIndex]?.scrollIntoView?.({ block: "nearest" });
   }, [activeIndex]);
@@ -199,6 +204,11 @@ export default function ProxyNodePicker({
         const target = filtered[activeIndex - 1];
         if (target) choose(target.id);
       }
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
     }
   };
 
@@ -212,7 +222,7 @@ export default function ProxyNodePicker({
     <div
       ref={menuRef}
       style={menuPos ?? undefined}
-      className="fixed z-50 flex flex-col overflow-hidden rounded-lg border border-(--border-strong) bg-(--panel-bg) shadow-xl"
+      className="fixed z-[70] flex flex-col overflow-hidden rounded-lg border border-(--border-strong) bg-(--panel-bg) shadow-xl"
     >
       {isInvalid && (
         <p className="border-b border-(--border) bg-(--warn-bg) px-3 py-1.5 text-xs text-(--warn)">

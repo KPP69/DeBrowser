@@ -317,6 +317,11 @@ export default function InstancesPage() {
       try {
         let nextIndex = 0;
         let doneCount = 0;
+        const activeNames = new Set<string>();
+        const publishProgress = (fallbackName: string) => {
+          const current = activeNames.values().next().value ?? fallbackName;
+          setBatchProgress({ verb, done: doneCount, total: items.length, current });
+        };
         const worker = async () => {
           while (nextIndex < items.length) {
             const idx = nextIndex++;
@@ -324,10 +329,11 @@ export default function InstancesPage() {
             if (isRowActing(item.id)) {
               skipped.push({ name: item.name, reason: "正在执行单行操作" });
               doneCount += 1;
-              setBatchProgress({ verb, done: doneCount, total: items.length, current: item.name });
+              publishProgress(item.name);
               continue;
             }
-            setBatchProgress({ verb, done: doneCount, total: items.length, current: item.name });
+            activeNames.add(item.name);
+            publishProgress(item.name);
             const opId = newOperationId();
             try {
               if (action === "start") await InstanceService.StartInstance(opId, item.id);
@@ -342,8 +348,9 @@ export default function InstancesPage() {
               failedIds.push(item.id);
               recordOperationFeedback(opId, false, `${verb}实例失败：${message}`, "浏览器实例", BATCH_OP_ACTION[action]);
             } finally {
+              activeNames.delete(item.name);
               doneCount += 1;
-              setBatchProgress({ verb, done: doneCount, total: items.length, current: item.name });
+              publishProgress(item.name);
             }
           }
         };
@@ -363,7 +370,7 @@ export default function InstancesPage() {
   };
 
   const runBatch = (action: BatchAction) => {
-    const plan = planBatch(action, displayInstances.filter((i) => selectedIds.has(i.id)));
+    const plan = planBatch(action, filteredInstances.filter((i) => selectedIds.has(i.id)));
     if (action === "delete" && plan.some((p) => p.run)) {
       setBatchDeletePlan(plan);
       return;
@@ -458,7 +465,7 @@ export default function InstancesPage() {
 
   const selectableInstances = filteredInstances.filter((i) => !actingIds.has(i.id));
   const allSelected = selectableInstances.length > 0 && selectableInstances.every((i) => selectedIds.has(i.id));
-  const selectionSummary = summarizeBatchSelection(displayInstances, selectedIds);
+  const selectionSummary = summarizeBatchSelection(filteredInstances, selectedIds);
   const closeBatchCreate = () => { if (!isPageLocked() && !batchCreateBusy) setBatchCreate(null); };
 
   return (
@@ -478,7 +485,10 @@ export default function InstancesPage() {
           setBatchCreateError(null);
         }}
         onRunBatch={runBatch}
-        onClearSelection={() => setSelectedIds(new Set())}
+        onClearSelection={() => {
+          lastSelectedIdRef.current = null;
+          setSelectedIds(new Set());
+        }}
         onRetryPoll={resumePolling}
       />
 

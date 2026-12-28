@@ -745,6 +745,9 @@ func (s *BookmarkService) importFromInstance(instanceID string) (ImportBookmarks
 				case "folder":
 					name := strings.TrimSpace(chromebookmarks.NameOf(item))
 					if name == "" {
+						if err := importChildren(parentID, chromebookmarks.Children(item)); err != nil {
+							return err
+						}
 						continue
 					}
 					folderID, exists := existingFolders[name]

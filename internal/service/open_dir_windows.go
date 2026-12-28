@@ -6,18 +6,19 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"unicode/utf16"
 )
 
 func platformOpenDirectory(dir string) error {
 	cleanDir := dir
 	if strings.HasPrefix(cleanDir, `\\?\UNC\`) {
 		candidate := `\\` + strings.TrimPrefix(cleanDir, `\\?\UNC\`)
-		if len(candidate) < 248 {
+		if len(utf16.Encode([]rune(candidate))) < 248 {
 			cleanDir = candidate
 		}
 	} else if strings.HasPrefix(cleanDir, `\\?\`) {
 		candidate := strings.TrimPrefix(cleanDir, `\\?\`)
-		if len(candidate) < 248 {
+		if !strings.HasPrefix(strings.ToLower(candidate), "volume{") && len(utf16.Encode([]rune(candidate))) < 248 {
 			cleanDir = candidate
 		}
 	}
