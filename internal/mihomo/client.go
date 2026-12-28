@@ -14,7 +14,10 @@ import (
 	"time"
 )
 
-const maxDiscardBodyBytes = 4096
+const (
+	maxDiscardBodyBytes     = 4096
+	maxConnectionsBodyBytes = 8 << 20
+)
 
 // Client talks to the Mihomo control API over a single pooled HTTP transport;
 // errors carry only method, path and status (never secrets or URLs).
@@ -155,4 +158,70 @@ func (c *Client) ReloadConfig(ctx context.Context, configPath string) error {
 		return &HTTPStatusError{Method: http.MethodPut, Path: "/configs", StatusCode: status}
 	}
 	return nil
+}
+
+// CloseInboundConnections closes active Mihomo connections belonging to the
+// given inbound listener name or port so live node switches take effect
+// immediately instead of riding stale HTTP/2 or Keep-Alive tunnels.
+// Streams GET /connections (capped at 8 MB) outside doRequest's 64 KB limit.
+func (c *Client) CloseInboundConnections(ctx context.Context, inboundName string, port int) error {
+	if c == nil || (inboundName == "" && port <= 0) {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/connections", nil)
+	if err != nil {
+		return unwrapTransportErr(http.MethodGet, "/connections", err)
+	}
+	if c.secret != "" {
+		req.Header.Set("Authorization", "Bearer "+c.secret)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return unwrapTransportErr(http.MethodGet, "/connections", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDiscardBodyBytes))
+		return &HTTPStatusError{Method: http.MethodGet, Path: "/connections", StatusCode: resp.StatusCode}
+	}
+	var snap struct {
+		Connections []struct {
+			ID       string `json:"id"`
+			Metadata struct {
+				InboundName string `json:"inboundName"`
+				InboundPort string `json:"inboundPort"`
+			} `json:"metadata"`
+		} `json:"connections"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxConnectionsBodyBytes)).Decode(&snap); err != nil {
+		return fmt.Errorf("GET /connections: %w", err)
+	}
+	portStr := ""
+	if port > 0 {
+		portStr = strconv.Itoa(port)
+	}
+	var firstErr error
+	for _, conn := range snap.Connections {
+		if conn.ID == "" {
+			continue
+		}
+		match := (inboundName != "" && conn.Metadata.InboundName == inboundName) ||
+			(portStr != "" && conn.Metadata.InboundPort == portStr)
+		if !match {
+			continue
+		}
+		status, _, derr := c.doRequest(ctx, http.MethodDelete, "/connections/"+url.PathEscape(conn.ID), nil, false)
+		if derr != nil {
+			if firstErr == nil {
+				firstErr = derr
+			}
+			continue
+		}
+		if status != http.StatusOK && status != http.StatusNoContent && status != http.StatusNotFound {
+			if firstErr == nil {
+				firstErr = &HTTPStatusError{Method: http.MethodDelete, Path: "/connections", StatusCode: status}
+			}
+		}
+	}
+	return firstErr
 }

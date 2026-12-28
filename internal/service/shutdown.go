@@ -62,6 +62,7 @@ func ShutdownServices(log *slog.Logger, targets ShutdownTargets) error {
 			if targets.Instance == nil {
 				return nil
 			}
+			CancelProxyShutdown(targets.Proxy)
 			if targets.CloseInstancesOnExit {
 				StopAllInstancesForShutdown(targets.Instance, 5*time.Second)
 			}

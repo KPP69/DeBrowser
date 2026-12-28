@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,6 +73,21 @@ var (
 	}
 )
 
+func isDeBrowserSelfPort(port int) bool {
+	return port == proxyControllerPort || (port >= proxyListenerBase && port < proxyListenerBase+proxyListenerSpan)
+}
+
+func isLoopbackHostOrIP(host string) bool {
+	lower := strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
+		return true
+	}
+	if addr, ok := parseProxyIPAddr(lower); ok {
+		return addr.IsLoopback() || addr.IsUnspecified()
+	}
+	return false
+}
+
 func isDisallowedSubscriptionIP(ip net.IP) bool {
 	addr, ok := netip.AddrFromSlice(ip)
 	if !ok {
@@ -107,6 +123,9 @@ func checkSubscriptionRedirect(req *http.Request, via []*http.Request) error {
 	if host == "metadata.google.internal" || host == "metadata.goog" {
 		return fmt.Errorf("拒绝访问内网地址")
 	}
+	if p, perr := strconv.Atoi(req.URL.Port()); perr == nil && isDeBrowserSelfPort(p) && isLoopbackHostOrIP(host) {
+		return fmt.Errorf("拒绝访问本地代理服务端口")
+	}
 	if addr, ok := parseProxyIPAddr(host); ok && isDisallowedSubscriptionIP(net.IP(addr.AsSlice())) {
 		return fmt.Errorf("拒绝访问内网地址")
 	}
@@ -122,6 +141,9 @@ func subscriptionDirectDialContext(ctx context.Context, network, addr string) (n
 	if err != nil {
 		return nil, err
 	}
+	if p, perr := strconv.Atoi(port); perr == nil && isDeBrowserSelfPort(p) && isLoopbackHostOrIP(host) {
+		return nil, fmt.Errorf("拒绝访问本地代理服务端口")
+	}
 	if ip := net.ParseIP(host); ip != nil {
 		if isDisallowedSubscriptionIP(ip) {
 			return nil, fmt.Errorf("拒绝访问内网地址")
@@ -133,7 +155,11 @@ func subscriptionDirectDialContext(ctx context.Context, network, addr string) (n
 		return nil, err
 	}
 	allowed := make([]net.IP, 0, len(ips))
+	dialPort, _ := strconv.Atoi(port)
 	for _, ipAddr := range ips {
+		if isDeBrowserSelfPort(dialPort) && ipAddr.IP.IsLoopback() {
+			return nil, fmt.Errorf("拒绝访问本地代理服务端口")
+		}
 		if isDisallowedSubscriptionIP(ipAddr.IP) {
 			return nil, fmt.Errorf("拒绝访问内网地址")
 		}
@@ -171,6 +197,7 @@ func fetchSubscriptionHTTP(ctx context.Context, rawURL string) ([]byte, error) {
 		30*time.Second,
 		mihomo.WithDirectDialContext(subscriptionDirectDialContext),
 		mihomo.WithCheckRedirect(checkSubscriptionRedirect),
+		mihomo.WithNoDirectFallback(),
 	)
 	if err != nil {
 		return nil, unwrapURLErr(err)

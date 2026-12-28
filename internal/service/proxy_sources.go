@@ -294,14 +294,28 @@ func (s *ProxyService) commitReplacedNodes(src model.ProxySource, nodes []parsed
 	}
 
 	run := func() error {
-		if err := s.replaceNodesTx(ctx, src.ID, nodes, newNames, lockedSet); err != nil {
+		updatedPorts, err := s.replaceNodesTx(ctx, src.ID, nodes, newNames, lockedSet)
+		if err != nil {
 			return err
 		}
 		changed = true
 		if afterReplace != nil {
 			afterReplace()
 		}
-		return s.markDesiredAndReload(ctx)
+		res, rerr := s.markDesiredAndReloadDetailed(ctx)
+		if rerr != nil {
+			if isMihomoConfigRejection(rerr) {
+				if res.restoreErr != nil {
+					return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效；且恢复原配置失败：%w）：%w", res.restoreErr, rerr)
+				}
+				return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效）：%w", rerr)
+			}
+			return rerr
+		}
+		if len(updatedPorts) > 0 {
+			s.closeInboundConnectionsAfterReload(res.epoch, updatedPorts)
+		}
+		return nil
 	}
 
 	if s.withInstancesAtRest != nil && len(removedBound) > 0 {
@@ -372,8 +386,9 @@ func (s *ProxyService) refreshSource(id string) (SourceView, error) {
 // replaceNodesTx reconciles one source's nodes in a single transaction,
 // re-verifying the source still exists (preventing RefreshSource vs DeleteSource
 // race) and rejecting concurrent newly-bound unlocked instances.
-func (s *ProxyService) replaceNodesTx(ctx context.Context, sourceID string, nodes []parsedNode, newNames map[string]struct{}, lockedSet map[string]struct{}) error {
-	return s.store.WithTx(ctx, func(tx *store.Store) error {
+func (s *ProxyService) replaceNodesTx(ctx context.Context, sourceID string, nodes []parsedNode, newNames map[string]struct{}, lockedSet map[string]struct{}) ([]int, error) {
+	var updatedPorts []int
+	err := s.store.WithTx(ctx, func(tx *store.Store) error {
 		if _, err := tx.GetProxySource(ctx, sourceID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return fmt.Errorf("配置不存在")
@@ -400,6 +415,7 @@ func (s *ProxyService) replaceNodesTx(ctx context.Context, sourceID string, node
 			byName[n.Name] = n
 		}
 		kept := make(map[string]bool, len(nodes))
+		updatedNodeIDs := map[string]struct{}{}
 		for _, n := range nodes {
 			cfgJSON, err := json.Marshal(n.cfg)
 			if err != nil {
@@ -412,6 +428,7 @@ func (s *ProxyService) replaceNodesTx(ctx context.Context, sourceID string, node
 					if err := tx.UpdateProxyNodeConfig(ctx, old.ID, config); err != nil {
 						return err
 					}
+					updatedNodeIDs[old.ID] = struct{}{}
 				}
 				continue
 			}
@@ -432,8 +449,20 @@ func (s *ProxyService) replaceNodesTx(ctx context.Context, sourceID string, node
 				}
 			}
 		}
+		if len(updatedNodeIDs) > 0 {
+			bindings, berr := tx.ListProxyBindings(ctx)
+			if berr != nil {
+				return berr
+			}
+			for _, b := range bindings {
+				if _, hit := updatedNodeIDs[b.NodeID]; hit && b.ListenPort > 0 {
+					updatedPorts = append(updatedPorts, b.ListenPort)
+				}
+			}
+		}
 		return nil
 	})
+	return updatedPorts, err
 }
 
 // DeleteSource deletes a proxy source, its nodes, and cascaded bindings.

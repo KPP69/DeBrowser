@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,7 @@ type RequestOption func(*requestOptions)
 type requestOptions struct {
 	directDialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 	checkRedirect     func(req *http.Request, via []*http.Request) error
+	noDirectFallback  bool
 }
 
 // WithDirectDialContext overrides the dialer used on direct (non-proxy)
@@ -53,6 +55,14 @@ func WithDirectDialContext(fn func(ctx context.Context, network, addr string) (n
 func WithCheckRedirect(fn func(req *http.Request, via []*http.Request) error) RequestOption {
 	return func(o *requestOptions) {
 		o.checkRedirect = fn
+	}
+}
+
+// WithNoDirectFallback disables falling back to a direct connection when a
+// configured system/environment proxy fails at the transport layer.
+func WithNoDirectFallback() RequestOption {
+	return func(o *requestOptions) {
+		o.noDirectFallback = true
 	}
 }
 
@@ -149,7 +159,7 @@ func doSingleHopWithSystemProxy(ctx context.Context, req *http.Request, timeout 
 			return resp, nil
 		}
 		proxyTr.CloseIdleConnections()
-		if hopCtx.Err() != nil {
+		if hopCtx.Err() != nil || cfg.noDirectFallback {
 			hopCancel()
 			return nil, perr
 		}
@@ -239,11 +249,42 @@ func hasEnvProxyConfig() bool {
 	return false
 }
 
-func resolvePCProxy(req *http.Request) (*url.URL, error) {
-	if hasEnvProxyConfig() {
-		return http.ProxyFromEnvironment(req)
+func isDeBrowserSelfProxyURL(u *url.URL) bool {
+	if u == nil {
+		return false
 	}
-	return systemProxyLookupFn(req)
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		return false
+	}
+	if port != 19097 && (port < 21001 || port >= 22001) {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.Trim(u.Hostname(), "[]")), ".")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		return addr.IsLoopback() || addr.IsUnspecified()
+	}
+	return false
+}
+
+func resolvePCProxy(req *http.Request) (*url.URL, error) {
+	var (
+		u   *url.URL
+		err error
+	)
+	if hasEnvProxyConfig() {
+		u, err = http.ProxyFromEnvironment(req)
+	} else {
+		u, err = systemProxyLookupFn(req)
+	}
+	if err != nil || isDeBrowserSelfProxyURL(u) {
+		return nil, err
+	}
+	return u, nil
 }
 
 func newTransportClient(

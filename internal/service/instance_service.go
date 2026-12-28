@@ -64,6 +64,9 @@ type InstanceService struct {
 
 	// Auditor, when set, receives structured operation records for mutations.
 	Auditor *logging.System
+	// EnsureProxyFor starts the managed proxy core on demand BEFORE startInstance
+	// acquires fileLock so a 90s core startup never stalls per-instance file locks.
+	EnsureProxyFor func(instanceID string) error
 	// ProxyPortFor resolves the loopback proxy port for a starting instance
 	// (0 = direct), or returns an error refusing launch if a bound proxy is down.
 	ProxyPortFor      func(instanceID string) (int, error)

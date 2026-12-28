@@ -51,6 +51,12 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	s.rtMu.Unlock()
 	defer s.startWG.Done()
 
+	if s.EnsureProxyFor != nil {
+		if perr := s.EnsureProxyFor(id); perr != nil {
+			return perr
+		}
+	}
+
 	c, cancel := ctx()
 	defer cancel()
 	// Serialize with bookmark R/W and profile rename/delete (lock order: fileLock -> rtMu).
@@ -139,7 +145,12 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		return fail(fmt.Errorf("实例文件正被浏览器占用（可能是浏览器自行重启），请先关闭该浏览器"))
 	}
 
-	args := []string{"--user-data-dir=" + launchDir}
+	args := []string{
+		"--user-data-dir=" + launchDir,
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--hide-crash-restore-bubble",
+	}
 	// Bound instances must route through their dedicated loopback listener and
 	// never silently fall back to a direct connection.
 	if s.ProxyPortFor != nil {
@@ -148,7 +159,12 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 			return fail(perr)
 		}
 		if port > 0 {
-			args = append(args, "--proxy-server=http://127.0.0.1:"+strconv.Itoa(port))
+			args = append(args,
+				"--proxy-server=http://127.0.0.1:"+strconv.Itoa(port),
+				"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+				"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+				"--disable-quic",
+			)
 		}
 	}
 	// Request a loopback-only CDP port for multi-instance sync; allocation failure
@@ -167,7 +183,10 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		op.Step("启动浏览器进程", logging.StatusFailed, nil)
 		var untracked *runner.UntrackedChildError
 		if errors.As(err, &untracked) && !untracked.ChildExited {
-			if herr := s.holdUnconfirmedInstance(c, inst, exe, untracked.PID, 0); herr != nil {
+			holdCtx, holdCancel := ctx()
+			herr := s.holdUnconfirmedInstance(holdCtx, inst, exe, untracked.PID, 0)
+			holdCancel()
+			if herr != nil {
 				op.Step("写入运行记录", logging.StatusFailed, nil)
 				return fail(fmt.Errorf("严重错误：浏览器进程可能已启动但无法建立进程跟踪，且运行记录写入失败，重启后可能无法恢复该实例的保护状态：%w", herr))
 			}
@@ -189,7 +208,9 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 			}
 		}
 		if !exited {
-			_ = s.holdUnconfirmedInstance(c, inst, exe, proc.PID(), proc.CreatedAt())
+			holdCtx, holdCancel := ctx()
+			_ = s.holdUnconfirmedInstance(holdCtx, inst, exe, proc.PID(), proc.CreatedAt())
+			holdCancel()
 		}
 		_ = proc.Close()
 		return fail(fmt.Errorf("应用正在关闭，无法启动实例"))
@@ -205,7 +226,10 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 			return fail(err)
 		}
 		op.Step("清理未核验的浏览器进程", logging.StatusFailed, nil)
-		if herr := s.holdUnconfirmedInstance(c, inst, exe, proc.PID(), proc.CreatedAt()); herr != nil {
+		holdCtx, holdCancel := ctx()
+		herr := s.holdUnconfirmedInstance(holdCtx, inst, exe, proc.PID(), proc.CreatedAt())
+		holdCancel()
+		if herr != nil {
 			op.Step("写入运行记录", logging.StatusFailed, nil)
 			if confirmChildExited(proc) {
 				s.clearUnverifiedMark(inst.ID)
@@ -235,12 +259,15 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		// If detachWatch reports alreadyExited, the watcher observed the exit before
 		// w.persisted was set and skipped DB cleanup; clear the just-written hold here.
 		if s.detachWatch(id, w, true) {
-			if txErr := s.store.WithTx(c, func(tx *store.Store) error {
-				if derr := tx.DeleteInstanceRuntime(c, id); derr != nil {
+			rbCtx, rbCancel := ctx()
+			txErr := s.store.WithTx(rbCtx, func(tx *store.Store) error {
+				if derr := tx.DeleteInstanceRuntime(rbCtx, id); derr != nil {
 					return derr
 				}
-				return tx.SetInstanceStatus(c, id, model.StatusStopped)
-			}); txErr != nil {
+				return tx.SetInstanceStatus(rbCtx, id, model.StatusStopped)
+			})
+			rbCancel()
+			if txErr != nil {
 				if s.log != nil {
 					s.log.Error("failed to clear runtime hold after already-exited abort; keeping unknown hold",
 						"instance", id, "pid", proc.PID(), "error", txErr)
@@ -310,12 +337,15 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	s.rtMu.Lock()
 	if w.exited || processExited(proc) {
 		s.rtMu.Unlock()
-		if txErr := s.store.WithTx(c, func(tx *store.Store) error {
-			if err := tx.DeleteInstanceRuntime(c, id); err != nil {
+		rbCtx, rbCancel := ctx()
+		txErr := s.store.WithTx(rbCtx, func(tx *store.Store) error {
+			if err := tx.DeleteInstanceRuntime(rbCtx, id); err != nil {
 				return err
 			}
-			return tx.SetInstanceStatus(c, id, model.StatusStopped)
-		}); txErr != nil {
+			return tx.SetInstanceStatus(rbCtx, id, model.StatusStopped)
+		})
+		rbCancel()
+		if txErr != nil {
 			if s.log != nil {
 				s.log.Error("failed to roll back immediate-exit runtime record; holding as unknown",
 					"instance", id, "pid", proc.PID(), "error", txErr)

@@ -286,9 +286,9 @@ func isBlockedProxyServer(server string, port int) error {
 	}
 	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
 	lower := strings.TrimRight(strings.ToLower(host), ".")
-	// Reject targeting Mihomo's own control API port on localhost/loopback/unspecified hosts.
-	if port == proxyControllerPort && (lower == "localhost" || strings.HasSuffix(lower, ".localhost")) {
-		return fmt.Errorf("拒绝将代理节点指向本地控制端口 %d", proxyControllerPort)
+	// Reject targeting Mihomo's own control API or listener ports on localhost/loopback/unspecified hosts.
+	if isDeBrowserSelfPort(port) && (lower == "localhost" || strings.HasSuffix(lower, ".localhost")) {
+		return fmt.Errorf("拒绝将代理节点指向本地代理服务端口 %d", port)
 	}
 	if addr, ok := parseProxyIPAddr(host); ok {
 		// Block cloud IMDS and link-local addresses unconditionally.
@@ -297,8 +297,8 @@ func isBlockedProxyServer(server string, port int) error {
 			addr == netip.MustParseAddr("fd00:ec2::254") {
 			return fmt.Errorf("拒绝将代理节点指向链路本地或云元数据地址")
 		}
-		if port == proxyControllerPort && (addr.IsLoopback() || addr.IsUnspecified()) {
-			return fmt.Errorf("拒绝将代理节点指向本地控制端口 %d", proxyControllerPort)
+		if isDeBrowserSelfPort(port) && (addr.IsLoopback() || addr.IsUnspecified()) {
+			return fmt.Errorf("拒绝将代理节点指向本地代理服务端口 %d", port)
 		}
 	}
 	return nil

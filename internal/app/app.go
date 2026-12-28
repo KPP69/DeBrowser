@@ -276,6 +276,7 @@ func (a *App) beginConfirmedClose() {
 		if err := service.ShutdownSync(a.syncService); err != nil && a.log != nil {
 			a.log.Warn("shutdown sync during app close failed", "error", err)
 		}
+		service.CancelProxyShutdown(a.proxyService)
 		service.StopAllInstancesForShutdown(a.instanceService, closeInstancesTimeout)
 		if err := service.ShutdownProxy(a.proxyService); err != nil && a.log != nil {
 			a.log.Warn("shutdown proxy during app close failed", "error", err)

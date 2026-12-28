@@ -158,6 +158,102 @@ func (s *ProxyService) stopCoreInternal() error {
 	return nil
 }
 
+// CancelProxyShutdown marks the proxy service as shutting down and cancels its
+// shutdownCtx so any in-flight ensureCoreReady/StartCore aborts immediately
+// before StopAllInstancesForShutdown waits on startWG.
+func CancelProxyShutdown(s *ProxyService) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.shuttingDown = true
+	cancel := s.startCancel
+	s.mu.Unlock()
+	if s.shutdownCancel != nil {
+		s.shutdownCancel()
+	}
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// ensureCoreReady starts the managed Mihomo core on demand if stopped, or
+// shares an in-flight StartCore via startDone so concurrent callers never race.
+func (s *ProxyService) ensureCoreReady() error {
+	for range 3 {
+		s.mu.Lock()
+		if s.shuttingDown {
+			s.mu.Unlock()
+			return fmt.Errorf("应用正在关闭，无法启动代理核心")
+		}
+		state := s.state
+		done := s.startDone
+		mgr, cl, hasStartHook := s.manager, s.httpClient, s.startCoreFn != nil
+		s.mu.Unlock()
+
+		if state == coreRunning && s.probeCoreHealthy(mgr, cl, hasStartHook) {
+			return nil
+		}
+		if state == coreStarting && done != nil {
+			select {
+			case <-done:
+				continue
+			case <-s.shutdownCtx.Done():
+				return fmt.Errorf("应用正在关闭，无法启动代理核心")
+			}
+		}
+		_, err := s.StartCore("")
+		if err == nil {
+			return nil
+		}
+		// Another caller may have raced into coreStarting between unlock and StartCore.
+		s.mu.Lock()
+		racedStarting := s.state == coreStarting && s.startDone != nil && !s.shuttingDown
+		s.mu.Unlock()
+		if racedStarting {
+			continue
+		}
+		return err
+	}
+	s.mu.Lock()
+	state, mgr, cl, hasStartHook := s.state, s.manager, s.httpClient, s.startCoreFn != nil
+	s.mu.Unlock()
+	if state == coreRunning && s.probeCoreHealthy(mgr, cl, hasStartHook) {
+		return nil
+	}
+	return fmt.Errorf("代理核心未能就绪，请重试")
+}
+
+// closeInboundConnectionsAfterReload disconnects stale tunnels on the given
+// listener ports strictly outside s.mu and s.reloadMu, guarded by coreEpoch.
+func (s *ProxyService) closeInboundConnectionsAfterReload(epoch uint64, ports []int) {
+	if epoch == 0 || len(ports) == 0 {
+		return
+	}
+	s.mu.Lock()
+	ok := s.state == coreRunning && s.coreEpoch == epoch && s.reloadFn == nil && s.httpClient != nil && !s.shuttingDown
+	cl := s.httpClient
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+	seen := make(map[int]struct{}, len(ports))
+	cctx, cancel := context.WithTimeout(s.shutdownCtx, 5*time.Second)
+	defer cancel()
+	for _, p := range ports {
+		if p <= 0 {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		if err := cl.CloseInboundConnections(cctx, fmt.Sprintf("inst-%d", p), p); err != nil {
+			s.warnLog("proxy: close inbound connections after reload failed", "port", p, "error", err)
+		}
+	}
+}
+
 // shutdown cancels background tests and any pending core start, drains bgWG,
 // and stops the managed Mihomo core when DeBrowser exits.
 func (s *ProxyService) shutdown() error {
@@ -574,6 +670,7 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 type reloadResult struct {
 	epoch        uint64
 	targetGen    uint64
+	prevApplied  uint64
 	prevRestored bool
 	restoreErr   error
 }
@@ -648,13 +745,13 @@ func (s *ProxyService) reconcileReloadDetailed(ctx context.Context, expectedEpoc
 			return reloadResult{}, s.writeConfigFile(ctx, secret)
 		}
 		if applied == targetGen {
-			return reloadResult{epoch: epoch, targetGen: targetGen}, nil
+			return reloadResult{epoch: epoch, targetGen: targetGen, prevApplied: applied}, nil
 		}
 
 		prevConfig, prevErr := os.ReadFile(s.configPath())
 		hasPrev := prevErr == nil
 		if err := s.writeConfigFile(ctx, secret); err != nil {
-			return reloadResult{epoch: epoch, targetGen: targetGen}, err
+			return reloadResult{epoch: epoch, targetGen: targetGen, prevApplied: applied}, err
 		}
 		restorePrev := func() error {
 			if !hasPrev {
@@ -677,13 +774,13 @@ func (s *ProxyService) reconcileReloadDetailed(ctx context.Context, expectedEpoc
 				s.state = coreStopped
 			}
 			s.mu.Unlock()
-			return reloadResult{epoch: epoch, targetGen: targetGen}, fmt.Errorf("代理核心进程已退出或无响应（修改已保存，请重新启动代理核心）")
+			return reloadResult{epoch: epoch, targetGen: targetGen, prevApplied: applied}, fmt.Errorf("代理核心进程已退出或无响应（修改已保存，请重新启动代理核心）")
 		} else {
 			rerr = cl.ReloadConfig(rctx, s.configPath())
 		}
 		cancel()
 		if rerr != nil {
-			res := reloadResult{epoch: epoch, targetGen: targetGen}
+			res := reloadResult{epoch: epoch, targetGen: targetGen, prevApplied: applied}
 			if isMihomoConfigRejection(rerr) {
 				// Mihomo explicitly rejected the new config and kept its prior
 				// in-memory config: restore previous config.yaml to match.
@@ -708,7 +805,7 @@ func (s *ProxyService) reconcileReloadDetailed(ctx context.Context, expectedEpoc
 		converged := s.coreEpoch != epoch || s.appliedGen == s.desiredGen
 		s.mu.Unlock()
 		if converged {
-			return reloadResult{epoch: epoch, targetGen: targetGen}, nil
+			return reloadResult{epoch: epoch, targetGen: targetGen, prevApplied: applied}, nil
 		}
 	}
 	return reloadResult{}, fmt.Errorf("代理配置变更过于频繁，未能完成热重载，请重启代理核心以应用最新配置")

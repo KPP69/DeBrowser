@@ -55,15 +55,15 @@ func (s *ProxyService) ListBindings() ([]BindingView, error) {
 
 // --- bindings ---
 
-// allocateFreePort picks the lowest free listener port not held by another
-// binding in SQLite and not occupied on loopback (<0.1ms per check via net.Listen).
-func allocateFreePort(ctx context.Context, st *store.Store) (int, error) {
+// pickFreePortCandidate probes loopback outside any SQLite write transaction
+// so net.Listen syscalls never stall the DB writer lock.
+func pickFreePortCandidate(ctx context.Context, st *store.Store, skip map[int]bool) (int, error) {
 	used, err := st.UsedProxyPorts(ctx)
 	if err != nil {
 		return 0, err
 	}
 	for p := proxyListenerBase; p < proxyListenerBase+proxyListenerSpan; p++ {
-		if used[p] {
+		if used[p] || skip[p] {
 			continue
 		}
 		if mihomo.ProbePort(p) {
@@ -72,6 +72,12 @@ func allocateFreePort(ctx context.Context, st *store.Store) (int, error) {
 		return p, nil
 	}
 	return 0, fmt.Errorf("没有可用的代理监听端口")
+}
+
+// allocateFreePort picks the lowest free listener port not held by another
+// binding in SQLite and not occupied on loopback.
+func allocateFreePort(ctx context.Context, st *store.Store) (int, error) {
+	return pickFreePortCandidate(ctx, st, nil)
 }
 
 // SetBinding binds an instance to a node (or moves it to a new
@@ -95,7 +101,7 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 	// brand-new binding still requires the instance to be at rest because
 	// Chromium only reads --proxy-server at launch.
 	existingBefore, berr := s.store.GetProxyBinding(ctx, instanceID)
-	liveSwitch := berr == nil && existingBefore.ListenPort > 0
+	liveSwitch := berr == nil && existingBefore.ListenPort > 0 && existingBefore.NodeID != ""
 	if berr != nil && !errors.Is(berr, store.ErrNotFound) {
 		return BindingView{}, fmt.Errorf("读取实例现有代理绑定失败，已中止设置：%w", berr)
 	}
@@ -105,44 +111,69 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 		node    model.ProxyNode
 		srcName string
 	)
+	errPortTaken := errors.New("candidate port taken")
 	run := func() error {
-		if err := s.store.WithTx(ctx, func(tx *store.Store) error {
-			if _, err := tx.GetInstance(ctx, instanceID); err != nil {
-				return fmt.Errorf("实例不存在")
-			}
-			n, err := tx.GetProxyNode(ctx, nodeID)
-			if err != nil {
-				return fmt.Errorf("代理节点不存在")
-			}
-			node = n
-			if cur, err := tx.GetProxyBinding(ctx, instanceID); err == nil {
-				if liveSwitch && cur.ListenPort != existingBefore.ListenPort {
-					return fmt.Errorf("实例代理绑定已变更，请重试")
+		skipPorts := map[int]bool{}
+		var txErr error
+		for range 8 {
+			candidatePort := 0
+			if !liveSwitch {
+				p, perr := pickFreePortCandidate(ctx, s.store, skipPorts)
+				if perr != nil {
+					return perr
 				}
-				port = cur.ListenPort
-			} else if errors.Is(err, store.ErrNotFound) {
-				if liveSwitch {
-					return fmt.Errorf("实例代理绑定已变更，请重试")
+				candidatePort = p
+			}
+			txErr = s.store.WithTx(ctx, func(tx *store.Store) error {
+				if _, err := tx.GetInstance(ctx, instanceID); err != nil {
+					return fmt.Errorf("实例不存在")
 				}
-				p, err := allocateFreePort(ctx, tx)
+				n, err := tx.GetProxyNode(ctx, nodeID)
 				if err != nil {
+					return fmt.Errorf("代理节点不存在")
+				}
+				node = n
+				if cur, err := tx.GetProxyBinding(ctx, instanceID); err == nil {
+					if liveSwitch && cur.ListenPort != existingBefore.ListenPort {
+						return fmt.Errorf("实例代理绑定已变更，请重试")
+					}
+					port = cur.ListenPort
+				} else if errors.Is(err, store.ErrNotFound) {
+					if liveSwitch {
+						return fmt.Errorf("实例代理绑定已变更，请重试")
+					}
+					used, uerr := tx.UsedProxyPorts(ctx)
+					if uerr != nil {
+						return uerr
+					}
+					if candidatePort <= 0 || used[candidatePort] {
+						return errPortTaken
+					}
+					port = candidatePort
+				} else {
+					return fmt.Errorf("读取实例现有代理绑定失败，已中止设置：%w", err)
+				}
+				if err := tx.UpsertProxyBinding(ctx, model.InstanceProxyBinding{
+					InstanceID: instanceID, NodeID: nodeID, ListenPort: port,
+				}); err != nil {
 					return err
 				}
-				port = p
-			} else {
-				return fmt.Errorf("读取实例现有代理绑定失败，已中止设置：%w", err)
+				if src, err := tx.GetProxySource(ctx, node.SourceID); err == nil {
+					srcName = src.Name
+				}
+				return nil
+			})
+			if errors.Is(txErr, errPortTaken) {
+				skipPorts[candidatePort] = true
+				continue
 			}
-			if err := tx.UpsertProxyBinding(ctx, model.InstanceProxyBinding{
-				InstanceID: instanceID, NodeID: nodeID, ListenPort: port,
-			}); err != nil {
-				return err
+			break
+		}
+		if txErr != nil {
+			if errors.Is(txErr, errPortTaken) {
+				return fmt.Errorf("分配代理端口发生并发冲突，请重试")
 			}
-			if src, err := tx.GetProxySource(ctx, node.SourceID); err == nil {
-				srcName = src.Name
-			}
-			return nil
-		}); err != nil {
-			return err
+			return txErr
 		}
 		res, err := s.markDesiredAndReloadDetailed(ctx)
 		if err != nil && isMihomoConfigRejection(err) {
@@ -175,9 +206,9 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 				return nil
 			})
 			converged := false
-			if rbErr == nil && rolledBack && res.prevRestored && res.epoch != 0 && res.targetGen != 0 {
+			if rbErr == nil && rolledBack && res.prevRestored && res.epoch != 0 && res.targetGen != 0 && res.prevApplied == res.targetGen-1 {
 				s.mu.Lock()
-				if s.state == coreRunning && s.coreEpoch == res.epoch && s.desiredGen == res.targetGen {
+				if s.state == coreRunning && s.coreEpoch == res.epoch && s.desiredGen == res.targetGen && s.appliedGen == res.prevApplied {
 					s.appliedGen = res.targetGen
 					converged = true
 				}
@@ -195,6 +226,9 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 			default:
 				return fmt.Errorf("代理核心拒绝新配置，但未能完整回滚（请重启代理核心以同步配置）：%w", err)
 			}
+		}
+		if err == nil && liveSwitch && port > 0 {
+			s.closeInboundConnectionsAfterReload(res.epoch, []int{port})
 		}
 		return err
 	}
@@ -257,10 +291,24 @@ func WireProxy(inst *InstanceService, proxy *ProxyService) {
 	if inst == nil || proxy == nil {
 		return
 	}
+	inst.EnsureProxyFor = proxy.ensureCoreForInstance
 	inst.ProxyPortFor = proxy.proxyPortForInstance
 	inst.onInstanceDeleted = proxy.onInstanceDeleted
 	proxy.withInstanceAtRest = inst.withInstanceAtRest
 	proxy.withInstancesAtRest = inst.withInstancesAtRest
+}
+
+// ensureCoreForInstance starts Mihomo on demand before InstanceService acquires
+// fileLock so a bound instance never fails on cold launch and never holds
+// fileLock during a 90s core startup.
+func (s *ProxyService) ensureCoreForInstance(instanceID string) error {
+	ctx, cancel := proxyDBCtx()
+	b, err := s.store.GetProxyBinding(ctx, instanceID)
+	cancel()
+	if errors.Is(err, store.ErrNotFound) || err != nil || b.NodeID == "" {
+		return nil
+	}
+	return s.ensureCoreReady()
 }
 
 func (s *ProxyService) onInstanceDeleted(ctx context.Context, instanceID string) {
