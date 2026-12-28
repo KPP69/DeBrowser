@@ -364,31 +364,37 @@ const nestedFolderFixture = `{
   "version": 1
 }`
 
-func TestMissingProfileDirIsNotOperable(t *testing.T) {
+func TestMissingProfileDirReadOnlyVsInitOnSync(t *testing.T) {
 	bs, instSvc, _ := bookmarkTestServices(t)
 	inst := makeInstance(t, instSvc, "no-profile-dir")
 	dir := profileDirOf(t, bs, inst)
-	// Neither a Local State nor any profile directory exists:
-	// there is no profile to resolve, and nothing about the
-	// instance may be treated as operable — and resolution must
-	// not create directories or files to make it so.
+	// Read-only search must not create directories or files when no profile exists.
+	searchBefore, err := bs.SearchInstanceBookmarks("", "x", "bookmark")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if searchBefore.UncheckedInstances != 1 || len(searchBefore.Groups) != 0 {
+		t.Errorf("search before sync = %+v, want the instance unchecked and no groups", searchBefore)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("read-only search created a profile directory for an uninitialized instance")
+	}
+	// Explicit SyncBookmarks initializes Default so newly created instances can
+	// receive bookmarks before their first browser launch.
 	bm, _ := bs.CreateLibraryNode("", CreateLibraryNodeInput{Kind: "bookmark", Name: "X", URL: "https://x.example/"})
 	res, err := bs.SyncBookmarks("", []string{bm.ID}, []string{inst.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Instances[0].Status != "failed" {
-		t.Errorf("sync to a profile-less instance = %+v, want failed", res.Instances[0])
+	if res.Instances[0].Status != "success" || res.Instances[0].Added != 1 {
+		t.Errorf("sync to uninitialized instance = %+v, want success with 1 added", res.Instances[0])
 	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Error("a profile directory was created for an unresolvable instance")
-	}
-	search, err := bs.SearchInstanceBookmarks("", "x", "bookmark")
+	searchAfter, err := bs.SearchInstanceBookmarks("", "x", "bookmark")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if search.UncheckedInstances != 1 || len(search.Groups) != 0 {
-		t.Errorf("search = %+v, want the instance unchecked and no groups", search)
+	if searchAfter.UncheckedInstances != 0 || len(searchAfter.Groups) != 1 {
+		t.Errorf("search after sync = %+v, want 0 unchecked and 1 group", searchAfter)
 	}
 }
 

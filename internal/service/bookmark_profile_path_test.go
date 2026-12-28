@@ -84,10 +84,10 @@ func TestBookmarkEntriesUseLastUsedProfile(t *testing.T) {
 	}
 }
 
-// An instance whose user data directory has no resolvable profile
-// (no Local State, no Default/Bookmarks) reports clean failures
-// at every entry point instead of touching the wrong location.
-func TestBookmarkEntriesFailWithoutResolvableProfile(t *testing.T) {
+// An instance whose user data directory has no resolvable profile yet
+// stays unchecked on read-only search (creating nothing), while explicit
+// SyncBookmarks initializes Default via ResolveOrInitProfileDir.
+func TestBookmarkEntriesHandleUninitializedProfile(t *testing.T) {
 	bs, isvc, _ := bookmarkTestServices(t)
 	inst := makeInstance(t, isvc, "path-b")
 	node, err := bs.CreateLibraryNode("", CreateLibraryNodeInput{
@@ -96,18 +96,18 @@ func TestBookmarkEntriesFailWithoutResolvableProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	syncRes, err := bs.SyncBookmarks("", []string{node.ID}, []string{inst.ID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(syncRes.Instances) != 1 || syncRes.Instances[0].Status != "failed" {
-		t.Fatalf("sync without a profile must fail per-instance: %+v", syncRes.Instances)
-	}
 	res, err := bs.SearchInstanceBookmarks("", "", model.BookmarkKindBookmark)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.UncheckedInstances < 1 {
-		t.Fatal("search must count the profile-less instance as unchecked")
+		t.Fatal("read-only search must count the uninitialized instance as unchecked")
+	}
+	syncRes, err := bs.SyncBookmarks("", []string{node.ID}, []string{inst.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(syncRes.Instances) != 1 || syncRes.Instances[0].Status != "success" || syncRes.Instances[0].Added != 1 {
+		t.Fatalf("sync to uninitialized instance must initialize Default and succeed: %+v", syncRes.Instances)
 	}
 }
