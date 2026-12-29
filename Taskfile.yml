@@ -100,6 +100,7 @@ tasks:
       - go test '-run=^$' '-fuzz=^FuzzParseAndValidateBookmarks$' -fuzztime=3000x -parallel=1 ./internal/chromebookmarks
       - go test '-run=^$' '-fuzz=^FuzzGuardQuotedSecretsAndLongTokens$' -fuzztime=3000x -parallel=1 ./internal/logging
       - go test '-run=^$' '-fuzz=^FuzzGuardScrub$' -fuzztime=3000x -parallel=1 ./internal/logging
+      - go test '-run=^$' '-fuzz=^FuzzScrubErrorText$' -fuzztime=3000x -parallel=1 ./internal/logging
       - go test '-run=^$' '-fuzz=^FuzzGenerateConfig$' -fuzztime=3000x -parallel=1 ./internal/mihomo
       - cmd: go test '-run=^$' '-fuzz=^FuzzParseProxyNodes$' -fuzztime=3000x -parallel=1 ./internal/service
         platforms: [windows]

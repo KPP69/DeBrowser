@@ -85,8 +85,8 @@ func (s *InstanceService) syncRuntimeInfo(id string) (SyncRuntimeInfo, bool) {
 
 // VerifySyncIdentity re-checks that the process identified by a
 // previously obtained SyncRuntimeInfo is still the tracked
-// process of the instance (PID + creation time + executable
-// path). Used before window operations and on session resume.
+// process of the instance (PID + creation time). Used before
+// window operations and on session resume.
 func (s *InstanceService) verifySyncIdentity(info SyncRuntimeInfo) bool {
 	if !info.Verified || info.PID <= 0 {
 		return false

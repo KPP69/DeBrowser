@@ -345,10 +345,10 @@ func (s *ProxyService) reimportFileSource(id string) (SourceView, error) {
 	// best-effort and logged rather than failing the already-committed update.
 	return s.commitReplacedNodes(src, nodes, func() {
 		if isSafeSourceFileName(src.FileName) {
-			if err := os.MkdirAll(s.sourcesDir(), 0o750); err == nil {
-				if err := winfs.WritePrivateFileAtomic(filepath.Join(s.sourcesDir(), src.FileName), data); err != nil {
-					s.warnLog("proxy: refresh source file copy", "source", id, "error", err)
-				}
+			if err := os.MkdirAll(s.sourcesDir(), 0o750); err != nil {
+				s.warnLog("proxy: ensure sources dir for file copy", "source", id, "error", err)
+			} else if err := winfs.WritePrivateFileAtomic(filepath.Join(s.sourcesDir(), src.FileName), data); err != nil {
+				s.warnLog("proxy: refresh source file copy", "source", id, "error", err)
 			}
 		}
 	})

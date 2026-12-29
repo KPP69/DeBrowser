@@ -679,3 +679,14 @@ func TestNodeDefinitionsStoredAndRegenerated(t *testing.T) {
 		t.Fatal("generated core config lost the node password")
 	}
 }
+
+// regenerateLocked bumps desiredGen and rewrites config.yaml while holding s.mu.
+// Test helper simulating concurrent config edits.
+func (s *ProxyService) regenerateLocked(ctx context.Context) error {
+	if err := s.initCoreLocked(); err != nil {
+		return err
+	}
+	secret := s.secret
+	s.desiredGen++
+	return s.writeConfigFile(ctx, secret)
+}

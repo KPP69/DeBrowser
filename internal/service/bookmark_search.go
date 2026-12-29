@@ -240,7 +240,6 @@ func (s *BookmarkService) consumeSession(token string) (*bookmarkSearchSession, 
 	defer s.sessMu.Unlock()
 	session, ok := s.sessions[token]
 	if !ok {
-		s.removeSessionLocked(token)
 		return nil, fmt.Errorf("搜索结果已过期，请重新搜索")
 	}
 	s.removeSessionLocked(token)

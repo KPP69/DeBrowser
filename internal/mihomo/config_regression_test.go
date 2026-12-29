@@ -119,7 +119,7 @@ func TestPR3A_ProbePortFastAndAccurate(t *testing.T) {
 func TestPR3A_RotatingLogWriterBoundsSizeLive(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "core.log")
-	w := newRotatingLogWriter(logPath, 256)
+	w := newRotatingLogWriter(logPath, 256, nil)
 	chunk := []byte(strings.Repeat("L", 100) + "\n")
 	for i := 0; i < 10; i++ {
 		if _, err := w.Write(chunk); err != nil {

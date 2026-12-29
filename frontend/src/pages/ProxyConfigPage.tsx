@@ -185,6 +185,7 @@ export default function ProxyConfigPage() {
             setCoreStarting(false);
           }
         }
+        if (!testGuard.isCurrent(seq)) return;
         const results = (await ProxyService.TestNodes(opId, nodeIds)) ?? [];
         if (!testGuard.isCurrent(seq)) return;
         const liveIds = new Set(nodesRef.current.map((n) => n.id));

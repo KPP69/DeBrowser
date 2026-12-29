@@ -151,11 +151,21 @@ export default function ProxyNodePicker({
       setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || isImeComposing(e)) return;
-      if (!isTopLayer()) return;
-      e.stopImmediatePropagation();
-      setOpen(false);
-      triggerRef.current?.focus();
+      if (isImeComposing(e)) return;
+      if (e.key === "Escape") {
+        if (!isTopLayer()) return;
+        e.stopImmediatePropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+        return;
+      }
+      if (e.key === "Tab" && menuRef.current?.contains(document.activeElement)) {
+        if (!isTopLayer()) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     const onScroll = (e: Event) => {
       if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
@@ -184,13 +194,13 @@ export default function ProxyNodePicker({
     };
     document.addEventListener("mousedown", onDoc);
     document.addEventListener("focusin", onFocusIn);
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", updateMenuPosition);
     window.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("mousedown", onDoc);
       document.removeEventListener("focusin", onFocusIn);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", updateMenuPosition);
       window.removeEventListener("scroll", onScroll, true);
     };

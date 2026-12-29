@@ -141,6 +141,7 @@ jobs:
             @{ Pkg = "./internal/chromebookmarks"; Fn = "FuzzParseAndValidateBookmarks" },
             @{ Pkg = "./internal/logging"; Fn = "FuzzGuardQuotedSecretsAndLongTokens" },
             @{ Pkg = "./internal/logging"; Fn = "FuzzGuardScrub" },
+            @{ Pkg = "./internal/logging"; Fn = "FuzzScrubErrorText" },
             @{ Pkg = "./internal/mihomo"; Fn = "FuzzGenerateConfig" },
             @{ Pkg = "./internal/service"; Fn = "FuzzParseProxyNodes" },
             @{ Pkg = "./internal/service"; Fn = "FuzzSafeStartURL" }
@@ -154,7 +155,7 @@ jobs:
           }
 
       - name: Go benchmark smoke
-        run: go test -run=^$ -bench=. -benchtime=50ms ./...
+        run: go test -run=^$ -bench=. -benchmem -benchtime=50ms ./...
 
       - name: Generate application icon
         # build/appicon.png is the committed 1024x1024 brand asset; the

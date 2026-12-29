@@ -42,7 +42,17 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 			waitPopupGrace = true
 			sess.registerMasterPopup(tid, "", p.TargetInfo.URL)
 		}
+		var graceDeadline time.Time
+		if waitPopupGrace {
+			// Register grace synchronously before spawning Attach so
+			// Target.targetInfoChanged cannot bypass popup pairing while Attach is in flight.
+			graceDeadline = time.Now().Add(popupPairingWindow)
+			sess.setPopupGrace(tid, graceDeadline)
+		}
 		lifecycle.SafeGo(nil, "sync.attachMasterTarget", func() {
+			if waitPopupGrace {
+				defer sess.clearPopupGrace(tid)
+			}
 			ctx, cancel := context.WithTimeout(sess.ctx, 10*time.Second)
 			defer cancel()
 			if err := sess.masterTrack.Attach(ctx, tid); err != nil {
@@ -61,16 +71,16 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 				return
 			}
 			if waitPopupGrace {
-				// Wait up to 2.5s for followers to open and pair their own
-				// popup/tab from the mirrored click before falling back to offerTarget.
-				sess.setPopupGrace(tid, time.Now().Add(2500*time.Millisecond))
-				defer sess.clearPopupGrace(tid)
-				timer := time.NewTimer(2500 * time.Millisecond)
-				select {
-				case <-sess.ctx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
+				// Wait for the remaining popup pairing window so followers can open and
+				// pair their own popup/tab from the mirrored click before offerTarget.
+				if rem := time.Until(graceDeadline); rem > 0 {
+					timer := time.NewTimer(rem)
+					select {
+					case <-sess.ctx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
 				}
 				sess.clearPopupGrace(tid)
 				if !sess.hasTargetURL(tid) || !sess.live() {

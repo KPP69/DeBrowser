@@ -81,9 +81,10 @@ type System struct {
 }
 
 // NewSystem creates the three category writers under the layout's
-// logs directory and builds the application logger. Retention and
-// capacity enforcement run during creation; a cleanup failure is
-// recorded for the data page and never fails startup.
+// logs directory and builds the application logger. Per-category day
+// retention runs during creation, while global capacity enforcement is
+// applied by main once AppService loads the user's persisted limit;
+// a cleanup failure is recorded for the data page and never fails startup.
 func NewSystem(cfg config.Config) (*System, error) {
 	dir := cfg.Layout.Logs
 	s := &System{dir: dir, writers: make(map[Category]*categoryWriter)}

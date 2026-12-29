@@ -675,7 +675,7 @@ type ImportBookmarksResult struct {
 }
 
 // ImportFromInstance reads a stopped instance's Chromium Bookmarks file
-// (bookmark_bar and other) and merges valid http/https bookmarks and folders
+// (bookmark_bar, other, and synced) and merges valid http/https bookmarks and folders
 // into the SQLite bookmark library, skipping duplicates at the same level.
 func (s *BookmarkService) ImportFromInstance(operationID string, instanceID string) (ImportBookmarksResult, error) {
 	op := beginOp(s.Auditor, operationID, "书签管理", "bookmark.import_instance", "browser_instance", instanceID)

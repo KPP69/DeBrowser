@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { InstanceService } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import type { Instance } from "../../../bindings/github.com/KPP69/DeBrowser/internal/model";
 import { Modal, ModalFooter } from "../Modal";
-import { LoadingState, SegmentedControl, type SegmentedOption } from "../ui";
+import { ErrorState, LoadingState, SegmentedControl, type SegmentedOption } from "../ui";
 import { errText } from "../../lib/errors";
+import { createSeqGuard } from "../../lib/seqGuard";
 import { inputCls } from "../../lib/uiStyles";
 
 export type BookmarkDialogTab = "bookmark" | "folder";
@@ -159,26 +160,33 @@ export function ImportFromInstanceDialog(props: {
   const [instances, setInstances] = useState<Instance[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState("");
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const loadGuard = useRef(createSeqGuard()).current;
+
+  const loadInstances = useCallback(async () => {
+    const seq = loadGuard.next();
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const list = await InstanceService.ListInstances();
+      if (!loadGuard.isCurrent(seq)) return;
+      const arr = list ?? [];
+      setInstances(arr);
+      const firstImportable = arr.find((i) => i.status === "stopped" || i.status === "error");
+      setSelectedId(firstImportable ? firstImportable.id : "");
+    } catch (e: unknown) {
+      if (!loadGuard.isCurrent(seq)) return;
+      setLoadError(`加载实例列表失败：${errText(e)}`);
+    } finally {
+      if (loadGuard.isCurrent(seq)) setLoading(false);
+    }
+  }, [loadGuard]);
 
   useEffect(() => {
-    let cancelled = false;
-    InstanceService.ListInstances()
-      .then((list) => {
-        if (cancelled) return;
-        const arr = list ?? [];
-        setInstances(arr);
-        const firstImportable = arr.find((i) => i.status === "stopped" || i.status === "error");
-        if (firstImportable) setSelectedId(firstImportable.id);
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) setError(`加载实例列表失败：${errText(e)}`);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => { cancelled = true; };
-  }, []);
+    void loadInstances();
+    return () => loadGuard.invalidate();
+  }, [loadInstances, loadGuard]);
 
   const handleClose = () => {
     if (!props.busy) props.onClose();
@@ -231,6 +239,8 @@ export function ImportFromInstanceDialog(props: {
         </p>
         {loading ? (
           <LoadingState label="正在加载实例列表…" />
+        ) : loadError && instances.length === 0 ? (
+          <ErrorState message={loadError} onRetry={() => void loadInstances()} />
         ) : instances.length === 0 ? (
           <p className="text-sm text-(--text-faint)">尚无浏览器实例，请先在「浏览器实例」页面创建实例。</p>
         ) : (

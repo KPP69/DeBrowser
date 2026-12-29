@@ -311,3 +311,109 @@ test("P2-4b: BookmarkTree double-clicking folder row toggles collapse but double
     unmount(root, container);
   }
 });
+
+
+test("v1-audit: ImportFromInstanceDialog renders ErrorState with retry when ListInstances fails", async () => {
+  let attempt = 0;
+  setTransport({
+    call: async () => {
+      attempt += 1;
+      if (attempt === 1) throw new Error("数据库繁忙");
+      return [makeInst({ id: "s1", name: "恢复实例", status: "stopped" })];
+    },
+  });
+  const { container, root } = mount(
+    <ImportFromInstanceDialog busy={false} onClose={() => {}} onSubmit={async () => {}} />,
+  );
+  try {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    assert.match(container.textContent ?? "", /加载实例列表失败：数据库繁忙/, "must show load error via ErrorState");
+    assert.doesNotMatch(container.textContent ?? "", /尚无浏览器实例/, "must not misreport load failure as empty state");
+    const retryBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+      (b.textContent ?? "").includes("重新加载"),
+    );
+    assert.ok(retryBtn, "ErrorState must provide a retry button");
+    await act(async () => {
+      retryBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const options = Array.from(container.querySelectorAll<HTMLOptionElement>("option"));
+    assert.ok(options.some((o) => o.value === "s1"), "retry must load instances on success");
+  } finally {
+    unmount(root, container);
+  }
+});
+
+test("v1-audit: ProxyNodePicker Tab from option inside Modal closes popover and restores focus to trigger", () => {
+  const { container, root } = mount(
+    <Modal open title="测试弹窗" onClose={() => {}}>
+      <button type="button">首按钮</button>
+      <ProxyNodePicker
+        ariaLabel="代理节点"
+        nodes={[{ id: "n1", sourceName: "Sub", name: "HK-01", type: "ss" }]}
+        value=""
+        onChange={() => {}}
+      />
+    </Modal>,
+  );
+  try {
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="代理节点"]')!;
+    act(() => {
+      trigger.click();
+    });
+    const optBtn = document.body.querySelector<HTMLButtonElement>('div[role="listbox"] button[role="option"]');
+    assert.ok(optBtn, "popover option must be rendered");
+    act(() => {
+      optBtn!.focus();
+      optBtn!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    });
+    assert.equal(document.body.querySelector('div[role="listbox"]'), null, "Tab from option must close popover");
+    assert.equal(document.activeElement, trigger, "Tab from option must restore focus to trigger");
+  } finally {
+    unmount(root, container);
+  }
+});
+
+test("v1-audit: BookmarkTree suppresses drop indicator and onDrop on invalidDropIds targets", () => {
+  const dropped: string[] = [];
+  const rows = [
+    { node: { id: "f1", kind: "folder", name: "父文件夹", url: "", parentId: null, sortOrder: 0 } as any, depth: 0, hasChildren: true },
+    { node: { id: "c1", kind: "bookmark", name: "子书签", url: "https://example.com", parentId: "f1", sortOrder: 0 } as any, depth: 1, hasChildren: false },
+  ];
+  const { container, root } = mount(
+    <BookmarkTree
+      rows={rows}
+      selected={new Set()}
+      collapsed={new Set()}
+      invalidDropIds={new Set(["f1", "c1"])}
+      busy={false}
+      onToggleSelect={() => {}}
+      onToggleCollapse={() => {}}
+      onEdit={() => {}}
+      onDragStart={() => {}}
+      onDrop={(t) => dropped.push(t.id)}
+    />,
+  );
+  try {
+    const rowEls = Array.from(container.querySelectorAll<HTMLDivElement>('div[draggable="true"]'));
+    assert.equal(rowEls.length, 2);
+    act(() => {
+      rowEls[0].dispatchEvent(new Event("dragstart", { bubbles: true }));
+    });
+    const dragOverEvt = new Event("dragover", { bubbles: true, cancelable: true });
+    act(() => {
+      rowEls[1].dispatchEvent(dragOverEvt);
+    });
+    assert.equal(dragOverEvt.defaultPrevented, false, "invalid descendant target must not call preventDefault on dragover");
+    act(() => {
+      rowEls[1].dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
+    });
+    assert.deepEqual(dropped, [], "onDrop must not fire for invalidDropIds target");
+  } finally {
+    unmount(root, container);
+  }
+});

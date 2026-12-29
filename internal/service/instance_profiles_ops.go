@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/KPP69/DeBrowser/internal/model"
+	"github.com/KPP69/DeBrowser/internal/winfs"
 )
 
 // Instance-file creation modes for CreateInstanceInput.ProfileMode.
@@ -72,10 +73,10 @@ func (s *InstanceService) renameProfileDirLocked(c context.Context, inst model.I
 		if _, verr := s.verifiedProfileTarget(inst.UserDataDir); verr != nil {
 			return "", nil, fmt.Errorf("实例文件无法安全访问：%w", verr)
 		}
-		if err := os.Rename(src, dst); err != nil {
+		if err := winfs.RenameWithRetry(src, dst); err != nil {
 			return "", nil, fmt.Errorf("重命名实例文件失败：%w", err)
 		}
-		return "profiles/" + newName, func() error { return os.Rename(dst, src) }, nil
+		return "profiles/" + newName, func() error { return winfs.RenameWithRetry(dst, src) }, nil
 	case errors.Is(lerr, os.ErrNotExist):
 		if err := os.MkdirAll(dst, 0o755); err != nil {
 			return "", nil, fmt.Errorf("重命名实例文件失败：%w", err)

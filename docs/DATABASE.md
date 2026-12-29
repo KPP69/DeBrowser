@@ -48,7 +48,7 @@
 | `sort_order` | 显示顺序 |
 | `created_at`、`updated_at` | 时间戳 |
 
-索引：`status`；`name` 与 `user_data_dir` 唯一。
+索引：`status`、`kernel_id`（`idx_instances_kernel_id`）；`name` 与 `user_data_dir` 唯一。
 
 `starting` / `stopping` 只是内存过渡状态，不落库；`unknown`（无法确认）也不落库，由“`running` 行 + 未能通过身份核验的 `instance_runtime` 记录”推导。
 
@@ -79,7 +79,7 @@ DeBrowser 书签资源库的树。
 | `sort_order` | 同级顺序 |
 | `created_at`、`updated_at` | 时间戳 |
 
-索引：`(parent_id, sort_order, created_at)`。文件夹 `url = ''`、非自引用、父节点为文件夹及防环由表约束与触发器强制；删除父文件夹时由外键 `ON DELETE CASCADE` 级联清理子树。
+索引：`(parent_id, sort_order, created_at)`。文件夹 `url = ''`、非自引用、父节点为文件夹、含子节点文件夹禁止变更 `kind` 及防环由表约束与触发器强制；删除父文件夹时由外键 `ON DELETE CASCADE` 级联清理子树。
 
 ### 3.4 `instance_runtime`
 
@@ -146,7 +146,7 @@ DeBrowser 书签资源库的树。
 | `listen_port` | UNIQUE，CHECK 1024–65535；创建时从 21001 起分配最低空闲端口，生命周期内不变 |
 | `created_at`、`updated_at` | 时间戳 |
 
-删除实例时绑定随实例级联删除；删除节点或来源（经节点级联）时 `node_id` 置为 `NULL`（保留绑定与监听端口，表现为“已失效节点”并 fail-closed 拒绝静默直连）。
+索引：`node_id`（`idx_proxy_bindings_node_id`）。删除实例时绑定随实例级联删除；删除节点或来源（经节点级联）时 `node_id` 置为 `NULL`（保留绑定与监听端口，表现为“已失效节点”并 fail-closed 拒绝静默直连）。
 
 ### 3.9 内部表 `schema_migrations`
 

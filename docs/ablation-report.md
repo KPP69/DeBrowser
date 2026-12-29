@@ -59,12 +59,12 @@
 | 模型敏感字段 `json:"-"`（AST 自动扫描模型结构体） | **已代码化，从 `AGENTS.md` 移除括号冗余** | `TestSecretModelFieldsHiddenFromJSON` |
 | 生产代码禁止裸 `go` 语句（强制 `lifecycle.SafeGo`） | **已代码化，仅在 `ARCHITECTURE.md` 说明动机** | `TestGoProdNoBareGoroutines` |
 | 测试禁止 `os.MkdirTemp`（强制 `t.TempDir()`） | **已代码化，仅在 `DEVELOPMENT.md` 提及** | `TestGoTestsUseTempDir` |
-| 6 个一级页面一致性（页面数、导航顺序与 `<PageShell>` 包裹） | **已代码化 + 修复 `AGENTS.md` 七页漂移** | `TestFrontendTopLevelPagesUsePageShell` 及 6 页一致性守卫 |
+| 6 个一级页面一致性（页面数、导航顺序与 `<PageShell>` 包裹） | **已代码化 + 修复 `AGENTS.md` 七页漂移** | `TestFrontendTopLevelPagesUsePageShell`、`TestFrontendSixPageConsistency` |
 | 前端纯简体中文、禁用硬编码色值、UI 原语文档同步 | **已代码化，从 `AGENTS.md` 删除** | `TestFrontendSimplifiedChineseOnly`、`TestFrontendNoHardcodedHexColors`、`TestUIPrimitivesDocSync` |
-| 禁止原生 `alert`/`confirm`/`prompt`（含裸调用）、圆角/禁用态/红危按钮、`important: true` 弹窗白名单 | **已代码化，收敛为一句索引** | `TestFrontendUIInvariants` 及 `important: true` 白名单守卫 |
+| 禁止原生 `alert`/`confirm`/`prompt`（含裸调用）、圆角/禁用态/红危按钮、`important: true` 弹窗白名单 | **已代码化，收敛为一句索引** | `TestFrontendUIInvariants`、`TestFrontendImportantNotificationAllowlist` |
 | 迁移顺序编号、迁移文档同步、前端测试注册、版本一致、Markdown 相对链接、bindings 零漂移 | **已代码化 / CI 强制** | `internal/archcheck` + `.github/workflows/ci.yml` |
 | **产品范围与明确不做**（无欢迎页、纯路径登记、不做更新/日志导出/指纹/规则系统等） | **高信号保留于 `AGENTS.md`** | 无法静态判定需求边界与“不留假入口”意图 |
-| **进程四项核验、退出不关浏览器、删除隔离重命名回滚、Job Object、Cookie 不入库、URL 剥离、部分成功诚实反馈** | **高信号保留于 `AGENTS.md`** | 涉及运行时语义、故障恢复与安全模型，无法靠纯 AST 完整证明 |
+| **进程四项核验、退出经确认优雅关闭受管浏览器（不强杀）、删除隔离重命名回滚、Job Object、Cookie 不入库、URL 剥离、部分成功诚实反馈** | **高信号保留于 `AGENTS.md`** | 涉及运行时语义、故障恢复与安全模型，无法靠纯 AST 完整证明 |
 | **分支保护与诚实汇报**（禁直推 `dev`/`main`、区分本地/CI/实机验收） | **高信号保留于 `AGENTS.md`** | 协作与发布治理规范，无法由单测替代 |
 
 ### 5.2 文档精简与纠偏对比（精确 `wc -lc` 统计）

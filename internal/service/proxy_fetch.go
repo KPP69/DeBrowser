@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/mihomo"
@@ -101,10 +102,6 @@ func isExplicitLoopbackHost(host string) bool {
 	return false
 }
 
-func isDisallowedSubscriptionIP(ip net.IP) bool {
-	return isDisallowedSubscriptionIPWithLoopback(ip, false)
-}
-
 func isDisallowedSubscriptionIPWithLoopback(ip net.IP, allowLoopback bool) bool {
 	addr, ok := netip.AddrFromSlice(ip)
 	if !ok {
@@ -125,10 +122,22 @@ func isDisallowedSubscriptionIPWithLoopback(ip net.IP, allowLoopback bool) bool 
 	return false
 }
 
+func allLoopbackHops(via []*http.Request) bool {
+	if len(via) == 0 {
+		return false
+	}
+	for _, prev := range via {
+		if prev == nil || prev.URL == nil || !isExplicitLoopbackHost(prev.URL.Hostname()) {
+			return false
+		}
+	}
+	return true
+}
+
 func checkSubscriptionRedirect(req *http.Request, via []*http.Request) error {
 	allowLoopback := false
-	if len(via) > 0 && via[0] != nil && via[0].URL != nil {
-		allowLoopback = isExplicitLoopbackHost(via[0].URL.Hostname())
+	if len(via) > 0 {
+		allowLoopback = allLoopbackHops(via)
 	} else if req != nil && req.URL != nil {
 		allowLoopback = isExplicitLoopbackHost(req.URL.Hostname())
 	}
@@ -162,7 +171,7 @@ func checkSubscriptionRedirectWithLoopback(req *http.Request, via []*http.Reques
 	return nil
 }
 
-func subscriptionDirectDialContextFor(allowLoopback bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
+func subscriptionDirectDialContextFor(allowLoopback *atomic.Bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		dialer := &net.Dialer{
 			Timeout:   10 * time.Second,
@@ -176,7 +185,7 @@ func subscriptionDirectDialContextFor(allowLoopback bool) func(ctx context.Conte
 			return nil, fmt.Errorf("拒绝访问本地代理服务端口")
 		}
 		if ip := net.ParseIP(host); ip != nil {
-			if isDisallowedSubscriptionIPWithLoopback(ip, allowLoopback) {
+			if isDisallowedSubscriptionIPWithLoopback(ip, allowLoopback != nil && allowLoopback.Load()) {
 				return nil, fmt.Errorf("拒绝访问内网地址")
 			}
 			return dialer.DialContext(ctx, network, addr)
@@ -187,7 +196,7 @@ func subscriptionDirectDialContextFor(allowLoopback bool) func(ctx context.Conte
 		}
 		allowed := make([]net.IP, 0, len(ips))
 		dialPort, _ := strconv.Atoi(port)
-		hostAllowsLoopback := allowLoopback && isExplicitLoopbackHost(host)
+		hostAllowsLoopback := allowLoopback != nil && allowLoopback.Load() && isExplicitLoopbackHost(host)
 		for _, ipAddr := range ips {
 			if isDeBrowserSelfPort(dialPort) && ipAddr.IP.IsLoopback() {
 				return nil, fmt.Errorf("拒绝访问本地代理服务端口")
@@ -220,9 +229,19 @@ func fetchSubscriptionHTTP(ctx context.Context, rawURL string) ([]byte, error) {
 	if err != nil {
 		return nil, unwrapURLErr(err)
 	}
-	allowLoopback := isExplicitLoopbackHost(req.URL.Hostname())
+	var loopbackOK atomic.Bool
+	loopbackOK.Store(isExplicitLoopbackHost(req.URL.Hostname()))
 	checkRedirect := func(next *http.Request, via []*http.Request) error {
-		return checkSubscriptionRedirectWithLoopback(next, via, allowLoopback)
+		if len(via) > 0 && !allLoopbackHops(via) {
+			loopbackOK.Store(false)
+		}
+		if err := checkSubscriptionRedirectWithLoopback(next, via, loopbackOK.Load()); err != nil {
+			return err
+		}
+		if next != nil && next.URL != nil && !isExplicitLoopbackHost(next.URL.Hostname()) {
+			loopbackOK.Store(false)
+		}
+		return nil
 	}
 	if err := checkRedirect(req, nil); err != nil {
 		return nil, err
@@ -232,7 +251,7 @@ func fetchSubscriptionHTTP(ctx context.Context, rawURL string) ([]byte, error) {
 		ctx,
 		req,
 		30*time.Second,
-		mihomo.WithDirectDialContext(subscriptionDirectDialContextFor(allowLoopback)),
+		mihomo.WithDirectDialContext(subscriptionDirectDialContextFor(&loopbackOK)),
 		mihomo.WithCheckRedirect(checkRedirect),
 		mihomo.WithNoDirectFallback(),
 	)

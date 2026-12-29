@@ -217,18 +217,22 @@ func extractExecutable(artifact []byte, file string) ([]byte, error) {
 // rotatingLogWriter bounds core.log live while the core runs, rotating
 // core.log -> core.log.1 whenever writing would exceed maxBytes (2 files max).
 type rotatingLogWriter struct {
-	mu       sync.Mutex
-	path     string
-	maxBytes int64
-	file     *os.File
-	size     int64
+	mu              *sync.Mutex
+	path            string
+	maxBytes        int64
+	file            *os.File
+	size            int64
+	rotateFailUntil time.Time
 }
 
-func newRotatingLogWriter(path string, maxBytes int64) *rotatingLogWriter {
+func newRotatingLogWriter(path string, maxBytes int64, mu *sync.Mutex) *rotatingLogWriter {
 	if maxBytes <= 0 {
 		maxBytes = coreLogMaxBytes
 	}
-	return &rotatingLogWriter{path: path, maxBytes: maxBytes}
+	if mu == nil {
+		mu = &sync.Mutex{}
+	}
+	return &rotatingLogWriter{mu: mu, path: path, maxBytes: maxBytes}
 }
 
 func (w *rotatingLogWriter) openLocked() error {
@@ -257,7 +261,11 @@ func (w *rotatingLogWriter) rotateLocked() error {
 	}
 	backup := w.path + ".1"
 	_ = os.Remove(backup)
-	_ = winfs.RenameWithRetry(w.path, backup)
+	if err := winfs.RenameWithRetry(w.path, backup); err != nil {
+		w.rotateFailUntil = time.Now().Add(30 * time.Second)
+	} else {
+		w.rotateFailUntil = time.Time{}
+	}
 	return w.openLocked()
 }
 
@@ -267,7 +275,7 @@ func (w *rotatingLogWriter) Write(p []byte) (int, error) {
 	if err := w.openLocked(); err != nil {
 		return 0, err
 	}
-	if w.size > 0 && w.size+int64(len(p)) > w.maxBytes {
+	if w.size > 0 && w.size+int64(len(p)) > w.maxBytes && time.Now().After(w.rotateFailUntil) {
 		if err := w.rotateLocked(); err != nil {
 			return 0, err
 		}
@@ -293,6 +301,7 @@ func (w *rotatingLogWriter) Close() error {
 // is either the one child this manager started, or nothing.
 type Manager struct {
 	workdir  string
+	logMu    sync.Mutex
 	opMu     sync.Mutex
 	mu       sync.Mutex
 	child    childProcess
@@ -343,6 +352,9 @@ func (m *Manager) WaitErr() error {
 // answers or the child exits. client must carry the same
 // secret the configuration was generated with.
 func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client) error {
+	if client == nil {
+		return fmt.Errorf("代理核心控制客户端不能为空")
+	}
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 	if m.Running() {
@@ -392,7 +404,7 @@ func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client)
 		_ = pr.Close()
 		return fmt.Errorf("启动 Mihomo 核心失败：%w", err)
 	}
-	rotLog := newRotatingLogWriter(filepath.Join(m.workdir, "core.log"), coreLogMaxBytes)
+	rotLog := newRotatingLogWriter(filepath.Join(m.workdir, "core.log"), coreLogMaxBytes, &m.logMu)
 	done := make(chan struct{})
 	logDone := make(chan struct{})
 	m.mu.Lock()

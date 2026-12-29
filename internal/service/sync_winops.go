@@ -357,6 +357,32 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 		followerWins[id] = ref
 	}
 	sess.mu.Unlock()
+	// Lazily resolve any healthy follower whose window was transiently unavailable at startMirror.
+	var missing []*followerWorker
+	sess.forEachFollower(func(w *followerWorker) {
+		if !w.isFailed() {
+			if _, ok := followerWins[w.id]; !ok {
+				missing = append(missing, w)
+			}
+		}
+	})
+	for _, w := range missing {
+		if !s.instances.verifySyncIdentity(w.identity) {
+			continue
+		}
+		if hwnd, info, err := s.resolveWindow(w.id); err == nil && hwnd != 0 &&
+			info.PID == w.identity.PID && info.ProcessCreateAt == w.identity.ProcessCreateAt &&
+			s.ownerPID(hwnd) == w.identity.PID {
+			ref := followerWinRef{hwnd: hwnd, pid: info.PID, createdAt: info.ProcessCreateAt}
+			followerWins[w.id] = ref
+			sess.mu.Lock()
+			if sess.followerHWNDs == nil {
+				sess.followerHWNDs = map[string]followerWinRef{}
+			}
+			sess.followerHWNDs[w.id] = ref
+			sess.mu.Unlock()
+		}
+	}
 	if masterHWND == 0 || s.ownerPID(masterHWND) != sess.master.PID {
 		return
 	}

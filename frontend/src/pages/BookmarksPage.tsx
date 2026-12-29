@@ -78,6 +78,12 @@ export default function BookmarksPage() {
   const scope = useMemo(() => selectionScope(nodes, selected), [nodes, selected]);
   const folders = useMemo(() => folderOptions(nodes), [nodes]);
   const editExcludedFolderIds = useMemo(() => (editNode ? descendantIds(nodes, editNode.id) : null), [nodes, editNode]);
+  const dragInvalidDropIds = useMemo(() => {
+    if (!dragId) return undefined;
+    const dragged = nodes.find((n) => n.id === dragId);
+    if (!dragged) return undefined;
+    return dragged.kind === "folder" ? descendantIds(nodes, dragged.id) : new Set([dragged.id]);
+  }, [nodes, dragId]);
 
   const onDropRow = async (target: { id: string; kind: string; name: string; parentId?: string | null }, position: "before" | "into" | "after") => {
     if (action.isBusy()) { setDragId(null); return; }
@@ -165,6 +171,7 @@ export default function BookmarksPage() {
                 rows={rows}
                 selected={selected}
                 collapsed={collapsed}
+                invalidDropIds={dragInvalidDropIds}
                 busy={action.busy}
                 onToggleSelect={(id) => { setDeleteArmed(false); setSelected((p) => toggleSet(p, id)); }}
                 onToggleCollapse={(id) => setCollapsed((p) => toggleSet(p, id))}

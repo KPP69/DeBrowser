@@ -137,6 +137,10 @@ func checkSecretStructFieldsInDir(dirPath, relPrefix string, structFilter func(s
 							continue
 						}
 						foundFields[structName][name.Name] = jsonTag
+						// Ephemeral in-memory UI search session handle, not a credential.
+						if structName == "BookmarkSearchResult" && name.Name == "Token" {
+							continue
+						}
 						if sensitiveFieldNameRe.MatchString(name.Name) && jsonTag != "-" {
 							errs = append(errs, relPrefix+e.Name()+": sensitive field "+structName+"."+name.Name+" must have json:\"-\", got json:"+strconv.Quote(jsonTag))
 						}
@@ -183,17 +187,17 @@ func checkSecretModelAndViewFields(root string) []string {
 
 	serviceDir := filepath.Join(root, "internal", "service")
 	if _, err := os.Stat(serviceDir); err == nil {
-		_, _, viewErrs := checkSecretStructFieldsInDir(serviceDir, "internal/service/", func(name string) bool {
-			return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z' && strings.HasSuffix(name, "View")
+		_, _, svcErrs := checkSecretStructFieldsInDir(serviceDir, "internal/service/", func(name string) bool {
+			return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
 		})
-		errs = append(errs, viewErrs...)
+		errs = append(errs, svcErrs...)
 	}
 	return errs
 }
 
 // TestSecretModelFieldsHiddenFromJSON enforces via Go AST scanning that all
 // secret/sensitive exported fields across internal/model/*.go structs AND
-// Wails-exported internal/service/*View structs carry json:"-".
+// all exported internal/service/*.go structs carry json:"-".
 func TestSecretModelFieldsHiddenFromJSON(t *testing.T) {
 	root := repoRoot(t)
 	for _, e := range checkSecretModelAndViewFields(root) {

@@ -94,9 +94,11 @@ func (c *cachedQuerier) QueryRowContext(ctx context.Context, query string, args 
 	st, err := c.stmt(ctx, query)
 	if err != nil {
 		if errors.Is(err, sql.ErrConnDone) {
-			cancelled, cancel := context.WithCancel(ctx)
-			cancel()
-			return c.db.QueryRowContext(cancelled, query, args...)
+			if conn, cerr := c.db.Conn(ctx); cerr == nil {
+				_ = conn.Close()
+				return conn.QueryRowContext(ctx, query, args...)
+			}
+			return c.db.QueryRowContext(ctx, query, args...)
 		}
 		return c.db.QueryRowContext(ctx, query, args...)
 	}

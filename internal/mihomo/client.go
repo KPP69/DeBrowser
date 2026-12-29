@@ -160,25 +160,6 @@ func (c *Client) ReloadConfig(ctx context.Context, configPath string) error {
 	return nil
 }
 
-// CloseInboundConnections closes active Mihomo connections belonging to the
-// given inbound listener name or port so live node switches take effect
-// immediately instead of riding stale HTTP/2 or Keep-Alive tunnels.
-// Streams GET /connections (capped at 8 MB) outside doRequest's 64 KB limit.
-func (c *Client) CloseInboundConnections(ctx context.Context, inboundName string, port int) error {
-	if c == nil || (inboundName == "" && port <= 0) {
-		return nil
-	}
-	var names []string
-	if inboundName != "" {
-		names = []string{inboundName}
-	}
-	var ports []int
-	if port > 0 {
-		ports = []int{port}
-	}
-	return c.closeInboundConnectionsSet(ctx, names, ports)
-}
-
 // CloseInboundConnectionsBatch fetches GET /connections once and disconnects
 // active tunnels matching any of the given inbound ports ("inst-<port>").
 func (c *Client) CloseInboundConnectionsBatch(ctx context.Context, ports []int) error {
@@ -225,7 +206,14 @@ func (c *Client) closeInboundConnectionsSet(ctx context.Context, inboundNames []
 			} `json:"metadata"`
 		} `json:"connections"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxConnectionsBodyBytes)).Decode(&snap); err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxConnectionsBodyBytes+1))
+	if err != nil {
+		return fmt.Errorf("GET /connections: %w", err)
+	}
+	if int64(len(body)) > maxConnectionsBodyBytes {
+		return fmt.Errorf("GET /connections: 响应超过 %d MB 上限，无法完整解析连接列表", maxConnectionsBodyBytes>>20)
+	}
+	if err := json.Unmarshal(body, &snap); err != nil {
 		return fmt.Errorf("GET /connections: %w", err)
 	}
 	nameSet := make(map[string]struct{}, len(inboundNames))

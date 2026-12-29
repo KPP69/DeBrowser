@@ -79,6 +79,7 @@ type ProxyService struct {
 
 	mu           sync.Mutex // Level 8: short in-memory state lock only
 	shuttingDown bool
+	coreInited   bool
 	state        coreState
 	coreEpoch    uint64
 	desiredGen   uint64
@@ -332,6 +333,9 @@ type NodeTestResultView struct {
 // initCoreLocked ensures the mihomo directory and manager exist, and removes
 // any legacy static controller-secret.txt file (secrets are ephemeral per session).
 func (s *ProxyService) initCoreLocked() error {
+	if s.coreInited && s.manager != nil {
+		return nil
+	}
 	if err := os.MkdirAll(s.layout.Mihomo, 0o750); err != nil {
 		return fmt.Errorf("创建代理核心目录失败：%w", err)
 	}
@@ -340,6 +344,7 @@ func (s *ProxyService) initCoreLocked() error {
 	if s.manager == nil {
 		s.manager = mihomo.NewManager(s.layout.Mihomo)
 	}
+	s.coreInited = true
 	return nil
 }
 
@@ -532,39 +537,52 @@ func (s *ProxyService) startCore(operationID string, audit bool) (CoreStatusView
 
 	var staleCl *mihomo.Client
 	stopOrphan := false
+	finalizeSelfStop := false
 	s.mu.Lock()
 	epochMatched := s.coreEpoch == myEpoch && ctx.Err() == nil
-	if s.coreEpoch == myEpoch {
-		s.startCancel, s.startDone = nil, nil
-	}
 	needReload := false
 	if err == nil && epochMatched {
+		s.startCancel, s.startDone = nil, nil
 		s.state = coreRunning
 		s.appliedGen = snapGen
 		needReload = s.desiredGen != s.appliedGen
-	} else {
+	} else if err == nil && !epochMatched {
 		if s.coreEpoch == myEpoch {
-			s.state = coreStopped
-			s.secret = ""
-			staleCl = s.httpClient
-			s.httpClient = nil
-		}
-		if err == nil && !epochMatched && s.state == coreStopped {
+			// Keep coreStarting while stopping the orphaned child so no concurrent
+			// startCore can launch a second core and get killed by this mgr.Stop().
+			stopOrphan = true
+			finalizeSelfStop = true
+		} else if s.state == coreStopped {
 			stopOrphan = true
 		}
+	} else if s.coreEpoch == myEpoch {
+		s.startCancel, s.startDone = nil, nil
+		s.state = coreStopped
+		s.secret = ""
+		staleCl = s.httpClient
+		s.httpClient = nil
 	}
 	s.mu.Unlock()
 
-	if staleCl != nil {
-		staleCl.CloseIdleConnections()
-	}
 	if err == nil && !epochMatched {
-		// StopCore/shutdown advanced coreEpoch while mgr.Start was finishing:
-		// stop the newly started child outside s.mu only if no newer session took over.
 		if stopOrphan && mgr != nil {
 			_ = mgr.Stop()
 		}
+		if finalizeSelfStop {
+			s.mu.Lock()
+			if s.coreEpoch == myEpoch {
+				s.startCancel, s.startDone = nil, nil
+				s.state = coreStopped
+				s.secret = ""
+				staleCl = s.httpClient
+				s.httpClient = nil
+			}
+			s.mu.Unlock()
+		}
 		err = context.Canceled
+	}
+	if staleCl != nil {
+		staleCl.CloseIdleConnections()
 	}
 
 	// D4-P1-7: if mutations arrived during startup, reconcileReload must succeed;
@@ -675,17 +693,6 @@ func (s *ProxyService) writeConfigFile(ctx context.Context, secret string) error
 		return err
 	}
 	return winfs.WritePrivateFileAtomic(s.configPath(), []byte(content))
-}
-
-// regenerateLocked bumps desiredGen and rewrites config.yaml while holding s.mu.
-// Retained for internal test callers that simulate concurrent config edits.
-func (s *ProxyService) regenerateLocked(ctx context.Context) error {
-	if err := s.initCoreLocked(); err != nil {
-		return err
-	}
-	secret := s.secret
-	s.desiredGen++
-	return s.writeConfigFile(ctx, secret)
 }
 
 type reloadResult struct {

@@ -266,11 +266,13 @@ func (s *ProxyService) clearBinding(instanceID string) error {
 	}
 
 	if s.withInstanceAtRest != nil {
-		// Unbound or missing instance: only enforce AtRest when the instance exists.
+		// Unbound or missing instance: only skip AtRest when the instance is confirmed absent.
 		if _, err := s.store.GetInstance(ctx, instanceID); err == nil {
 			return s.withInstanceAtRest(ctx, instanceID, "取消代理绑定", func(model.Instance) error {
 				return run()
 			})
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
 		}
 	}
 	return run()

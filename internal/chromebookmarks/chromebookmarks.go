@@ -802,7 +802,11 @@ func LockProfile(profileDir string) func() {
 	if err != nil {
 		abs = profileDir
 	}
-	key := strings.ToLower(abs)
+	if resolved, rerr := winfs.ResolveFinalPath(abs); rerr == nil && resolved != "" {
+		abs = resolved
+	}
+	abs = strings.TrimPrefix(abs, `\\?\`)
+	key := strings.ToLower(filepath.Clean(abs))
 
 	profileLocksMu.Lock()
 	entry := profileLocks[key]

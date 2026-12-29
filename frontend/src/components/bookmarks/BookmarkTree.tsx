@@ -17,6 +17,7 @@ export interface BookmarkTreeProps {
   rows: VisibleRow[];
   selected: ReadonlySet<string>;
   collapsed: ReadonlySet<string>;
+  invalidDropIds?: ReadonlySet<string>;
   busy: boolean;
   onToggleSelect: (id: string) => void;
   onToggleCollapse: (id: string) => void;
@@ -30,6 +31,7 @@ export default function BookmarkTree({
   rows,
   selected,
   collapsed,
+  invalidDropIds,
   busy,
   onToggleSelect,
   onToggleCollapse,
@@ -51,6 +53,7 @@ export default function BookmarkTree({
           collapsed={collapsed.has(row.node.id)}
           busy={busy}
           internalDragging={draggingId !== null}
+          dropDisabled={draggingId === row.node.id || Boolean(invalidDropIds?.has(row.node.id))}
           dropPosition={dropIndicator?.id === row.node.id ? dropIndicator.position : null}
           onToggleSelect={() => onToggleSelect(row.node.id)}
           onToggleCollapse={() => onToggleCollapse(row.node.id)}
@@ -65,7 +68,10 @@ export default function BookmarkTree({
             onDragEnd?.();
           }}
           onDragHover={(pos) => {
-            if (!draggingId) return;
+            if (!draggingId || draggingId === row.node.id || invalidDropIds?.has(row.node.id)) {
+              setDropIndicator(null);
+              return;
+            }
             setDropIndicator((cur) => (cur?.id === row.node.id && cur.position === pos ? cur : { id: row.node.id, position: pos }));
           }}
           onDragLeaveRow={() => {
@@ -97,6 +103,7 @@ function LibraryRow(props: {
   collapsed: boolean;
   busy: boolean;
   internalDragging: boolean;
+  dropDisabled: boolean;
   dropPosition: BookmarkDropPosition | null;
   onToggleSelect: () => void;
   onToggleCollapse: () => void;
@@ -132,7 +139,7 @@ function LibraryRow(props: {
       onDragStart={props.onDragStart}
       onDragEnd={props.onDragEnd}
       onDragOver={(e) => {
-        if (!props.internalDragging) return;
+        if (!props.internalDragging || props.dropDisabled) return;
         e.preventDefault();
         const pos = resolveDropPosition(isFolder, e.clientY, (e.currentTarget as HTMLDivElement).getBoundingClientRect());
         props.onDragHover(pos);
@@ -143,7 +150,7 @@ function LibraryRow(props: {
         }
       }}
       onDrop={(e) => {
-        if (!props.internalDragging) return;
+        if (!props.internalDragging || props.dropDisabled) return;
         e.preventDefault();
         const pos = resolveDropPosition(isFolder, e.clientY, (e.currentTarget as HTMLDivElement).getBoundingClientRect());
         props.onDrop(pos);
