@@ -414,12 +414,12 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 	return CoreStatusView{Version: mihomo.CoreVersion}
 }
 
+var errCoreAlreadyStarting = errors.New("代理核心正在启动中，请稍候")
+
 // StartCore regenerates config.yaml and starts the managed Mihomo core.
 // s.mu is released while mgr.Start blocks so StopCore can cancel startup and
 // concurrent edits remain unblocked; any config edit during startup triggers a
 // post-start reload (with partial-success warning if reload fails).
-var errCoreAlreadyStarting = errors.New("代理核心正在启动中，请稍候")
-
 func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	return s.startCore(operationID, true)
 }
