@@ -70,8 +70,8 @@ func TestRefreshActiveKeepsTargetThroughTransientInvisibility(t *testing.T) {
 	if active != "T1" {
 		t.Fatalf("transient invisibility discarded the active target: %q", active)
 	}
-	// Two visible targets: still paused, still no guessing.
-	setVisible(track, map[string]bool{"T1": true, "T2": true})
+	// Two ambiguous visible targets (neither focused nor matching currentActive): still paused, still no guessing.
+	setVisible(track, map[string]bool{"T2": true, "T3": true})
 	sess.refreshActive()
 	sess.mu.Lock()
 	paused = sess.systemPauses["target"]
@@ -81,7 +81,7 @@ func TestRefreshActiveKeepsTargetThroughTransientInvisibility(t *testing.T) {
 		t.Fatalf("multiple visible: paused=%v active=%q, want paused with T1 kept", paused, active)
 	}
 	// Back to exactly one visible target: pause clears.
-	setVisible(track, map[string]bool{"T2": false})
+	setVisible(track, map[string]bool{"T1": true, "T2": false, "T3": false})
 	sess.refreshActive()
 	sess.mu.Lock()
 	paused = sess.systemPauses["target"]
