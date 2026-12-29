@@ -46,7 +46,7 @@ func (s *InstanceService) rollbackCreatedDir(abs string) {
 // renameProfileDirLocked renames the instance's verified profile folder in place
 // (never copy/merge) and returns the new relative path plus a rollback closure
 // for DB failure. If the folder does not exist yet on disk, an empty target dir
-// is created instead. Case-only renames fall through to os.Rename on Windows.
+// is created instead. Case-only renames fall through to winfs.RenameWithRetry on Windows.
 func (s *InstanceService) renameProfileDirLocked(c context.Context, inst model.Instance, newName string) (string, func() error, error) {
 	if err := s.validateProfileName(newName); err != nil {
 		return "", nil, err

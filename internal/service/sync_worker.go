@@ -357,12 +357,14 @@ func (w *followerWorker) mappedMasterTargets() []string {
 	return out
 }
 
-func (w *followerWorker) pairWith(masterTarget, followerTarget string) {
+func (w *followerWorker) pairWith(masterTarget, followerTarget string) bool {
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	if existing, ok := w.mapping[masterTarget]; !ok || existing == "" {
 		w.mapping[masterTarget] = followerTarget
+		return true
 	}
-	w.mu.Unlock()
+	return false
 }
 
 func (w *followerWorker) dropMapping(masterTarget string) {
@@ -623,12 +625,9 @@ func (w *followerWorker) closeMappedTarget(ctx context.Context, masterTarget str
 	var res struct {
 		Success bool `json:"success"`
 	}
-	if err := json.Unmarshal(raw, &res); err != nil {
+	if err := json.Unmarshal(raw, &res); err != nil || !res.Success {
 		return
 	}
-	// Whether Target.closeTarget closed ft or reported success=false (already gone),
-	// forgetFollowerTarget clears every mapping pointing to ft without clobbering
-	// a newer mapping for masterTarget.
 	w.forgetFollowerTarget(ft)
 	w.track.Forget(ft)
 }

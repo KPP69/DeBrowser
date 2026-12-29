@@ -795,18 +795,44 @@ func profileLockCount() int {
 	return len(profileLocks)
 }
 
-// LockProfile serializes bookmark file operations for one profile directory.
-// Entries are reference-counted and deleted once no holder or waiter remains.
-func LockProfile(profileDir string) func() {
+func canonicalProfileLockKey(profileDir string) string {
 	abs, err := filepath.Abs(profileDir)
 	if err != nil {
 		abs = profileDir
 	}
+	abs = filepath.Clean(abs)
 	if resolved, rerr := winfs.ResolveFinalPath(abs); rerr == nil && resolved != "" {
 		abs = resolved
+	} else {
+		// Walk up to the deepest existing ancestor so non-existent leaf paths under
+		// symlinks or junctions still canonicalize to the same lock key.
+		var tail []string
+		cur := abs
+		for {
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			tail = append(tail, filepath.Base(cur))
+			cur = parent
+			if resolved, perr := winfs.ResolveFinalPath(cur); perr == nil && resolved != "" {
+				parts := make([]string, 0, 1+len(tail))
+				parts = append(parts, resolved)
+				for i := len(tail) - 1; i >= 0; i-- {
+					parts = append(parts, tail[i])
+				}
+				abs = filepath.Join(parts...)
+				break
+			}
+		}
 	}
-	abs = strings.TrimPrefix(abs, `\\?\`)
-	key := strings.ToLower(filepath.Clean(abs))
+	return strings.ToLower(winfs.ComparablePath(abs))
+}
+
+// LockProfile serializes bookmark file operations for one profile directory.
+// Entries are reference-counted and deleted once no holder or waiter remains.
+func LockProfile(profileDir string) func() {
+	key := canonicalProfileLockKey(profileDir)
 
 	profileLocksMu.Lock()
 	entry := profileLocks[key]

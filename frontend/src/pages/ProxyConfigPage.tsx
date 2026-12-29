@@ -158,8 +158,7 @@ export default function ProxyConfigPage() {
 
   const runTest = async () => {
     const nodeIds = nodesRef.current.map((n) => n.id);
-    if (hasCoreBusy() || refreshingIdsRef.current.size > 0 || nodeIds.length === 0) return;
-    const seq = testGuard.next();
+    if (action.isBusy() || hasCoreBusy() || refreshingIdsRef.current.size > 0 || nodeIds.length === 0) return;
     await action.run(
       "test",
       {
@@ -173,6 +172,7 @@ export default function ProxyConfigPage() {
         },
       },
       async (opId) => {
+        const seq = testGuard.next();
         if (!status?.running) {
           coreInFlightRef.current += 1;
           coreStartingRef.current = true;
@@ -226,14 +226,16 @@ export default function ProxyConfigPage() {
   };
 
   const toggleCore = () => {
-    if (action.isBusy() || refreshingIdsRef.current.size > 0) return;
     const isStarting = coreStarting || coreStartingRef.current;
     const isStopping = coreStopping || coreStoppingRef.current;
+    const canCancelTestCoreStart = isStarting && action.busyKey === "test";
+    if ((!canCancelTestCoreStart && action.isBusy()) || refreshingIdsRef.current.size > 0) return;
     if (isCoreToggleDisabled(busy, status, isStarting, isStopping)) return;
     const meta = coreToggleMeta(status, isStarting);
     if (meta.isStop) {
       if (coreStoppingRef.current) return;
       coreStoppingRef.current = true;
+      testGuard.next();
     } else {
       if (coreStartingRef.current || coreInFlightRef.current > 0) return;
       coreStartingRef.current = true;

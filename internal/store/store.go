@@ -18,10 +18,20 @@ import (
 
 // querier is the subset of *sql.DB and *sql.Tx the repositories use,
 // so the same code runs inside and outside transactions.
+type errRow struct{ err error }
+
+func (r errRow) Scan(...any) error { return r.err }
+
+type txQuerier struct{ *sql.Tx }
+
+func (t txQuerier) QueryRowContext(ctx context.Context, query string, args ...any) rowScanner {
+	return t.Tx.QueryRowContext(ctx, query, args...)
+}
+
 type querier interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryRowContext(ctx context.Context, query string, args ...any) rowScanner
 }
 
 // Store groups the repositories over one database handle (or one
@@ -90,15 +100,11 @@ func (c *cachedQuerier) QueryContext(ctx context.Context, query string, args ...
 	return st.QueryContext(ctx, args...)
 }
 
-func (c *cachedQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+func (c *cachedQuerier) QueryRowContext(ctx context.Context, query string, args ...any) rowScanner {
 	st, err := c.stmt(ctx, query)
 	if err != nil {
 		if errors.Is(err, sql.ErrConnDone) {
-			if conn, cerr := c.db.Conn(ctx); cerr == nil {
-				_ = conn.Close()
-				return conn.QueryRowContext(ctx, query, args...)
-			}
-			return c.db.QueryRowContext(ctx, query, args...)
+			return errRow{err: sql.ErrConnDone}
 		}
 		return c.db.QueryRowContext(ctx, query, args...)
 	}
@@ -158,7 +164,7 @@ func (s *Store) WithTx(ctx context.Context, fn func(tx *Store) error) error {
 		return fmt.Errorf("store: begin transaction: %w", sql.ErrConnDone)
 	}
 	return s.db.WithTx(ctx, func(sqlTx *sql.Tx) error {
-		return fn(&Store{q: sqlTx, tx: true})
+		return fn(&Store{q: txQuerier{sqlTx}, tx: true})
 	})
 }
 

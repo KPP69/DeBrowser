@@ -345,8 +345,6 @@ func (s *SyncService) refreshMirrorBaseline() {
 }
 
 func (s *SyncService) mirrorOnce(sess *syncSession) {
-	s.winMu.Lock()
-	defer s.winMu.Unlock()
 	if !sess.live() || !s.instances.verifySyncIdentity(sess.master) {
 		return
 	}
@@ -357,16 +355,33 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 		followerWins[id] = ref
 	}
 	sess.mu.Unlock()
-	// Lazily resolve any healthy follower whose window was transiently unavailable at startMirror.
-	var missing []*followerWorker
+	// Check master HWND first (and lazily re-resolve outside winMu if stale)
+	// before enumerating any follower windows.
+	if masterHWND == 0 || s.ownerPID(masterHWND) != sess.master.PID {
+		hwnd, info, err := s.resolveWindow(sess.masterID)
+		if err != nil || hwnd == 0 ||
+			info.PID != sess.master.PID || info.ProcessCreateAt != sess.master.ProcessCreateAt ||
+			s.ownerPID(hwnd) != sess.master.PID {
+			return
+		}
+		masterHWND = hwnd
+		sess.mu.Lock()
+		sess.masterHWND = hwnd
+		sess.mu.Unlock()
+	}
+	// Lazily resolve missing or stale follower HWNDs outside winMu.
+	var needResolve []*followerWorker
 	sess.forEachFollower(func(w *followerWorker) {
-		if !w.isFailed() {
-			if _, ok := followerWins[w.id]; !ok {
-				missing = append(missing, w)
-			}
+		if w.isFailed() {
+			return
+		}
+		ref, ok := followerWins[w.id]
+		if !ok || ref.hwnd == 0 || ref.pid != w.identity.PID ||
+			ref.createdAt != w.identity.ProcessCreateAt || s.ownerPID(ref.hwnd) != w.identity.PID {
+			needResolve = append(needResolve, w)
 		}
 	})
-	for _, w := range missing {
+	for _, w := range needResolve {
 		if !s.instances.verifySyncIdentity(w.identity) {
 			continue
 		}
@@ -381,9 +396,18 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 			}
 			sess.followerHWNDs[w.id] = ref
 			sess.mu.Unlock()
+		} else {
+			delete(followerWins, w.id)
+			sess.mu.Lock()
+			delete(sess.followerHWNDs, w.id)
+			sess.mu.Unlock()
 		}
 	}
-	if masterHWND == 0 || s.ownerPID(masterHWND) != sess.master.PID {
+
+	s.winMu.Lock()
+	defer s.winMu.Unlock()
+	if !sess.live() || !s.instances.verifySyncIdentity(sess.master) ||
+		masterHWND == 0 || s.ownerPID(masterHWND) != sess.master.PID {
 		return
 	}
 	pl, scr, err := s.geometryOf(masterHWND)

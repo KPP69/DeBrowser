@@ -241,11 +241,6 @@ export default function ProxyNodePicker({
         const target = filtered[activeIndex - 1];
         if (target) choose(target.id);
       }
-    } else if (e.key === "Tab") {
-      e.preventDefault();
-      e.stopPropagation();
-      setOpen(false);
-      triggerRef.current?.focus();
     }
   };
 

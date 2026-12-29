@@ -36,6 +36,7 @@ const (
 	coreStopped coreState = iota
 	coreStarting
 	coreRunning
+	coreStopping
 )
 
 func proxyDBCtx() (context.Context, context.CancelFunc) {
@@ -89,6 +90,7 @@ type ProxyService struct {
 	httpClient   *mihomo.Client
 	startCancel  context.CancelFunc
 	startDone    chan struct{}
+	stopDone     chan struct{}
 
 	startCoreFn       func(ctx context.Context) error
 	reloadFn          func(ctx context.Context) error
@@ -130,33 +132,54 @@ func (s *ProxyService) currentClient() *mihomo.Client {
 	return s.httpClient
 }
 
-// stopCoreInternal bumps coreEpoch under s.mu, cancels any in-flight StartCore,
-// closes idle client connections, and stops the managed core OUTSIDE s.mu.
+// stopCoreInternal bumps coreEpoch under s.mu, transitions to coreStopping so
+// no concurrent startCore can race with mgr.Stop(), cancels any in-flight
+// StartCore, closes idle client connections, and stops the managed core
+// OUTSIDE s.mu.
 func (s *ProxyService) stopCoreInternal() error {
-	s.mu.Lock()
-	s.coreEpoch++
-	s.state = coreStopped
-	cancel, done := s.startCancel, s.startDone
-	s.startCancel, s.startDone = nil, nil
-	mgr := s.manager
-	cl := s.httpClient
-	s.httpClient = nil
-	s.secret = ""
-	s.mu.Unlock()
+	for {
+		s.mu.Lock()
+		if s.state == coreStopping && s.stopDone != nil {
+			sd := s.stopDone
+			s.mu.Unlock()
+			<-sd
+			continue
+		}
+		s.coreEpoch++
+		myEpoch := s.coreEpoch
+		s.state = coreStopping
+		sd := make(chan struct{})
+		s.stopDone = sd
+		cancel, done := s.startCancel, s.startDone
+		s.startCancel, s.startDone = nil, nil
+		mgr := s.manager
+		cl := s.httpClient
+		s.httpClient = nil
+		s.secret = ""
+		s.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
+		if cancel != nil {
+			cancel()
+		}
+		if done != nil {
+			<-done
+		}
+		if cl != nil {
+			cl.CloseIdleConnections()
+		}
+		var stopErr error
+		if mgr != nil {
+			stopErr = mgr.Stop()
+		}
+		s.mu.Lock()
+		if s.coreEpoch == myEpoch && s.state == coreStopping {
+			s.state = coreStopped
+			s.stopDone = nil
+		}
+		s.mu.Unlock()
+		close(sd)
+		return stopErr
 	}
-	if done != nil {
-		<-done
-	}
-	if cl != nil {
-		cl.CloseIdleConnections()
-	}
-	if mgr != nil {
-		return mgr.Stop()
-	}
-	return nil
 }
 
 // CancelProxyShutdown marks the proxy service as shutting down and cancels its
@@ -189,6 +212,7 @@ func (s *ProxyService) ensureCoreReady() error {
 		}
 		state := s.state
 		done := s.startDone
+		stopDone := s.stopDone
 		desired, applied := s.desiredGen, s.appliedGen
 		mgr, cl, hasStartHook := s.manager, s.httpClient, s.startCoreFn != nil
 		s.mu.Unlock()
@@ -204,11 +228,19 @@ func (s *ProxyService) ensureCoreReady() error {
 				return fmt.Errorf("应用正在关闭，无法启动代理核心")
 			}
 		}
+		if state == coreStopping && stopDone != nil {
+			select {
+			case <-stopDone:
+				continue
+			case <-s.shutdownCtx.Done():
+				return fmt.Errorf("应用正在关闭，无法启动代理核心")
+			}
+		}
 		_, err := s.startCore("", false)
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, errCoreAlreadyStarting) {
+		if errors.Is(err, errCoreAlreadyStarting) || errors.Is(err, errCoreStopping) {
 			continue
 		}
 		// Another caller may have raced into coreStarting between unlock and startCore.
@@ -419,7 +451,10 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 	return CoreStatusView{Version: mihomo.CoreVersion}
 }
 
-var errCoreAlreadyStarting = errors.New("代理核心正在启动中，请稍候")
+var (
+	errCoreAlreadyStarting = errors.New("代理核心正在启动中，请稍候")
+	errCoreStopping        = errors.New("代理核心正在停止中，请稍候")
+)
 
 // StartCore regenerates config.yaml and starts the managed Mihomo core.
 // s.mu is released while mgr.Start blocks so StopCore can cancel startup and
@@ -445,6 +480,14 @@ func (s *ProxyService) startCore(operationID string, audit bool) (CoreStatusView
 	if s.state == coreStarting {
 		s.mu.Unlock()
 		err := errCoreAlreadyStarting
+		if audit {
+			finishOp(op, err)
+		}
+		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+	}
+	if s.state == coreStopping {
+		s.mu.Unlock()
+		err := errCoreStopping
 		if audit {
 			finishOp(op, err)
 		}
@@ -552,9 +595,9 @@ func (s *ProxyService) startCore(operationID string, audit bool) (CoreStatusView
 			// startCore can launch a second core and get killed by this mgr.Stop().
 			stopOrphan = true
 			finalizeSelfStop = true
-		} else if s.state == coreStopped {
-			stopOrphan = true
 		}
+		// When s.coreEpoch != myEpoch, stopCoreInternal owns mgr.Stop() while
+		// holding coreStopping and waits on done before stopping.
 	} else if s.coreEpoch == myEpoch {
 		s.startCancel, s.startDone = nil, nil
 		s.state = coreStopped
@@ -594,11 +637,16 @@ func (s *ProxyService) startCore(operationID string, audit bool) (CoreStatusView
 		if rerr != nil {
 			s.warnLog("proxy: post-start config reload failed; rolling back core start", "error", rerr)
 			var rbCl *mihomo.Client
+			var rbStopDone chan struct{}
+			var rbEpoch uint64
 			shouldStop := false
 			s.mu.Lock()
 			if s.coreEpoch == myEpoch {
 				s.coreEpoch++
-				s.state = coreStopped
+				rbEpoch = s.coreEpoch
+				s.state = coreStopping
+				rbStopDone = make(chan struct{})
+				s.stopDone = rbStopDone
 				s.secret = ""
 				rbCl = s.httpClient
 				s.httpClient = nil
@@ -608,8 +656,17 @@ func (s *ProxyService) startCore(operationID string, audit bool) (CoreStatusView
 			if rbCl != nil {
 				rbCl.CloseIdleConnections()
 			}
-			if shouldStop && mgr != nil {
-				_ = mgr.Stop()
+			if shouldStop {
+				if mgr != nil {
+					_ = mgr.Stop()
+				}
+				s.mu.Lock()
+				if s.coreEpoch == rbEpoch && s.state == coreStopping {
+					s.state = coreStopped
+					s.stopDone = nil
+				}
+				s.mu.Unlock()
+				close(rbStopDone)
 			}
 			err = rerr
 		}
@@ -772,7 +829,7 @@ func (s *ProxyService) reconcileReloadDetailed(ctx context.Context, expectedEpoc
 			// StartCore checks desiredGen != appliedGen right after mgr.Start finishes.
 			return reloadResult{}, nil
 		}
-		if state == coreStopped {
+		if state == coreStopped || state == coreStopping {
 			// Keep on-disk config.yaml fresh for stopped-state inspection/next start.
 			return reloadResult{}, s.writeConfigFile(ctx, secret)
 		}

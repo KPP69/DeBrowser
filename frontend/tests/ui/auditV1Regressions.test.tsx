@@ -225,7 +225,8 @@ test("P2-2: ImportFromInstanceDialog allows stopped and error instances and labe
   );
   try {
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 15));
+      await Promise.resolve();
+      await Promise.resolve();
     });
     const options = Array.from(container.querySelectorAll<HTMLOptionElement>("option"));
     const byVal = new Map<string, HTMLOptionElement>(options.map((o) => [o.value, o]));
@@ -236,6 +237,7 @@ test("P2-2: ImportFromInstanceDialog allows stopped and error instances and labe
     assert.match(byVal.get("u1")?.textContent ?? "", /状态无法确认/, "unknown instance must show 状态无法确认");
   } finally {
     unmount(root, container);
+    setTransport({ call: async () => null });
   }
 });
 
@@ -345,6 +347,7 @@ test("v1-audit: ImportFromInstanceDialog renders ErrorState with retry when List
     assert.ok(options.some((o) => o.value === "s1"), "retry must load instances on success");
   } finally {
     unmount(root, container);
+    setTransport({ call: async () => null });
   }
 });
 
@@ -413,6 +416,51 @@ test("v1-audit: BookmarkTree suppresses drop indicator and onDrop on invalidDrop
       rowEls[1].dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
     });
     assert.deepEqual(dropped, [], "onDrop must not fire for invalidDropIds target");
+  } finally {
+    unmount(root, container);
+  }
+});
+
+test("v1-audit: BookmarkTree clears drop indicator when dragging over a disabled row", () => {
+  const f1 = { id: "f1", kind: "folder", name: "目录A", url: "", parentId: null, sortOrder: 0 } as BookmarkNode;
+  const f2 = { id: "f2", kind: "folder", name: "目录B", url: "", parentId: null, sortOrder: 1 } as BookmarkNode;
+  const { container, root } = mount(
+    <BookmarkTree
+      rows={[
+        { node: f1, depth: 0, hasChildren: false },
+        { node: f2, depth: 0, hasChildren: false },
+      ]}
+      collapsed={new Set()}
+      selected={new Set()}
+      invalidDropIds={new Set(["f1"])}
+      busy={false}
+      onToggleCollapse={() => {}}
+      onToggleSelect={() => {}}
+      onEdit={() => {}}
+      onDragStart={() => {}}
+      onDragEnd={() => {}}
+      onDrop={() => {}}
+    />,
+  );
+  try {
+    const rows = Array.from(container.querySelectorAll<HTMLDivElement>('div[draggable="true"]'));
+    assert.equal(rows.length, 2);
+    const [row1, row2] = rows;
+    row2.getBoundingClientRect = () => ({ top: 0, bottom: 30, left: 0, right: 200, width: 200, height: 30, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
+    act(() => {
+      row1.dispatchEvent(new window.Event("dragstart", { bubbles: true }));
+    });
+    act(() => {
+      const ev = new window.MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 15 });
+      row2.dispatchEvent(ev);
+    });
+    assert.match(row2.className, /bg-\(--accent-soft\)/, "hovering valid folder row must show drop indicator");
+
+    act(() => {
+      const ev = new window.MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 15 });
+      row1.dispatchEvent(ev);
+    });
+    assert.doesNotMatch(row2.className, /bg-\(--accent-soft\)/, "hovering disabled row must clear previous drop indicator");
   } finally {
     unmount(root, container);
   }

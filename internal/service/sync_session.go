@@ -822,7 +822,9 @@ func (sess *syncSession) attachMatchedFollowerPopup(w *followerWorker, masterTID
 	if w == nil || w.isFailed() {
 		return
 	}
-	w.pairWith(masterTID, ftid)
+	if !w.pairWith(masterTID, ftid) {
+		return
+	}
 	lifecycle.SafeGo(nil, "sync.attachMatchedFollowerPopup", func() {
 		if w.isFailed() {
 			w.dropMappingIf(masterTID, ftid)

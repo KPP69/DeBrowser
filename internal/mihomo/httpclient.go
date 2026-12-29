@@ -103,7 +103,7 @@ func DoWithSystemProxy(ctx context.Context, req *http.Request, timeout time.Dura
 		via = append(via, curReq)
 		nextURL, perr := curReq.URL.Parse(loc)
 		if perr != nil {
-			return nil, fmt.Errorf("invalid redirect location %q: %w", loc, perr)
+			return nil, fmt.Errorf("invalid redirect location: %w", perr)
 		}
 		nextMethod := curReq.Method
 		if (resp.StatusCode == http.StatusMovedPermanently || resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther) &&

@@ -364,16 +364,13 @@ func (m *Manager) Start(ctx context.Context, controllerPort int, client *Client)
 		if stopping {
 			return fmt.Errorf("上次停止 Mihomo 核心尚未确认退出，无法启动新实例")
 		}
-		if client != nil {
-			pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			err := client.Version(pctx)
-			cancel()
-			if err == nil {
-				return nil
-			}
-			return fmt.Errorf("Mihomo 核心进程在运行但控制接口无响应，请先停止后重试")
+		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := client.Version(pctx)
+		cancel()
+		if err == nil {
+			return nil
 		}
-		return nil
+		return fmt.Errorf("Mihomo 核心进程在运行但控制接口无响应，请先停止后重试")
 	}
 	m.clearExited()
 	if err := ensureBinaryFn(ctx, m.workdir); err != nil {

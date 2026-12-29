@@ -233,9 +233,11 @@ func isDrivePath(p string) bool {
 	return isLetter && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
 }
 
-func comparablePath(p string) string {
+// ComparablePath normalizes p for equality and map-key comparisons, stripping
+// Windows extended-length prefixes (\\?\C:\... and \\?\UNC\server\share).
+func ComparablePath(p string) string {
 	cleaned := filepath.Clean(p)
-	if runtime.GOOS == "windows" && strings.HasPrefix(cleaned, `\\?\`) {
+	if strings.HasPrefix(cleaned, `\\?\`) {
 		rest := cleaned[4:]
 		if isDrivePath(rest) {
 			return filepath.Clean(rest)
@@ -245,6 +247,13 @@ func comparablePath(p string) string {
 		}
 	}
 	return cleaned
+}
+
+func comparablePath(p string) string {
+	if runtime.GOOS != "windows" {
+		return filepath.Clean(p)
+	}
+	return ComparablePath(p)
 }
 
 func equalPath(a, b string) bool {

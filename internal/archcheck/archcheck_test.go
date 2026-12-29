@@ -138,7 +138,7 @@ func checkSecretStructFieldsInDir(dirPath, relPrefix string, structFilter func(s
 						}
 						foundFields[structName][name.Name] = jsonTag
 						// Ephemeral in-memory UI search session handle, not a credential.
-						if structName == "BookmarkSearchResult" && name.Name == "Token" {
+						if relPrefix == "internal/service/" && structName == "BookmarkSearchResult" && name.Name == "Token" {
 							continue
 						}
 						if sensitiveFieldNameRe.MatchString(name.Name) && jsonTag != "-" {
@@ -229,11 +229,19 @@ type NewAuthModel struct {
 	AccessToken string ` + "`json:\"accessToken\"`" + `
 	Password    string
 }
+
+type BookmarkSearchResult struct {
+	Token string ` + "`json:\"token\"`" + `
+}
 `
 		badView := `package service
 
 type ProxyDebugView struct {
 	ControllerSecret string ` + "`json:\"controllerSecret\"`" + `
+}
+
+type ExportedConfigDTO struct {
+	ApiKey string ` + "`json:\"apiKey\"`" + `
 }
 `
 		if err := os.WriteFile(filepath.Join(modelDir, "model.go"), []byte(badModel), 0o644); err != nil {
@@ -243,8 +251,8 @@ type ProxyDebugView struct {
 			t.Fatalf("write view: %v", err)
 		}
 		got := checkSecretModelAndViewFields(tmp)
-		if len(got) < 4 {
-			t.Fatalf("expected >=4 exposed secret field violations (FileName, AccessToken, Password, ProxyDebugView.ControllerSecret), got %d: %v", len(got), got)
+		if len(got) < 6 {
+			t.Fatalf("expected >=6 exposed secret field violations (FileName, AccessToken, Password, model.BookmarkSearchResult.Token, ProxyDebugView.ControllerSecret, ExportedConfigDTO.ApiKey), got %d: %v", len(got), got)
 		}
 	})
 }

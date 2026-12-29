@@ -68,7 +68,7 @@ export default function BookmarkTree({
             onDragEnd?.();
           }}
           onDragHover={(pos) => {
-            if (!draggingId || draggingId === row.node.id || invalidDropIds?.has(row.node.id)) {
+            if (!pos || !draggingId || draggingId === row.node.id || invalidDropIds?.has(row.node.id)) {
               setDropIndicator(null);
               return;
             }
@@ -110,7 +110,7 @@ function LibraryRow(props: {
   onEdit: () => void;
   onDragStart: () => void;
   onDragEnd?: () => void;
-  onDragHover: (pos: BookmarkDropPosition) => void;
+  onDragHover: (pos: BookmarkDropPosition | null) => void;
   onDragLeaveRow: () => void;
   onDrop: (pos: BookmarkDropPosition) => void;
 }) {
@@ -139,7 +139,11 @@ function LibraryRow(props: {
       onDragStart={props.onDragStart}
       onDragEnd={props.onDragEnd}
       onDragOver={(e) => {
-        if (!props.internalDragging || props.dropDisabled) return;
+        if (!props.internalDragging) return;
+        if (props.dropDisabled) {
+          props.onDragHover(null);
+          return;
+        }
         e.preventDefault();
         const pos = resolveDropPosition(isFolder, e.clientY, (e.currentTarget as HTMLDivElement).getBoundingClientRect());
         props.onDragHover(pos);

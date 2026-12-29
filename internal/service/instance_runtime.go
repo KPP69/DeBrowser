@@ -451,11 +451,23 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 		default:
 		}
 		s.rtMu.Lock()
-		if !w.exited {
+		exited := w.exited
+		if !exited {
 			w.stopAsked = false
 			delete(s.transient, id)
 		}
 		s.rtMu.Unlock()
+		if exited {
+			timer := time.NewTimer(stopConfirmTimeout)
+			defer timer.Stop()
+			select {
+			case <-w.done:
+				return finish()
+			case <-timer.C:
+			}
+			op.Step("关闭浏览器", logging.StatusFailed, nil)
+			return fmt.Errorf("浏览器已退出，但实例状态落盘超时，请稍后刷新状态")
+		}
 		op.Step("关闭浏览器", logging.StatusFailed, nil)
 		return fmt.Errorf("关闭未完成：未找到可关闭的浏览器窗口，实例仍在运行")
 	}
