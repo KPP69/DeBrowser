@@ -106,16 +106,34 @@ func (s *SyncService) startFollower(sess *syncSession, followerID string, master
 				OpenerID string `json:"openerId"`
 			} `json:"targetInfo"`
 		}
-		if err := json.Unmarshal(ev.Params, &p); err != nil || p.TargetInfo.Type != "page" || p.TargetInfo.OpenerID == "" {
+		if err := json.Unmarshal(ev.Params, &p); err != nil || p.TargetInfo.Type != "page" {
+			return
+		}
+		if p.TargetInfo.OpenerID == "" && !sess.recentModClick() {
 			return
 		}
 		ftid := p.TargetInfo.TargetID
 		if matched := sess.matchFollowerPopup(w, ftid, p.TargetInfo.OpenerID, p.TargetInfo.URL); matched != "" {
-			lifecycle.SafeGo(nil, "sync.attachFollowerPopup", func() {
-				actx, acancel := context.WithTimeout(sess.ctx, 10*time.Second)
-				defer acancel()
-				_ = w.track.Attach(actx, ftid)
-			})
+			sess.attachMatchedFollowerPopup(w, matched, ftid)
+		}
+	})
+	client.On("Target.targetInfoChanged", func(ev cdp.Event) {
+		if w.isFailed() {
+			return
+		}
+		var p struct {
+			TargetInfo struct {
+				TargetID string `json:"targetId"`
+				Type     string `json:"type"`
+				URL      string `json:"url"`
+			} `json:"targetInfo"`
+		}
+		if err := json.Unmarshal(ev.Params, &p); err != nil || p.TargetInfo.Type != "page" || p.TargetInfo.TargetID == "" {
+			return
+		}
+		ftid := p.TargetInfo.TargetID
+		if matched := sess.updateFollowerPopupURL(w, ftid, p.TargetInfo.URL); matched != "" {
+			sess.attachMatchedFollowerPopup(w, matched, ftid)
 		}
 	})
 	client.On("Page.javascriptDialogClosed", func(ev cdp.Event) {

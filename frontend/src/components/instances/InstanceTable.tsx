@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { AppWindow, Pencil, Play, SearchX, Square, Trash2 } from "lucide-react";
 import { ACTIVE_STATUSES, STATUS_LABEL } from "../../pages/instancesLogic";
 import { Button, EmptyState, ErrorState, LoadingState, StatusDot, SurfaceCard, TONE_TEXT_CLS, type StatusTone } from "../ui";
@@ -67,6 +67,7 @@ export default function InstanceTable({
   onDelete,
 }: InstanceTableProps) {
   const bindingMap = useMemo(() => new Map(proxyBindings.map((b) => [b.instanceId, b])), [proxyBindings]);
+  const shiftKeyRef = useRef(false);
   return (
     <SurfaceCard padding="none" className="min-h-0 flex-1 overflow-auto">
       {loading ? (
@@ -125,6 +126,8 @@ export default function InstanceTable({
               const transitioning = inst.status === "starting" || inst.status === "stopping";
               const rowActing = actingIds.has(inst.id);
               const binding = bindingMap.get(inst.id);
+              const canHotSwitchProxy = Boolean(binding && binding.listenPort > 0 && binding.nodeId !== "");
+              const proxyLocked = active && !canHotSwitchProxy;
               const tone = STATUS_TONE[inst.status] ?? "neutral";
               return (
                 <tr key={inst.id} className="border-b border-(--border) last:border-0 hover:bg-(--hover-bg)">
@@ -136,12 +139,17 @@ export default function InstanceTable({
                       checked={selectedIds.has(inst.id)}
                       disabled={batchBusy || rowActing}
                       onClick={(e) => {
-                        if (e.shiftKey && onRangeSelect) {
-                          e.preventDefault();
-                          onRangeSelect(inst.id, !selectedIds.has(inst.id));
+                        shiftKeyRef.current = e.shiftKey;
+                      }}
+                      onChange={(e) => {
+                        const shift = shiftKeyRef.current;
+                        shiftKeyRef.current = false;
+                        if (shift && onRangeSelect) {
+                          onRangeSelect(inst.id, e.target.checked);
+                        } else {
+                          onToggleSelected(inst.id, e.target.checked);
                         }
                       }}
-                      onChange={(e) => onToggleSelected(inst.id, e.target.checked)}
                     />
                   </td>
                   <td className="px-4 py-2.5 font-medium">{inst.name}</td>
@@ -151,7 +159,9 @@ export default function InstanceTable({
                         <ProxyNodePicker
                           nodes={proxyNodes}
                           value={binding?.nodeId ?? ""}
-                          disabled={batchBusy || rowActing}
+                          disabled={batchBusy || rowActing || proxyLocked}
+                          allowClear={!active}
+                          disabledTitle={proxyLocked ? "实例运行中不能新建代理绑定，请先关闭实例" : undefined}
                           testResults={proxyTestResults}
                           onChange={(nodeId) => void onChangeProxy(inst, nodeId)}
                           ariaLabel={`实例 ${inst.name} 的代理节点`}

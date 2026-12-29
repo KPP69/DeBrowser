@@ -168,8 +168,8 @@ export function ImportFromInstanceDialog(props: {
         if (cancelled) return;
         const arr = list ?? [];
         setInstances(arr);
-        const firstStopped = arr.find((i) => i.status === "stopped");
-        if (firstStopped) setSelectedId(firstStopped.id);
+        const firstImportable = arr.find((i) => i.status === "stopped" || i.status === "error");
+        if (firstImportable) setSelectedId(firstImportable.id);
       })
       .catch((e: unknown) => {
         if (!cancelled) setError(`加载实例列表失败：${errText(e)}`);
@@ -198,7 +198,7 @@ export function ImportFromInstanceDialog(props: {
     }
   };
 
-  const stoppedInstances = instances.filter((i) => i.status === "stopped");
+  const stoppedInstances = instances.filter((i) => i.status === "stopped" || i.status === "error");
   const selectRef = useRef<HTMLSelectElement | null>(null);
 
   useEffect(() => {
@@ -251,10 +251,15 @@ export function ImportFromInstanceDialog(props: {
                 <option value="">暂无已关闭的实例（请先关闭目标浏览器）</option>
               ) : (
                 instances.map((inst) => {
-                  const isStopped = inst.status === "stopped";
+                  const isImportable = inst.status === "stopped" || inst.status === "error";
+                  const suffix = isImportable
+                    ? ""
+                    : inst.status === "unknown"
+                      ? "（状态无法确认）"
+                      : "（运行中，请先关闭）";
                   return (
-                    <option key={inst.id} value={inst.id} disabled={!isStopped}>
-                      {inst.name}{isStopped ? "" : "（运行中，请先关闭）"}
+                    <option key={inst.id} value={inst.id} disabled={!isImportable}>
+                      {inst.name}{suffix}
                     </option>
                   );
                 })

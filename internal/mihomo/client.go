@@ -168,6 +168,38 @@ func (c *Client) CloseInboundConnections(ctx context.Context, inboundName string
 	if c == nil || (inboundName == "" && port <= 0) {
 		return nil
 	}
+	var names []string
+	if inboundName != "" {
+		names = []string{inboundName}
+	}
+	var ports []int
+	if port > 0 {
+		ports = []int{port}
+	}
+	return c.closeInboundConnectionsSet(ctx, names, ports)
+}
+
+// CloseInboundConnectionsBatch fetches GET /connections once and disconnects
+// active tunnels matching any of the given inbound ports ("inst-<port>").
+func (c *Client) CloseInboundConnectionsBatch(ctx context.Context, ports []int) error {
+	if c == nil || len(ports) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(ports))
+	validPorts := make([]int, 0, len(ports))
+	for _, p := range ports {
+		if p > 0 {
+			names = append(names, fmt.Sprintf("inst-%d", p))
+			validPorts = append(validPorts, p)
+		}
+	}
+	if len(validPorts) == 0 {
+		return nil
+	}
+	return c.closeInboundConnectionsSet(ctx, names, validPorts)
+}
+
+func (c *Client) closeInboundConnectionsSet(ctx context.Context, inboundNames []string, ports []int) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/connections", nil)
 	if err != nil {
 		return unwrapTransportErr(http.MethodGet, "/connections", err)
@@ -196,18 +228,26 @@ func (c *Client) CloseInboundConnections(ctx context.Context, inboundName string
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxConnectionsBodyBytes)).Decode(&snap); err != nil {
 		return fmt.Errorf("GET /connections: %w", err)
 	}
-	portStr := ""
-	if port > 0 {
-		portStr = strconv.Itoa(port)
+	nameSet := make(map[string]struct{}, len(inboundNames))
+	for _, n := range inboundNames {
+		if n != "" {
+			nameSet[n] = struct{}{}
+		}
+	}
+	portSet := make(map[string]struct{}, len(ports))
+	for _, p := range ports {
+		if p > 0 {
+			portSet[strconv.Itoa(p)] = struct{}{}
+		}
 	}
 	var firstErr error
 	for _, conn := range snap.Connections {
 		if conn.ID == "" {
 			continue
 		}
-		match := (inboundName != "" && conn.Metadata.InboundName == inboundName) ||
-			(portStr != "" && conn.Metadata.InboundPort == portStr)
-		if !match {
+		_, nameMatch := nameSet[conn.Metadata.InboundName]
+		_, portMatch := portSet[conn.Metadata.InboundPort]
+		if !nameMatch && !portMatch {
 			continue
 		}
 		status, _, derr := c.doRequest(ctx, http.MethodDelete, "/connections/"+url.PathEscape(conn.ID), nil, false)

@@ -286,18 +286,21 @@ func isBlockedProxyServer(server string, port int) error {
 	}
 	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
 	lower := strings.TrimRight(strings.ToLower(host), ".")
-	// Reject targeting Mihomo's own control API or listener ports on localhost/loopback/unspecified hosts.
+	if lower == "metadata.google.internal" || lower == "metadata.goog" {
+		return fmt.Errorf("拒绝将代理节点指向链路本地或云元数据地址")
+	}
+	// Reject targeting Mihomo's own control API or listener ports on localhost/loopback hosts.
 	if isDeBrowserSelfPort(port) && (lower == "localhost" || strings.HasSuffix(lower, ".localhost")) {
 		return fmt.Errorf("拒绝将代理节点指向本地代理服务端口 %d", port)
 	}
 	if addr, ok := parseProxyIPAddr(host); ok {
-		// Block cloud IMDS and link-local addresses unconditionally.
-		if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		// Block cloud IMDS, link-local, and unspecified (0.0.0.0 / ::) addresses unconditionally.
+		if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() ||
 			addr == netip.MustParseAddr("100.100.100.200") ||
 			addr == netip.MustParseAddr("fd00:ec2::254") {
 			return fmt.Errorf("拒绝将代理节点指向链路本地或云元数据地址")
 		}
-		if isDeBrowserSelfPort(port) && (addr.IsLoopback() || addr.IsUnspecified()) {
+		if isDeBrowserSelfPort(port) && addr.IsLoopback() {
 			return fmt.Errorf("拒绝将代理节点指向本地代理服务端口 %d", port)
 		}
 	}

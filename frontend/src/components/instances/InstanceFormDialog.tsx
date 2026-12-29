@@ -127,17 +127,17 @@ export default function InstanceFormDialog({
     await onSubmit({ id: initial.id, name, browserId, profileMode, profileName, proxyNodeId });
   };
 
-  const currentProxyId = editing ? (proxyBindings.find((b) => b.instanceId === editing.id)?.nodeId ?? "") : "";
-  const proxyHint =
-    editingRunning && editing && proxyNodeId !== currentProxyId
-      ? editingUnknown
-        ? "当前实例运行状态无法确认；节点变更保存后将在下次正常启动该实例时生效。"
-        : currentProxyId && proxyNodeId
-          ? "运行中更换节点立即生效（对新连接生效，端口不变）。"
-          : !currentProxyId && proxyNodeId
-            ? "首次绑定在下次启动该实例时生效。"
-            : "解绑在下次启动该实例时生效。"
-      : null;
+  const editingBinding = editing ? proxyBindings.find((b) => b.instanceId === editing.id) : undefined;
+  const currentProxyId = editingBinding?.nodeId ?? "";
+  const canHotSwitchProxy = Boolean(editingBinding && editingBinding.listenPort > 0 && editingBinding.nodeId !== "");
+  const proxyLocked = editingRunning && !canHotSwitchProxy;
+  const proxyHint = editingRunning && editing
+    ? proxyLocked
+      ? (editingUnknown ? "当前实例运行状态无法确认，暂不能新建代理绑定。" : "实例运行中不能新建代理绑定，请先关闭实例。")
+      : proxyNodeId !== currentProxyId && proxyNodeId
+        ? "运行中更换节点立即生效（对新连接生效，端口不变）。"
+        : "运行中可热切其他代理节点（对新连接生效），如需取消代理绑定请先关闭实例。"
+    : null;
 
   const formLocked = busy || quickAddBusy;
 
@@ -210,7 +210,7 @@ export default function InstanceFormDialog({
         </div>
         <div>
           <label className={labelCls}>代理节点</label>
-          <ProxyNodePicker nodes={proxyNodes} value={proxyNodeId} disabled={formLocked} testResults={proxyTestResults} onChange={setProxyNodeId} ariaLabel="代理节点" />
+          <ProxyNodePicker nodes={proxyNodes} value={proxyNodeId} disabled={formLocked || proxyLocked} allowClear={!editingRunning} disabledTitle={proxyLocked ? (editingUnknown ? "当前实例运行状态无法确认，暂不能新建代理绑定" : "实例运行中不能新建代理绑定，请先关闭实例") : undefined} testResults={proxyTestResults} onChange={setProxyNodeId} ariaLabel="代理节点" />
           {proxyHint && <p className="mt-1 text-xs text-(--text-faint)">{proxyHint}</p>}
           {proxyNodes.length === 0 && (
             <p className="mt-1 text-xs text-(--text-faint)">

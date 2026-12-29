@@ -173,6 +173,7 @@ export default function InstancesPage() {
         const action = values.id ? "instance.update" : "instance.create";
         try {
           let savedId = "";
+          let createdInst: Instance | null = null;
           if (values.id && editing) {
             const curFolder = profileFolderOf(editing);
             const profileAction =
@@ -202,8 +203,10 @@ export default function InstancesPage() {
             notifySuccess(`实例已创建：${created.name}`, { operationId: opId });
             recordOperationFeedback(opId, true, `实例已创建：${created.name}`, "浏览器实例", action);
             savedId = created.id;
+            createdInst = created;
           }
           const initialNodeID = values.id ? formInitial.proxyNodeId : "";
+          let bindFailed = false;
           if (savedId && values.proxyNodeId !== initialNodeID) {
             const bindOpId = newOperationId();
             try {
@@ -211,10 +214,26 @@ export default function InstancesPage() {
               else await ProxyService.SetBinding(bindOpId, savedId, values.proxyNodeId);
               recordOperationFeedback(bindOpId, true, `实例代理已更新：${values.name}`, "代理", "proxy.binding_set");
             } catch (bindErr) {
+              bindFailed = true;
               const message = errText(bindErr);
               notifyError(`实例已保存，但代理设置失败：${message}`, { operationId: bindOpId, important: true });
               recordOperationFeedback(bindOpId, false, `实例代理设置失败：${message}`, "代理", "proxy.binding_set");
             }
+          }
+          if (bindFailed) {
+            if (createdInst) {
+              setEditing(createdInst);
+              setFormInitial({
+                id: createdInst.id,
+                name: createdInst.name,
+                browserId: createdInst.kernelId,
+                profileMode: "rename",
+                profileName: profileFolderOf(createdInst),
+                proxyNodeId: "",
+              });
+            }
+            await refresh();
+            return;
           }
           setFormOpen(false);
           setEditing(null);
@@ -247,7 +266,7 @@ export default function InstancesPage() {
           return `实例「${inst.name}」已取消代理`;
         }
         await ProxyService.SetBinding(opId, inst.id, nodeId);
-        return `实例「${inst.name}」的代理已更新（对新连接生效）`;
+        return inst.status === "running" ? `实例「${inst.name}」的代理已更新（对新连接生效）` : `实例「${inst.name}」的代理已更新`;
       },
     );
   };
@@ -620,6 +639,13 @@ export default function InstancesPage() {
         kernelOptions={browsers.map((b) => ({ id: b.id, label: kernelLabels.get(b.id) ?? b.name }))}
         browsersLoaded={browsersLoaded}
         busy={batchCreateBusy}
+        quickAddBusy={quickAddBusy}
+        onQuickAddKernel={handleQuickAddKernel}
+        onNavigate={(page) => {
+          if (isPageLocked() || quickAddBusy) return;
+          closeBatchCreate();
+          setPage(page);
+        }}
         error={batchCreateError}
         maxCount={MAX_BATCH_CREATE}
         onClose={closeBatchCreate}

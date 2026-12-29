@@ -39,6 +39,7 @@ type pageTracker struct {
 	attaching  map[string]*attachCall
 	ready      map[string]bool
 	visible    map[string]bool
+	focused    map[string]bool
 	visibleGen uint64
 
 	log *slog.Logger
@@ -63,6 +64,7 @@ func newPageTracker(client *cdp.Client, master bool, onEvent func(string, PageEv
 		attaching:  map[string]*attachCall{},
 		ready:      map[string]bool{},
 		visible:    map[string]bool{},
+		focused:    map[string]bool{},
 	}
 	if client != nil {
 		client.On("Runtime.bindingCalled", t.onBindingCalled)
@@ -119,28 +121,64 @@ func (t *pageTracker) visibleState() (string, int) {
 }
 
 func (t *pageTracker) visibleStateGen() (string, int, uint64) {
+	return t.resolveActiveTargetGen("")
+}
+
+// resolveActiveTargetGen resolves the active visible target:
+//   - If exactly 1 target is visible, returns it.
+//   - If multiple targets are visible (e.g. window.open popup alongside main window),
+//     prefers the unique focused visible target, or retains currentActive if it is
+//     still visible and no target currently has focus (avoiding alt-tab pause churn).
+func (t *pageTracker) resolveActiveTargetGen(currentActive string) (string, int, uint64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	found := ""
 	count := 0
+	focusedID := ""
+	focusedCount := 0
 	for id, v := range t.visible {
 		if v {
 			count++
 			if found == "" {
 				found = id
 			}
+			if t.focused[id] {
+				focusedCount++
+				if focusedID == "" {
+					focusedID = id
+				}
+			}
 		}
 	}
-	if count != 1 {
-		return "", count, t.visibleGen
+	if count == 1 {
+		return found, 1, t.visibleGen
 	}
-	return found, count, t.visibleGen
+	if count > 1 {
+		if focusedCount == 1 {
+			return focusedID, 1, t.visibleGen
+		}
+		if focusedCount == 0 && currentActive != "" && t.visible[currentActive] {
+			return currentActive, 1, t.visibleGen
+		}
+	}
+	return "", count, t.visibleGen
 }
 
 func (t *pageTracker) mainFrameOf(targetID string) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.mainFrames[targetID]
+}
+
+func (t *pageTracker) setMainFrame(targetID, frameID string) {
+	if targetID == "" || frameID == "" {
+		return
+	}
+	t.mu.Lock()
+	if _, ok := t.sessions[targetID]; ok {
+		t.mainFrames[targetID] = frameID
+	}
+	t.mu.Unlock()
 }
 
 func (t *pageTracker) Forget(targetID string) string {
@@ -159,7 +197,10 @@ func (t *pageTracker) Forget(targetID string) string {
 	delete(t.ready, targetID)
 	if _, had := t.visible[targetID]; had {
 		delete(t.visible, targetID)
+		delete(t.focused, targetID)
 		t.visibleGen++
+	} else {
+		delete(t.focused, targetID)
 	}
 	return sid
 }
@@ -177,7 +218,10 @@ func (t *pageTracker) forgetIfSession(targetID, sid string) {
 	delete(t.ready, targetID)
 	if _, had := t.visible[targetID]; had {
 		delete(t.visible, targetID)
+		delete(t.focused, targetID)
 		t.visibleGen++
+	} else {
+		delete(t.focused, targetID)
 	}
 }
 
@@ -423,6 +467,7 @@ func (t *pageTracker) onBindingCalled(ev cdp.Event) {
 	}
 	if pageEv.Kind == "visibility" {
 		t.visible[targetID] = pageEv.Visible
+		t.focused[targetID] = pageEv.Visible && pageEv.Focused
 		t.visibleGen++
 	}
 	t.mu.Unlock()

@@ -47,13 +47,49 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		s.rtMu.Unlock()
 		return fmt.Errorf("应用正在关闭，无法启动实例")
 	}
+	if t, busy := s.transient[id]; busy {
+		s.rtMu.Unlock()
+		if t == model.StatusStarting {
+			return fmt.Errorf("实例正在启动中")
+		}
+		return fmt.Errorf("实例正在关闭中")
+	}
+	if _, running := s.procs[id]; running {
+		s.rtMu.Unlock()
+		return nil
+	}
+	if s.unverified[id] != 0 && s.unverified[id] != unverifiedStartup {
+		s.rtMu.Unlock()
+		return fmt.Errorf("实例运行状态无法确认，不能启动")
+	}
+	s.transient[id] = model.StatusStarting
 	s.startWG.Add(1)
 	s.rtMu.Unlock()
 	defer s.startWG.Done()
 
+	clearTransient := true
+	defer func() {
+		if clearTransient {
+			s.rtMu.Lock()
+			if s.transient[id] == model.StatusStarting {
+				delete(s.transient, id)
+			}
+			s.rtMu.Unlock()
+		}
+	}()
+	fail := func(err error) error {
+		clearTransient = false
+		s.rtMu.Lock()
+		if s.transient[id] == model.StatusStarting {
+			delete(s.transient, id)
+		}
+		s.rtMu.Unlock()
+		return err
+	}
+
 	if s.EnsureProxyFor != nil {
 		if perr := s.EnsureProxyFor(id); perr != nil {
-			return perr
+			return fail(perr)
 		}
 	}
 
@@ -64,7 +100,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	defer unlock()
 	inst, err := s.loadInstance(c, id)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	s.kernelMu.RLock()
 	s.rtMu.Lock()
@@ -75,32 +111,18 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		s.kernelMu.RLock()
 		s.rtMu.Lock()
 	}
-	if t, busy := s.transient[id]; busy {
-		s.rtMu.Unlock()
-		s.kernelMu.RUnlock()
-		if t == model.StatusStarting {
-			return fmt.Errorf("实例正在启动中")
-		}
-		return fmt.Errorf("实例正在关闭中")
-	}
 	if _, running := s.procs[id]; running {
 		s.rtMu.Unlock()
 		s.kernelMu.RUnlock()
-		return nil
+		return fail(nil)
 	}
 	if s.unverified[id] != 0 {
 		s.rtMu.Unlock()
 		s.kernelMu.RUnlock()
-		return fmt.Errorf("实例运行状态无法确认，不能启动")
+		return fail(fmt.Errorf("实例运行状态无法确认，不能启动"))
 	}
-	s.transient[id] = model.StatusStarting
 	s.rtMu.Unlock()
-	fail := func(err error) error {
-		s.rtMu.Lock()
-		delete(s.transient, id)
-		s.rtMu.Unlock()
-		return err
-	}
+	clearTransient = false
 
 	if inst.KernelID == "" {
 		s.kernelMu.RUnlock()
@@ -457,6 +479,22 @@ func (s *InstanceService) stopInstance(id string, op *logging.Operation) error {
 	s.rtMu.Unlock()
 	op.Step("关闭浏览器", logging.StatusFailed, nil)
 	return fmt.Errorf("关闭未完成：浏览器未能正常退出，实例仍在运行")
+}
+
+// runningInstanceIDs returns the IDs of tracked live (non-exited) instances.
+func (s *InstanceService) runningInstanceIDs() []string {
+	if s == nil {
+		return nil
+	}
+	s.rtMu.Lock()
+	defer s.rtMu.Unlock()
+	ids := make([]string, 0, len(s.procs))
+	for id, w := range s.procs {
+		if w != nil && w.proc != nil && !w.exited {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // ActiveInstanceCount returns the live count of tracked running or starting

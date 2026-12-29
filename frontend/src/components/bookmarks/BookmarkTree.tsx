@@ -124,6 +124,11 @@ function LibraryRow(props: {
       className={`group flex items-center gap-1.5 rounded-md px-1.5 py-1 text-sm hover:bg-(--hover-bg) ${dropCls}`}
       style={{ paddingLeft: 6 + row.depth * 18 }}
       draggable={!props.busy}
+      onDoubleClick={(e) => {
+        if (!isFolder) return;
+        if ((e.target as HTMLElement | null)?.closest("button, input")) return;
+        props.onToggleCollapse();
+      }}
       onDragStart={props.onDragStart}
       onDragEnd={props.onDragEnd}
       onDragOver={(e) => {

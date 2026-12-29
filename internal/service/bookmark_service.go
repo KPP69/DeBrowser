@@ -720,6 +720,9 @@ func (s *BookmarkService) importFromInstance(instanceID string) (ImportBookmarks
 	if other := loaded.Root("other"); other != nil {
 		roots = append(roots, other)
 	}
+	if synced := loaded.Root("synced"); synced != nil {
+		roots = append(roots, synced)
+	}
 	if len(roots) == 0 {
 		return res, nil
 	}
@@ -747,6 +750,17 @@ func (s *BookmarkService) importFromInstance(instanceID string) (ImportBookmarks
 					if name == "" {
 						if err := importChildren(parentID, chromebookmarks.Children(item)); err != nil {
 							return err
+						}
+						// Refresh outer dedup maps with any nodes inserted while flattening
+						// the unnamed folder so later siblings never create duplicates.
+						for _, sib := range children[key] {
+							if sib.Kind == model.BookmarkKindFolder {
+								if _, ok := existingFolders[sib.Name]; !ok {
+									existingFolders[sib.Name] = sib.ID
+								}
+							} else if sib.Kind == model.BookmarkKindBookmark {
+								existingURLs[sib.URL] = struct{}{}
+							}
 						}
 						continue
 					}

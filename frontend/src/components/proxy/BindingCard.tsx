@@ -10,6 +10,7 @@ import type {
   NodeTestResultView,
   NodeView,
 } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
+import { ACTIVE_STATUSES } from "../../pages/instancesLogic";
 import ProxyNodePicker from "../ProxyNodePicker";
 import { Button } from "../ui";
 
@@ -95,7 +96,10 @@ export default function BindingCard({
           ) : (
             <div>
               {instances.map((inst) => {
+                const active = ACTIVE_STATUSES.has(inst.status);
                 const binding = bindingByInstance.get(inst.id);
+                const canHotSwitchProxy = Boolean(binding && binding.listenPort > 0 && binding.nodeId !== "");
+                const proxyLocked = active && !canHotSwitchProxy;
                 const portMissingNode = Boolean(binding && (!binding.nodeId || !liveNodeIds.has(binding.nodeId)));
                 return (
                   <div key={inst.id} className="flex items-center gap-3 border-b border-(--border) py-2 last:border-b-0">
@@ -104,7 +108,9 @@ export default function BindingCard({
                       <ProxyNodePicker
                         nodes={nodes}
                         value={binding?.nodeId ?? ""}
-                        disabled={disabled}
+                        disabled={disabled || proxyLocked}
+                        allowClear={!active}
+                        disabledTitle={proxyLocked ? "实例运行中不能新建代理绑定，请先关闭实例" : undefined}
                         testResults={testResults}
                         onChange={(nodeId) => onChangeBinding(inst, nodeId)}
                         ariaLabel={`实例 ${inst.name} 的代理节点`}

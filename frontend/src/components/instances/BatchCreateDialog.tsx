@@ -2,7 +2,10 @@
 // page keeps the batch state and the submit orchestration; this
 // component only renders the form (prefix, count, kernel) with
 // its live name preview.
+import { FolderOpen } from "lucide-react";
+import type { BrowserView } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { Modal, ModalFooter } from "../Modal";
+import { Button } from "../ui";
 import { inputCls, labelCls } from "../../lib/uiStyles";
 
 export interface BatchCreateState {
@@ -17,6 +20,9 @@ export interface BatchCreateDialogProps {
   kernelOptions: { id: string; label: string }[];
   browsersLoaded: boolean;
   busy: boolean;
+  quickAddBusy?: boolean;
+  onQuickAddKernel?: () => Promise<BrowserView | null>;
+  onNavigate?: (page: "kernels") => void;
   error: string | null;
   maxCount: number;
   onClose: () => void;
@@ -31,6 +37,9 @@ export default function BatchCreateDialog({
   kernelOptions,
   browsersLoaded,
   busy,
+  quickAddBusy = false,
+  onQuickAddKernel,
+  onNavigate,
   error,
   maxCount,
   onClose,
@@ -38,14 +47,22 @@ export default function BatchCreateDialog({
   onSubmit,
 }: BatchCreateDialogProps) {
   if (!batchCreate) return null;
+  const locked = busy || quickAddBusy;
+  const handleQuickAdd = async () => {
+    if (!onQuickAddKernel || locked) return;
+    const added = await onQuickAddKernel();
+    if (added) {
+      onChange({ ...batchCreate, browserId: added.id });
+    }
+  };
   return (
     <Modal
       open
-      busy={busy}
+      busy={locked}
       title="批量创建实例"
       onClose={onClose}
       onSubmit={onSubmit}
-      footer={<ModalFooter busy={busy} submitLabel="创建" onCancel={onCancel} onSubmit={onSubmit} />}
+      footer={<ModalFooter busy={busy} cancelDisabled={locked} submitDisabled={locked} submitLabel="创建" onCancel={onCancel} onSubmit={onSubmit} />}
     >
       <div className="space-y-3">
         <div>
@@ -82,22 +99,55 @@ export default function BatchCreateDialog({
         </div>
         <div>
           <label className={labelCls}>实例内核（必选）</label>
-          <select
-            className={inputCls}
-            value={batchCreate.browserId}
-            disabled={busy || !browsersLoaded}
-            onChange={(e) => onChange({ ...batchCreate, browserId: e.target.value })}
-          >
-            <option value="">请选择内核</option>
-            {kernelOptions.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.label}
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center gap-2">
+            <select
+              className={inputCls}
+              value={batchCreate.browserId}
+              disabled={locked || !browsersLoaded}
+              onChange={(e) => onChange({ ...batchCreate, browserId: e.target.value })}
+            >
+              <option value="">请选择内核</option>
+              {kernelOptions.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.label}
+                </option>
+              ))}
+            </select>
+            {onQuickAddKernel && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                className="shrink-0"
+                loading={quickAddBusy}
+                disabled={locked || !browsersLoaded}
+                onClick={() => void handleQuickAdd()}
+              >
+                {!quickAddBusy && <FolderOpen size={14} />}
+                选择浏览器文件
+              </Button>
+            )}
+          </div>
           {!browsersLoaded && <p className="mt-1 text-xs text-(--text-faint)">内核列表加载中…</p>}
           {browsersLoaded && kernelOptions.length === 0 && (
-            <p className="mt-1 text-xs text-(--text-faint)">尚未登记任何浏览器内核，请先在「浏览器内核」页面添加。</p>
+            <p className="mt-1 text-xs text-(--text-faint)">
+              {onQuickAddKernel ? "尚未登记任何浏览器内核，可直接点击右侧「选择浏览器文件」，" : "尚未登记任何浏览器内核，"}
+              {onNavigate ? (
+                <>
+                  {onQuickAddKernel ? "或" : "请先"}
+                  <button
+                    type="button"
+                    disabled={locked}
+                    className="text-(--accent) underline underline-offset-2 disabled:cursor-not-allowed disabled:opacity-40"
+                    onClick={() => onNavigate("kernels")}
+                  >
+                    前往「浏览器内核」页面添加
+                  </button>
+                </>
+              ) : (
+                "请先在「浏览器内核」页面添加。"
+              )}
+            </p>
           )}
         </div>
         {error && <p className="text-sm text-(--danger)">{error}</p>}

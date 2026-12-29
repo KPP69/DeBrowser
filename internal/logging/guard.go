@@ -166,7 +166,7 @@ func scanAuthToken(s string, i int) int {
 	return i
 }
 
-func scanAuthValueToBoundary(s string, valStart int) int {
+func scanAuthValueToBoundary(s string, valStart int, allowSchemeTokenQuote bool) int {
 	for i := valStart; i < len(s); {
 		switch c := s[i]; c {
 		case '\r', '\n', '}', ']', ';', '&':
@@ -178,6 +178,14 @@ func scanAuthValueToBoundary(s string, valStart int) int {
 			}
 		case '"', '\'':
 			if i == valStart || s[i-1] == '=' {
+				i = scanQuoted(s, i)
+				continue
+			}
+			j := i - 1
+			for j >= valStart && (s[j] == ' ' || s[j] == '\t') {
+				j--
+			}
+			if j >= valStart && (s[j] == '=' || (allowSchemeTokenQuote && scanAuthToken(s, valStart) == j+1)) {
 				i = scanQuoted(s, i)
 				continue
 			}
@@ -230,7 +238,7 @@ func scrubAuthHeaders(s string) string {
 				credStart++
 			}
 			if credStart < len(s) && !strings.ContainsRune("\r\n}]", rune(s[credStart])) {
-				credEnd := scanAuthValueToBoundary(s, credStart)
+				credEnd := scanAuthValueToBoundary(s, credStart, false)
 				if credEnd > credStart {
 					b.WriteString(s[valStart:credStart])
 					b.WriteString("***")
@@ -239,7 +247,7 @@ func scrubAuthHeaders(s string) string {
 				}
 			}
 		}
-		end := scanAuthValueToBoundary(s, valStart)
+		end := scanAuthValueToBoundary(s, valStart, true)
 		if end > valStart {
 			b.WriteString("***")
 		}
@@ -308,6 +316,9 @@ func scrubCookieHeaders(s string) string {
 					eqPos = i
 					isExpires = isSetCookie && toLowerASCII(strings.TrimSpace(s[segStart:eqPos])) == "expires"
 					i++
+					for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+						i++
+					}
 					if i < len(s) && (s[i] == '"' || (i+1 < len(s) && s[i] == '\\' && s[i+1] == '"')) {
 						i = scanQuoted(s, i)
 					}

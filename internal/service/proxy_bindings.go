@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/KPP69/DeBrowser/internal/lifecycle"
 	"github.com/KPP69/DeBrowser/internal/mihomo"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/store"
@@ -72,12 +73,6 @@ func pickFreePortCandidate(ctx context.Context, st *store.Store, skip map[int]bo
 		return p, nil
 	}
 	return 0, fmt.Errorf("没有可用的代理监听端口")
-}
-
-// allocateFreePort picks the lowest free listener port not held by another
-// binding in SQLite and not occupied on loopback.
-func allocateFreePort(ctx context.Context, st *store.Store) (int, error) {
-	return pickFreePortCandidate(ctx, st, nil)
 }
 
 // SetBinding binds an instance to a node (or moves it to a new
@@ -293,6 +288,42 @@ func WireProxy(inst *InstanceService, proxy *ProxyService) {
 	inst.onInstanceDeleted = proxy.onInstanceDeleted
 	proxy.withInstanceAtRest = inst.withInstanceAtRest
 	proxy.withInstancesAtRest = inst.withInstancesAtRest
+	proxy.ensureCoreForRecoveredInstances(inst.runningInstanceIDs())
+}
+
+// ensureCoreForRecoveredInstances auto-starts Mihomo in the background when
+// startup recovery detects live browser instances that already have proxy
+// bindings, so recovered browsers do not sit blackholed after an app restart.
+func (s *ProxyService) ensureCoreForRecoveredInstances(runningIDs []string) {
+	if len(runningIDs) == 0 || s.store == nil {
+		return
+	}
+	ctx, cancel := proxyDBCtx()
+	needCore := false
+	for _, id := range runningIDs {
+		b, err := s.store.GetProxyBinding(ctx, id)
+		if err == nil && b.NodeID != "" {
+			needCore = true
+			break
+		}
+	}
+	cancel()
+	if !needCore {
+		return
+	}
+	s.mu.Lock()
+	if s.shuttingDown || s.state != coreStopped {
+		s.mu.Unlock()
+		return
+	}
+	s.bgWG.Add(1)
+	s.mu.Unlock()
+	lifecycle.SafeGo(s.log, "proxy.recover-core", func() {
+		defer s.bgWG.Done()
+		if err := s.ensureCoreReady(); err != nil {
+			s.warnLog("proxy: auto-start core for recovered instances failed", "error", err)
+		}
+	})
 }
 
 // ensureCoreForInstance starts Mihomo on demand before InstanceService acquires

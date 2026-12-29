@@ -18,6 +18,9 @@ export default function ProxyNodePicker({
   value,
   onChange,
   disabled,
+  allowClear = true,
+  clearDisabledReason,
+  disabledTitle,
   ariaLabel,
   testResults,
 }: {
@@ -26,6 +29,10 @@ export default function ProxyNodePicker({
   value: string;
   onChange: (nodeId: string) => void;
   disabled?: boolean;
+  // 运行中实例不允许取消代理绑定时传 false，禁止选择「未设置」。
+  allowClear?: boolean;
+  clearDisabledReason?: string;
+  disabledTitle?: string;
   ariaLabel?: string;
   testResults?: Record<string, NodeTestResultView>;
 }) {
@@ -164,12 +171,25 @@ export default function ProxyNodePicker({
       }
       updateMenuPosition();
     };
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (rootRef.current?.contains(target)) return;
+      if (menuRef.current?.contains(target)) return;
+      const targetDialog = target.closest('[role="dialog"]');
+      const hostDialog = rootRef.current?.closest('[role="dialog"]') ?? null;
+      if (targetDialog && targetDialog !== hostDialog) {
+        setOpen(false);
+      }
+    };
     document.addEventListener("mousedown", onDoc);
+    document.addEventListener("focusin", onFocusIn);
     document.addEventListener("keydown", onKey);
     window.addEventListener("resize", updateMenuPosition);
     window.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("focusin", onFocusIn);
       document.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", updateMenuPosition);
       window.removeEventListener("scroll", onScroll, true);
@@ -178,6 +198,7 @@ export default function ProxyNodePicker({
 
   const choose = (nodeId: string) => {
     if (disabled) return;
+    if (nodeId === "" && !allowClear) return;
     setOpen(false);
     setQuery("");
     setActiveIndex(-1);
@@ -185,21 +206,27 @@ export default function ProxyNodePicker({
   };
 
   const totalOptions = filtered.length + 1; // index 0 = "未设置", 1..filtered.length = filtered[i-1]
+  const minOptionIndex = allowClear ? 0 : 1;
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (isImeComposing(e.nativeEvent)) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       e.stopPropagation();
-      setActiveIndex((prev) => (prev + 1) % totalOptions);
+      if (!allowClear && filtered.length === 0) return;
+      setActiveIndex((prev) => {
+        const next = prev < minOptionIndex ? minOptionIndex : prev + 1;
+        return next >= totalOptions ? minOptionIndex : next;
+      });
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       e.stopPropagation();
-      setActiveIndex((prev) => (prev <= 0 ? totalOptions - 1 : prev - 1));
+      if (!allowClear && filtered.length === 0) return;
+      setActiveIndex((prev) => (prev <= minOptionIndex ? totalOptions - 1 : prev - 1));
     } else if (e.key === "Enter" && activeIndex >= 0) {
       e.preventDefault();
       e.stopPropagation();
       if (activeIndex === 0) {
-        choose("");
+        if (allowClear) choose("");
       } else {
         const target = filtered[activeIndex - 1];
         if (target) choose(target.id);
@@ -222,7 +249,7 @@ export default function ProxyNodePicker({
     <div
       ref={menuRef}
       style={menuPos ?? undefined}
-      className="fixed z-[70] flex flex-col overflow-hidden rounded-lg border border-(--border-strong) bg-(--panel-bg) shadow-xl"
+      className="fixed z-30 flex flex-col overflow-hidden rounded-lg border border-(--border-strong) bg-(--panel-bg) shadow-xl"
     >
       {isInvalid && (
         <p className="border-b border-(--border) bg-(--warn-bg) px-3 py-1.5 text-xs text-(--warn)">
@@ -252,9 +279,10 @@ export default function ProxyNodePicker({
           type="button"
           role="option"
           aria-selected={value === ""}
-          disabled={disabled}
-          className={`shrink-0 ${rowCls} ${activeIndex === 0 ? "bg-(--hover-bg)" : ""}`}
-          onMouseEnter={() => setActiveIndex(0)}
+          disabled={disabled || !allowClear}
+          title={!allowClear ? (clearDisabledReason || "实例运行中不能取消代理绑定，请先关闭实例") : undefined}
+          className={`shrink-0 ${rowCls} disabled:cursor-not-allowed disabled:opacity-40 ${activeIndex === 0 ? "bg-(--hover-bg)" : ""}`}
+          onMouseEnter={() => { if (allowClear) setActiveIndex(0); }}
           onClick={() => choose("")}
         >
           <span className="min-w-0 flex-1 truncate">未设置</span>
@@ -311,7 +339,7 @@ export default function ProxyNodePicker({
         aria-label={ariaLabel}
         aria-expanded={open}
         aria-haspopup="listbox"
-        title={selected && selected.sourceName ? `${selected.name}（${selected.sourceName}）` : undefined}
+        title={disabled && disabledTitle ? disabledTitle : (selected && selected.sourceName ? `${selected.name}（${selected.sourceName}）` : undefined)}
         className={`flex w-full items-center gap-2 rounded-md border bg-(--input-bg) px-2.5 py-1.5 text-left text-sm outline-none transition enabled:hover:bg-(--hover-bg) disabled:opacity-40 disabled:cursor-not-allowed ${
           isInvalid ? "border-(--warn) text-(--warn)" : "border-(--border) text-(--text-main)"
         }`}

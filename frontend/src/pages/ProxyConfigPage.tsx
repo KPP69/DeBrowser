@@ -58,6 +58,7 @@ export default function ProxyConfigPage() {
   const testGuard = useRef(createSeqGuard()).current;
   const nodesRef = useRef<NodeView[]>([]);
   const testing = action.busyKey === "test";
+  const refreshingSources = refreshingSourceIds.size > 0;
   const busy: string | null = coreStarting || coreStopping ? "core" : action.busyKey;
 
   const reload = useCallback(async (): Promise<string | null> => {
@@ -297,7 +298,7 @@ export default function ProxyConfigPage() {
     void run(
       `bind-${instance.id}`,
       "proxy.binding_set",
-      clear ? `实例「${instance.name}」已取消代理` : `实例「${instance.name}」的代理已更新（对新连接生效）`,
+      clear ? `实例「${instance.name}」已取消代理` : instance.status === "running" ? `实例「${instance.name}」的代理已更新（对新连接生效）` : `实例「${instance.name}」的代理已更新`,
       async (opId) => {
         if (clear) await ProxyService.ClearBinding(opId, instance.id);
         else await ProxyService.SetBinding(opId, instance.id, nodeID);
@@ -321,13 +322,13 @@ export default function ProxyConfigPage() {
           variant={coreMeta.isStop ? "soft-danger" : "primary"}
           size="md"
           loading={coreLoading}
-          disabled={coreToggleDisabled}
+          disabled={coreToggleDisabled || refreshingSources}
           onClick={toggleCore}
         >
           {!coreLoading && (coreMeta.isStop ? <Square size={14} /> : <Play size={14} />)}
           {coreMeta.buttonLabel}
         </Button>
-        <Button variant="secondary" size="md" disabled={busy !== null} onClick={() => setSourcesOpen(true)}>
+        <Button variant="secondary" size="md" loading={refreshingSources} disabled={busy !== null} onClick={() => setSourcesOpen(true)}>
           代理源
           <span aria-hidden="true" className={`inline-block h-2 w-2 rounded-full ${srcDotClass}`} />
         </Button>
@@ -374,7 +375,7 @@ export default function ProxyConfigPage() {
             nodes={nodes}
             testResults={testResults}
             testing={testing}
-            disabled={busy !== null}
+            disabled={busy !== null || refreshingSources}
             onTest={() => void runTest()}
             instances={instances}
             bindingByInstance={bindingByInstance}

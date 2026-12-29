@@ -7,12 +7,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/lifecycle"
@@ -144,20 +146,51 @@ func doSingleHopWithSystemProxy(ctx context.Context, req *http.Request, timeout 
 		if timeout > 0 && timeout < headerTimeout {
 			headerTimeout = timeout
 		}
-		proxyReq, cloneErr := cloneRequestWithBody(req, hopCtx)
+		proxyCtx, proxyCancel := context.WithCancel(hopCtx)
+		var gotHeaders atomic.Bool
+		headerDone := make(chan struct{})
+		stopHeaderTimer := sync.OnceFunc(func() { close(headerDone) })
+		if headerTimeout > 0 {
+			connectTimer := time.NewTimer(headerTimeout)
+			lifecycle.SafeGo(nil, "mihomo.proxy-header-timeout", func() {
+				defer connectTimer.Stop()
+				select {
+				case <-connectTimer.C:
+					if !gotHeaders.Load() {
+						proxyCancel()
+					}
+				case <-headerDone:
+				case <-proxyCtx.Done():
+				}
+			})
+		}
+		tracedCtx := httptrace.WithClientTrace(proxyCtx, &httptrace.ClientTrace{
+			GotFirstResponseByte: func() {
+				if gotHeaders.CompareAndSwap(false, true) {
+					stopHeaderTimer()
+				}
+			},
+		})
+		proxyReq, cloneErr := cloneRequestWithBody(req, tracedCtx)
 		if cloneErr != nil {
+			stopHeaderTimer()
+			proxyCancel()
 			hopCancel()
 			return nil, cloneErr
 		}
 		proxyClient, proxyTr := newTransportClient(http.ProxyURL(proxyURL), 8*time.Second, headerTimeout, nil)
 		resp, perr := proxyClient.Do(proxyReq)
+		stopHeaderTimer()
 		if perr == nil {
+			gotHeaders.Store(true)
 			resp.Body = newIdleTimeoutBody(resp.Body, bodyIdleTimeout, func() {
+				proxyCancel()
 				hopCancel()
 				proxyTr.CloseIdleConnections()
 			})
 			return resp, nil
 		}
+		proxyCancel()
 		proxyTr.CloseIdleConnections()
 		if hopCtx.Err() != nil || cfg.noDirectFallback {
 			hopCancel()
@@ -443,6 +476,22 @@ func parseProxyEndpoint(raw, defaultScheme string) (*url.URL, error) {
 // matchesProxyOverride reports whether hostPort matches a Windows ProxyOverride
 // semicolon-separated bypass list (supporting exact hosts, host:port, "<local>",
 // IPv6 literals, and "*" wildcards).
+func matchesProxyOverrideURL(override string, u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	hostPort := u.Host
+	if _, port := splitOverrideHostPort(hostPort); port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "https":
+			hostPort = net.JoinHostPort(strings.Trim(hostPort, "[]"), "443")
+		case "http":
+			hostPort = net.JoinHostPort(strings.Trim(hostPort, "[]"), "80")
+		}
+	}
+	return matchesProxyOverride(override, hostPort)
+}
+
 func matchesProxyOverride(override, hostPort string) bool {
 	reqHost, reqPort := splitOverrideHostPort(hostPort)
 	if override == "" || reqHost == "" {

@@ -226,19 +226,25 @@ const Script = `
     send("selectchange", {
       x: rect.left + rect.width / 2,
       y: rect.top + rect.height / 2,
-      text: typeof el.value === "string" ? el.value : ""
+      text: typeof el.value === "string" ? el.value : "",
+      selectedIndex: typeof el.selectedIndex === "number" ? el.selectedIndex : -1
     });
   }, true);
+  function visibility() {
+    if (document.visibilityState !== "visible") flushPending();
+    send("visibility", {
+      visible: document.visibilityState === "visible",
+      focused: typeof document.hasFocus === "function" ? document.hasFocus() : false
+    });
+  }
   window.addEventListener("blur", function () {
     flushPending();
     curClickCount = 1;
     lastCompKind = "";
     send("blur", {});
+    visibility();
   });
-  function visibility() {
-    if (document.visibilityState !== "visible") flushPending();
-    send("visibility", { visible: document.visibilityState === "visible" });
-  }
+  window.addEventListener("focus", visibility);
   document.addEventListener("visibilitychange", visibility);
   visibility();
 })();

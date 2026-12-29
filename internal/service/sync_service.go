@@ -167,7 +167,10 @@ func (s *SyncService) start(masterID string, followerIDs []string) (SyncStateVie
 	}
 	masterTrack := newPageTracker(masterClient, true,
 		func(targetID string, ev PageEvent) { s.onMasterEvent(sess, targetID, ev) },
-		func(targetID string) { sess.refreshActive() })
+		func(targetID string) {
+			sess.seedNavHistory(targetID)
+			sess.refreshActive()
+		})
 	if s.Auditor != nil {
 		masterTrack.log = s.Auditor.Logger()
 	}

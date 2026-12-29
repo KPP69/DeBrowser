@@ -203,11 +203,14 @@ func (s *ProxyService) ensureCoreReady() error {
 				return fmt.Errorf("应用正在关闭，无法启动代理核心")
 			}
 		}
-		_, err := s.StartCore("")
+		_, err := s.startCore("", false)
 		if err == nil {
 			return nil
 		}
-		// Another caller may have raced into coreStarting between unlock and StartCore.
+		if errors.Is(err, errCoreAlreadyStarting) {
+			continue
+		}
+		// Another caller may have raced into coreStarting between unlock and startCore.
 		s.mu.Lock()
 		racedStarting := s.state == coreStarting && s.startDone != nil && !s.shuttingDown
 		s.mu.Unlock()
@@ -240,8 +243,7 @@ func (s *ProxyService) closeInboundConnectionsAfterReload(epoch uint64, ports []
 		return
 	}
 	seen := make(map[int]struct{}, len(ports))
-	cctx, cancel := context.WithTimeout(s.shutdownCtx, 5*time.Second)
-	defer cancel()
+	uniquePorts := make([]int, 0, len(ports))
 	for _, p := range ports {
 		if p <= 0 {
 			continue
@@ -250,15 +252,15 @@ func (s *ProxyService) closeInboundConnectionsAfterReload(epoch uint64, ports []
 			continue
 		}
 		seen[p] = struct{}{}
-		s.mu.Lock()
-		stillCurrent := s.state == coreRunning && s.coreEpoch == epoch && !s.shuttingDown
-		s.mu.Unlock()
-		if !stillCurrent {
-			return
-		}
-		if err := cl.CloseInboundConnections(cctx, fmt.Sprintf("inst-%d", p), p); err != nil {
-			s.warnLog("proxy: close inbound connections after reload failed", "port", p, "error", err)
-		}
+		uniquePorts = append(uniquePorts, p)
+	}
+	if len(uniquePorts) == 0 {
+		return
+	}
+	cctx, cancel := context.WithTimeout(s.shutdownCtx, 5*time.Second)
+	defer cancel()
+	if err := cl.CloseInboundConnectionsBatch(cctx, uniquePorts); err != nil {
+		s.warnLog("proxy: close inbound connections after reload failed", "ports", uniquePorts, "error", err)
 	}
 }
 
@@ -416,8 +418,17 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 // s.mu is released while mgr.Start blocks so StopCore can cancel startup and
 // concurrent edits remain unblocked; any config edit during startup triggers a
 // post-start reload (with partial-success warning if reload fails).
+var errCoreAlreadyStarting = errors.New("代理核心正在启动中，请稍候")
+
 func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
-	op := beginOp(s.Auditor, operationID, "代理", "proxy.core_start", "proxy_core", "")
+	return s.startCore(operationID, true)
+}
+
+func (s *ProxyService) startCore(operationID string, audit bool) (CoreStatusView, error) {
+	var op *logging.Operation
+	if audit {
+		op = beginOp(s.Auditor, operationID, "代理", "proxy.core_start", "proxy_core", "")
+	}
 
 	s.mu.Lock()
 	if s.shuttingDown {
@@ -428,8 +439,10 @@ func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	}
 	if s.state == coreStarting {
 		s.mu.Unlock()
-		err := fmt.Errorf("代理核心正在启动中，请稍候")
-		finishOp(op, err)
+		err := errCoreAlreadyStarting
+		if audit {
+			finishOp(op, err)
+		}
 		return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
 	}
 	if err := s.initCoreLocked(); err != nil {

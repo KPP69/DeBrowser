@@ -180,7 +180,9 @@ func PickMainWindow(wins []WindowInfo) (uintptr, error) {
 	// when primary candidates exist.
 	var primary []WindowInfo
 	for _, w := range wins {
-		if w.Owned || w.ToolWindow || strings.HasPrefix(w.Title, "DevTools") {
+		if w.Area <= 0 || w.Owned || w.ToolWindow ||
+			strings.HasPrefix(w.Title, "DevTools") ||
+			strings.HasPrefix(w.Title, "开发者工具") {
 			continue
 		}
 		primary = append(primary, w)

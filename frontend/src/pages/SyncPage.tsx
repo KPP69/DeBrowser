@@ -53,6 +53,7 @@ export default function SyncPage() {
   const hasStateRef = useRef(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [monitorsError, setMonitorsError] = useState<string | null>(null);
+  const [autoArrangeWarning, setAutoArrangeWarning] = useState<string | null>(null);
   const selectionRef = useRef<SyncSelection>({ masterId: "", followerIds: [] });
   const [selection, setSelectionState] = useState<SyncSelection>(selectionRef.current);
   const setSelection = (next: SyncSelection) => {
@@ -146,8 +147,14 @@ export default function SyncPage() {
   const run = async (action: string, fn: (op: string) => Promise<unknown>, okMessage: string) => {
     if (!canRunSyncAction(action, inFlightRef.current > 0, startingRef.current, stoppingRef.current)) return;
     inFlightRef.current += 1;
-    if (action === "start") startingRef.current = true;
-    if (action === "stop") stoppingRef.current = true;
+    if (action === "start") {
+      startingRef.current = true;
+      setAutoArrangeWarning(null);
+    }
+    if (action === "stop") {
+      stoppingRef.current = true;
+      setAutoArrangeWarning(null);
+    }
     await runOperation(
       {
         module: "sync",
@@ -212,7 +219,9 @@ export default function SyncPage() {
           try {
             await SyncService.ArrangeSyncWindows(op, arrangeIds, monitorId);
           } catch (err) {
-            notifyWarning(`自动排列窗口失败，将继续开始同步：${errText(err)}`);
+            const msg = `自动排列窗口失败，将继续开始同步：${errText(err)}`;
+            setAutoArrangeWarning(msg);
+            notifyWarning(msg);
           }
         }
         const cur = selectionRef.current;
@@ -345,6 +354,9 @@ export default function SyncPage() {
         )}
         {state !== null && sessionActive && state.mirrorWarning && (
           <AlertBanner tone="warn">{state.mirrorWarning}</AlertBanner>
+        )}
+        {autoArrangeWarning && (
+          <AlertBanner tone="warn">{autoArrangeWarning}</AlertBanner>
         )}
 
         {state !== null && (

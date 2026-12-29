@@ -76,8 +76,9 @@ type Process interface {
 // Launcher starts and re-attaches browser main processes.
 type Launcher interface {
 	// Launch starts executable with args as a new process and
-	// returns it tracked. The process is not bound to a Windows Job
-	// Object; confirmed exit closes tracked browsers via StopAllInstancesForShutdown.
+	// returns it tracked. On Windows it attaches an anonymous Job
+	// Object with LimitFlags = 0 (no KILL_ON_JOB_CLOSE) for process-tree
+	// enumeration; confirmed exit closes tracked browsers via StopAllInstancesForShutdown.
 	Launch(executable string, args ...string) (Process, error)
 	// Inspect reads the current identity of a live process.
 	// ErrProcessGone / ErrAccessDenied distinguish "definitely

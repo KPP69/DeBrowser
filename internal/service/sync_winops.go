@@ -392,7 +392,17 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 		if screen != nil {
 			_ = s.applyWindowRect(ref.hwnd, *screen)
 		} else if placement != nil {
-			_ = s.setWindowPlacement(ref.hwnd, *placement)
+			if err := s.setWindowPlacement(ref.hwnd, *placement); err == nil && placement.ShowCmd == winmgr.ShowNormal && targetMasterScr.Width > 0 && targetMasterScr.Height > 0 {
+				if fpl2, fscr2, gerr := s.geometryOf(ref.hwnd); gerr == nil && fpl2.ShowCmd == winmgr.ShowNormal &&
+					(fscr2.Width != targetMasterScr.Width || fscr2.Height != targetMasterScr.Height) {
+					_ = s.applyWindowRect(ref.hwnd, winmgr.Rect{
+						X:      fscr2.X,
+						Y:      fscr2.Y,
+						Width:  targetMasterScr.Width,
+						Height: targetMasterScr.Height,
+					})
+				}
+			}
 		}
 	}
 }
