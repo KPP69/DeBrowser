@@ -187,11 +187,12 @@ func subscriptionDirectDialContextFor(allowLoopback bool) func(ctx context.Conte
 		}
 		allowed := make([]net.IP, 0, len(ips))
 		dialPort, _ := strconv.Atoi(port)
+		hostAllowsLoopback := allowLoopback && isExplicitLoopbackHost(host)
 		for _, ipAddr := range ips {
 			if isDeBrowserSelfPort(dialPort) && ipAddr.IP.IsLoopback() {
 				return nil, fmt.Errorf("拒绝访问本地代理服务端口")
 			}
-			if isDisallowedSubscriptionIPWithLoopback(ipAddr.IP, allowLoopback) {
+			if isDisallowedSubscriptionIPWithLoopback(ipAddr.IP, hostAllowsLoopback) {
 				return nil, fmt.Errorf("拒绝访问内网地址")
 			}
 			allowed = append(allowed, ipAddr.IP)

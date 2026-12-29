@@ -53,9 +53,9 @@ func TestSyncPageResolveActiveTargetGenFocusAndAltTab(t *testing.T) {
 	pt.focused["t2"] = false
 	pt.mu.Unlock()
 
-	// Two visible tabs, t1 focused -> t1 wins.
-	if got, visCount, _ := pt.resolveActiveTargetGen("t2"); got != "t1" || visCount != 2 {
-		t.Fatalf("expected focused tab t1 (visCount=2), got %q (visCount=%d)", got, visCount)
+	// Two visible tabs, t1 focused -> t1 wins with resolved visible count 1 so sync stays unpaused.
+	if got, visCount, _ := pt.resolveActiveTargetGen("t2"); got != "t1" || visCount != 1 {
+		t.Fatalf("expected focused tab t1 (visCount=1), got %q (visCount=%d)", got, visCount)
 	}
 
 	// Alt-tab: neither tab is focused, both still visible -> keep currentActive ("t1") without churn.

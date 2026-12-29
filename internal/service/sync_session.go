@@ -725,6 +725,9 @@ func (sess *syncSession) seedNavHistory(tid string) {
 		entries[e.ID] = i
 	}
 	curID := hist.Entries[hist.CurrentIndex].ID
+	if !sess.hasTargetURL(tid) || sess.isTornDown() {
+		return
+	}
 	sess.navMu.Lock()
 	if sess.navHist == nil {
 		sess.navHist = map[string]masterNavState{}
