@@ -42,7 +42,7 @@
 ## 技术架构
 
 - **核心技术栈**：Wails v3.0.0 + Go 1.26 + React 18 / TypeScript 5.9 / Vite 8 / Tailwind CSS 4 / Zustand 5 + 纯 Go SQLite（`modernc.org/sqlite`，WAL / `synchronous=FULL` / `foreign_keys=1` / 单连接）+ CDP + Mihomo v1.19.34。
-- **模块化单体与自动化守卫**：单个 Go 二进制内嵌 React 前端，仅通过 Wails bindings 与类型化事件通信；分层、便携边界、回环监听、凭据隐藏、6 页导航与前端 Token/中文/UI 守卫、版本一致性由 `go test -race ./internal/archcheck` 自动校验。
+- **模块化单体与自动化守卫**：单个 Go 二进制内嵌 React 前端，仅通过 Wails bindings 与类型化事件通信；分层、便携边界、回环监听、凭据隐藏、版本与文档一致性由 `go test -race ./internal/archcheck` 自动校验，6 页导航与前端 Token/中文/UI 守卫由 `frontend/tests/frontendArchGates.test.mjs` 自动校验。
 - **便携单目录持久化**：所有数据仅读写可执行文件同级目录（退出后整目录复制即可迁移，运行中浏览器不随迁移；详见 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)）：
 
 ```text

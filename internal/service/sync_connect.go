@@ -153,6 +153,7 @@ func (s *SyncService) startFollower(sess *syncSession, followerID string, master
 		}
 		sid := w.track.Forget(p.TargetID)
 		w.forgetFollowerTarget(p.TargetID)
+		sess.forgetFollowerPopup(w.id, p.TargetID)
 		sess.dropDialogTarget(scope, p.TargetID)
 		if sid != "" {
 			sess.dropDialogTarget(scope, sid)

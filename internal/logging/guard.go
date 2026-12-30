@@ -624,7 +624,7 @@ func (h *guardHandler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h *guardHandler) Handle(ctx context.Context, r slog.Record) error {
-	clean := slog.NewRecord(r.Time, r.Level, scrubCredentials(r.Message), r.PC)
+	clean := slog.NewRecord(r.Time, r.Level, stripControlChars(scrubCredentials(r.Message)), r.PC)
 	if !h.dropAttrs {
 		var stackBuf [8]slog.Attr
 		kept := stackBuf[:0]

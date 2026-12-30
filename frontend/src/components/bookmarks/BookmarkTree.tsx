@@ -1,6 +1,6 @@
 // 书签资源库树：行渲染、行内按钮（折叠/编辑）、勾选与带位置提示的拖拽。
 // 只收 props，不调用任何 Service；行数据与折叠/选择状态由页面持有。
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Bookmark, ChevronDown, ChevronRight, Folder } from "lucide-react";
 import type { VisibleRow } from "../../pages/bookmarksLogic";
 
@@ -42,6 +42,14 @@ export default function BookmarkTree({
 }: BookmarkTreeProps) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropIndicator, setDropIndicator] = useState<{ id: string; position: BookmarkDropPosition } | null>(null);
+
+  useEffect(() => {
+    if (busy && (draggingId !== null || dropIndicator !== null)) {
+      setDraggingId(null);
+      setDropIndicator(null);
+      onDragEnd?.();
+    }
+  }, [busy, draggingId, dropIndicator, onDragEnd]);
 
   return (
     <>
@@ -139,7 +147,7 @@ function LibraryRow(props: {
       onDragStart={props.onDragStart}
       onDragEnd={props.onDragEnd}
       onDragOver={(e) => {
-        if (!props.internalDragging) return;
+        if (props.busy || !props.internalDragging) return;
         if (props.dropDisabled) {
           props.onDragHover(null);
           return;
@@ -154,7 +162,7 @@ function LibraryRow(props: {
         }
       }}
       onDrop={(e) => {
-        if (!props.internalDragging || props.dropDisabled) return;
+        if (props.busy || !props.internalDragging || props.dropDisabled) return;
         e.preventDefault();
         const pos = resolveDropPosition(isFolder, e.clientY, (e.currentTarget as HTMLDivElement).getBoundingClientRect());
         props.onDrop(pos);

@@ -11,6 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +22,7 @@ import (
 
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/database"
+	"github.com/KPP69/DeBrowser/internal/mihomo"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/store"
 )
@@ -689,4 +693,54 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 	secret := s.secret
 	s.desiredGen++
 	return s.writeConfigFile(ctx, secret)
+}
+
+func TestAuditR2_P1_StartCore_UnhealthyProbeRespectsShutdownAndStopping(t *testing.T) {
+	f := testProxyFixture(t)
+	f.svc.mu.Lock()
+	f.svc.state = coreRunning
+	f.svc.coreEpoch = 1
+	f.svc.shuttingDown = false
+	f.svc.mu.Unlock()
+
+	// Simulate an unhealthy probe during which shuttingDown flips true:
+	// startCore must NOT fall through to coreStarting.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.svc.mu.Lock()
+		f.svc.shuttingDown = true
+		f.svc.mu.Unlock()
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	f.svc.mu.Lock()
+	f.svc.httpClient = mihomo.NewClient(srv.Listener.Addr().(*net.TCPAddr).Port, "test-secret")
+	f.svc.startCoreFn = nil
+	f.svc.mu.Unlock()
+	if _, err := f.svc.startCore("", false); err == nil || !strings.Contains(err.Error(), "正在关闭") {
+		t.Fatalf("expected shutdown error after unhealthy probe, got %v", err)
+	}
+	f.svc.mu.Lock()
+	gotState := f.svc.state
+	f.svc.mu.Unlock()
+	if gotState == coreStarting {
+		t.Fatal("startCore must not fall through to coreStarting during shutdown")
+	}
+
+	// Verify GetCoreStatus reports coreStopping cleanly.
+	f.svc.mu.Lock()
+	f.svc.state = coreStopping
+	f.svc.mu.Unlock()
+
+	st := f.svc.GetCoreStatus()
+	if st.Running || st.Starting || st.Message != "代理核心正在停止中" {
+		t.Fatalf("expected coreStopping status message, got %+v", st)
+	}
+
+	// Verify RFC 2544 (198.18.0.0/15, Mihomo fake-ip) is blocked by subscription SSRF filter.
+	if !isDisallowedSubscriptionIPWithLoopback(net.ParseIP("198.18.0.1"), false) {
+		t.Fatal("expected 198.18.0.1 (RFC 2544) to be blocked by SSRF filter")
+	}
+	if !isDisallowedSubscriptionIPWithLoopback(net.ParseIP("198.19.255.254"), false) {
+		t.Fatal("expected 198.19.255.254 (RFC 2544) to be blocked by SSRF filter")
+	}
 }

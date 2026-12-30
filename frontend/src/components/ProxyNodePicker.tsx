@@ -159,12 +159,16 @@ export default function ProxyNodePicker({
         triggerRef.current?.focus();
         return;
       }
-      if (e.key === "Tab" && menuRef.current?.contains(document.activeElement)) {
+      if (e.key === "Tab") {
         if (!isTopLayer()) return;
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        setOpen(false);
-        triggerRef.current?.focus();
+        if (menuRef.current?.contains(document.activeElement)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setOpen(false);
+          triggerRef.current?.focus();
+        } else if (rootRef.current?.contains(document.activeElement)) {
+          setOpen(false);
+        }
       }
     };
     const onScroll = (e: Event) => {

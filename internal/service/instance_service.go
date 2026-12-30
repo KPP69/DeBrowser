@@ -449,8 +449,13 @@ func (s *InstanceService) updateInstance(input UpdateInstanceInput, op *logging.
 	if err != nil {
 		if rollback != nil {
 			if rerr := rollback(); rerr != nil {
-				_ = s.store.SetInstanceStatus(c, current.ID, model.StatusError)
-				return model.Instance{}, fmt.Errorf("保存实例失败，且实例文件恢复失败（记录与文件夹可能不一致，请勿启动该实例）：%w", err)
+				errCtx, errCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				serr := s.store.SetInstanceStatus(errCtx, current.ID, model.StatusError)
+				errCancel()
+				if serr != nil && s.log != nil {
+					s.log.Warn("instance: mark status error after rollback failure failed", "instance_id", current.ID, "error", serr)
+				}
+				return model.Instance{}, fmt.Errorf("保存实例失败，且实例文件恢复失败（记录与文件夹可能不一致，请勿启动该实例）：%w；恢复错误：%v", err, rerr)
 			}
 		}
 		return model.Instance{}, mapConstraintError(err)

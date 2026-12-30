@@ -137,13 +137,19 @@ func (s *ProxyService) currentClient() *mihomo.Client {
 // StartCore, closes idle client connections, and stops the managed core
 // OUTSIDE s.mu.
 func (s *ProxyService) stopCoreInternal() error {
+	waited := false
 	for {
 		s.mu.Lock()
 		if s.state == coreStopping && s.stopDone != nil {
 			sd := s.stopDone
 			s.mu.Unlock()
 			<-sd
+			waited = true
 			continue
+		}
+		if waited && s.state == coreStopped {
+			s.mu.Unlock()
+			return nil
 		}
 		s.coreEpoch++
 		myEpoch := s.coreEpoch
@@ -182,6 +188,44 @@ func (s *ProxyService) stopCoreInternal() error {
 	}
 }
 
+// stopCoreIfEpoch stops the managed core only when coreEpoch still matches
+// expectedEpoch, preserving epoch isolation for post-start reload rollbacks.
+func (s *ProxyService) stopCoreIfEpoch(expectedEpoch uint64, mgr *mihomo.Manager) {
+	var rbCl *mihomo.Client
+	var rbStopDone chan struct{}
+	var rbEpoch uint64
+	shouldStop := false
+	s.mu.Lock()
+	if s.coreEpoch == expectedEpoch {
+		s.coreEpoch++
+		rbEpoch = s.coreEpoch
+		s.state = coreStopping
+		rbStopDone = make(chan struct{})
+		s.stopDone = rbStopDone
+		s.secret = ""
+		rbCl = s.httpClient
+		s.httpClient = nil
+		shouldStop = true
+	}
+	s.mu.Unlock()
+	if rbCl != nil {
+		rbCl.CloseIdleConnections()
+	}
+	if !shouldStop {
+		return
+	}
+	if mgr != nil {
+		_ = mgr.Stop()
+	}
+	s.mu.Lock()
+	if s.coreEpoch == rbEpoch && s.state == coreStopping {
+		s.state = coreStopped
+		s.stopDone = nil
+	}
+	s.mu.Unlock()
+	close(rbStopDone)
+}
+
 // CancelProxyShutdown marks the proxy service as shutting down and cancels its
 // shutdownCtx so any in-flight ensureCoreReady/StartCore aborts immediately
 // before StopAllInstancesForShutdown waits on startWG.
@@ -204,7 +248,7 @@ func CancelProxyShutdown(s *ProxyService) {
 // ensureCoreReady starts the managed Mihomo core on demand if stopped, or
 // shares an in-flight StartCore via startDone so concurrent callers never race.
 func (s *ProxyService) ensureCoreReady() error {
-	for range 3 {
+	for range 6 {
 		s.mu.Lock()
 		if s.shuttingDown {
 			s.mu.Unlock()
@@ -417,6 +461,10 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 		s.mu.Unlock()
 		return CoreStatusView{Starting: true, Version: mihomo.CoreVersion, Message: "代理核心正在启动中"}
 	}
+	if s.state == coreStopping {
+		s.mu.Unlock()
+		return CoreStatusView{Version: mihomo.CoreVersion, Message: "代理核心正在停止中"}
+	}
 	if err := s.initCoreLocked(); err != nil {
 		s.mu.Unlock()
 		return CoreStatusView{Message: err.Error()}
@@ -459,7 +507,7 @@ var (
 // StartCore regenerates config.yaml and starts the managed Mihomo core.
 // s.mu is released while mgr.Start blocks so StopCore can cancel startup and
 // concurrent edits remain unblocked; any config edit during startup triggers a
-// post-start reload (with partial-success warning if reload fails).
+// post-start reload (rolling back by stopping the core if reload fails).
 func (s *ProxyService) StartCore(operationID string) (CoreStatusView, error) {
 	return s.startCore(operationID, true)
 }
@@ -518,6 +566,33 @@ func (s *ProxyService) startCore(operationID string, audit bool) (CoreStatusView
 		s.mu.Lock()
 		if s.coreEpoch == epoch && s.state == coreRunning {
 			s.state = coreStopped
+		}
+		if s.shuttingDown {
+			s.mu.Unlock()
+			err := fmt.Errorf("应用正在关闭，无法启动代理核心")
+			finishOp(op, err)
+			return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+		}
+		if s.state == coreStarting {
+			s.mu.Unlock()
+			err := errCoreAlreadyStarting
+			if audit {
+				finishOp(op, err)
+			}
+			return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+		}
+		if s.state == coreStopping {
+			s.mu.Unlock()
+			err := errCoreStopping
+			if audit {
+				finishOp(op, err)
+			}
+			return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+		}
+		if s.state == coreRunning {
+			s.mu.Unlock()
+			finishOp(op, nil)
+			return CoreStatusView{Running: true, Version: mihomo.CoreVersion}, nil
 		}
 	}
 	secret, cl, oldCl, err := s.rotateSecretLocked()
@@ -636,38 +711,7 @@ func (s *ProxyService) startCore(operationID string, audit bool) (CoreStatusView
 		rcancel()
 		if rerr != nil {
 			s.warnLog("proxy: post-start config reload failed; rolling back core start", "error", rerr)
-			var rbCl *mihomo.Client
-			var rbStopDone chan struct{}
-			var rbEpoch uint64
-			shouldStop := false
-			s.mu.Lock()
-			if s.coreEpoch == myEpoch {
-				s.coreEpoch++
-				rbEpoch = s.coreEpoch
-				s.state = coreStopping
-				rbStopDone = make(chan struct{})
-				s.stopDone = rbStopDone
-				s.secret = ""
-				rbCl = s.httpClient
-				s.httpClient = nil
-				shouldStop = true
-			}
-			s.mu.Unlock()
-			if rbCl != nil {
-				rbCl.CloseIdleConnections()
-			}
-			if shouldStop {
-				if mgr != nil {
-					_ = mgr.Stop()
-				}
-				s.mu.Lock()
-				if s.coreEpoch == rbEpoch && s.state == coreStopping {
-					s.state = coreStopped
-					s.stopDone = nil
-				}
-				s.mu.Unlock()
-				close(rbStopDone)
-			}
+			s.stopCoreIfEpoch(myEpoch, mgr)
 			err = rerr
 		}
 	}
@@ -782,9 +826,6 @@ func (s *ProxyService) markDesiredAndReloadDetailed(ctx context.Context) (reload
 	return s.reconcileReloadDetailed(ctx, 0)
 }
 
-// reconcileReload converges appliedGen -> desiredGen strictly outside s.mu
-// under single-flight s.reloadMu. If ReloadConfig fails, appliedGen stays
-// strictly behind desiredGen so proxyPortForInstance fails closed.
 func formatConfigRejectionErr(res reloadResult, err error) error {
 	if res.restoreErr != nil {
 		return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效；且恢复原配置失败：%w）：%w", res.restoreErr, err)
@@ -792,6 +833,9 @@ func formatConfigRejectionErr(res reloadResult, err error) error {
 	return fmt.Errorf("核心拒绝新配置（修改已保存，重启代理核心后生效）：%w", err)
 }
 
+// reconcileReload converges appliedGen -> desiredGen strictly outside s.mu
+// under single-flight s.reloadMu. If ReloadConfig fails, appliedGen stays
+// strictly behind desiredGen so proxyPortForInstance fails closed.
 func (s *ProxyService) reconcileReload(ctx context.Context, expectedEpoch uint64) error {
 	res, err := s.reconcileReloadDetailed(ctx, expectedEpoch)
 	if err != nil && isMihomoConfigRejection(err) {

@@ -48,7 +48,7 @@ tasks:
       - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
 
   verify:arch:
-    desc: Runs architectural, security, frontend, and documentation guard tests
+    desc: Runs Go architectural, security, and documentation guard tests (frontend AST gates run in verify:frontend)
     cmds:
       - go test -race -v ./internal/archcheck/...
 

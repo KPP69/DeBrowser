@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -826,7 +827,11 @@ func canonicalProfileLockKey(profileDir string) string {
 			}
 		}
 	}
-	return strings.ToLower(winfs.ComparablePath(abs))
+	comp := winfs.ComparablePath(abs)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(comp)
+	}
+	return comp
 }
 
 // LockProfile serializes bookmark file operations for one profile directory.

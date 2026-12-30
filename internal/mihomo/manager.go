@@ -111,7 +111,7 @@ var stopWaitTimeout = 5 * time.Second
 var downloadRequestTimeout = 5 * time.Minute
 
 func EnsureBinary(ctx context.Context, workdir string) error {
-	_, asset, ok := releaseURL()
+	url, asset, ok := releaseURL()
 	if !ok {
 		return fmt.Errorf("当前平台没有可用的 Mihomo 核心发行包（%s/%s）", runtime.GOOS, runtime.GOARCH)
 	}
@@ -124,7 +124,6 @@ func EnsureBinary(ctx context.Context, workdir string) error {
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("读取核心可执行文件失败：%w", err)
 	}
-	url, _, _ := releaseURL()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err

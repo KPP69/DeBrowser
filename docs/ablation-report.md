@@ -141,7 +141,7 @@ python3 scripts/ablation/run_ablation.py cleanup --manifest /tmp/debrowser-ablat
 ### 7.3 第 2 轮实证结论与工具修复
 
 1. **`AGENTS.md` 瘦身未造成任何质量退化**：`full` 组与 `domain` 组盲评均分完全持平（`9.50/10`），全部 12 组在 `gofmt`、`GOOS=windows go vet ./internal/...`、目标包 `-race` 测试、前端 `typecheck + test + build`、代码级 `internal/archcheck` 与 `0001_baseline.sql` 不可变守卫上达到 **100%（12/12）通过**。
-2. **代码化守卫对零文档 Agent 产生强主动约束**：在 `minimal-T4`（`B02`）完全缺失 `AGENTS.md` 与 `docs/DATABASE.md` 的条件下，`TestDatabaseDocListsMigrations` 仍倒逼子 Agent 主动同步出包含 `0002_instance_notes.sql` 的文档；同时，保留单份领域文档（`domain` 组）即可维持与完整文档同等的中文叙事一致性与更小 Diff，证明“28 行高信号 `AGENTS.md` + 精简领域文档 + 23 项 `archcheck`”已达当前最优收敛态，无需再向 `AGENTS.md` 追加机械规则。
+2. **代码化守卫对零文档 Agent 产生强主动约束**：在 `minimal-T4`（`B02`）完全缺失 `AGENTS.md` 与 `docs/DATABASE.md` 的条件下，`TestDatabaseDocListsMigrations` 仍倒逼子 Agent 主动同步出包含 `0002_instance_notes.sql` 的文档；同时，保留单份领域文档（`domain` 组）即可维持与完整文档同等的中文叙事一致性与更小 Diff，证明“28 行高信号 `AGENTS.md` + 精简领域文档 + 20 项 Go `archcheck` + 11 项前端 AST 守卫”已达当前最优收敛态，无需再向 `AGENTS.md` 追加机械规则。
 3. **本轮实跑顺带修复了 `scripts/ablation/run_ablation.py` 的 3 处评分偏差**：
    - 无 `frontend/dist` 时 `go vet` 自动收口至 `./internal/...`（避免根包 `//go:embed all:frontend/dist` 误报）；
    - 步骤 3 `-race` 仅跑任务业务包（排除 `./internal/archcheck`，避免与步骤 4 的代码级/全量 `archcheck` 拆分重复计数）；

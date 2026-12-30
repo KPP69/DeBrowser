@@ -308,17 +308,27 @@ func (s *SyncService) startMirror(sess *syncSession) {
 	})
 }
 
-func (sess *syncSession) noteMasterGeometry(pl winmgr.Placement, scr winmgr.Rect) bool {
+func (sess *syncSession) masterGeometryChanged(pl winmgr.Placement, scr winmgr.Rect) bool {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	if sess.lastMasterPl == nil || sess.lastMasterScr == nil {
 		sess.lastMasterPl, sess.lastMasterScr = &pl, &scr
 		return false
 	}
-	if winmgr.PlacementsEqual(*sess.lastMasterPl, pl) && *sess.lastMasterScr == scr {
+	return !winmgr.PlacementsEqual(*sess.lastMasterPl, pl) || *sess.lastMasterScr != scr
+}
+
+func (sess *syncSession) commitMasterGeometry(pl winmgr.Placement, scr winmgr.Rect) {
+	sess.mu.Lock()
+	sess.lastMasterPl, sess.lastMasterScr = &pl, &scr
+	sess.mu.Unlock()
+}
+
+func (sess *syncSession) noteMasterGeometry(pl winmgr.Placement, scr winmgr.Rect) bool {
+	if !sess.masterGeometryChanged(pl, scr) {
 		return false
 	}
-	sess.lastMasterPl, sess.lastMasterScr = &pl, &scr
+	sess.commitMasterGeometry(pl, scr)
 	return true
 }
 
@@ -381,8 +391,10 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 			needResolve = append(needResolve, w)
 		}
 	})
+	allMirrored := true
 	for _, w := range needResolve {
 		if !s.instances.verifySyncIdentity(w.identity) {
+			allMirrored = false
 			continue
 		}
 		if hwnd, info, err := s.resolveWindow(w.id); err == nil && hwnd != 0 &&
@@ -397,6 +409,7 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 			sess.followerHWNDs[w.id] = ref
 			sess.mu.Unlock()
 		} else {
+			allMirrored = false
 			delete(followerWins, w.id)
 			sess.mu.Lock()
 			delete(sess.followerHWNDs, w.id)
@@ -411,7 +424,7 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 		return
 	}
 	pl, scr, err := s.geometryOf(masterHWND)
-	if err != nil || !sess.noteMasterGeometry(pl, scr) {
+	if err != nil || !sess.masterGeometryChanged(pl, scr) {
 		return
 	}
 	for id, ref := range followerWins {
@@ -423,10 +436,12 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 			ref.pid != w.identity.PID ||
 			ref.createdAt != w.identity.ProcessCreateAt ||
 			s.ownerPID(ref.hwnd) != w.identity.PID {
+			allMirrored = false
 			continue
 		}
 		fpl, fscr, err := s.geometryOf(ref.hwnd)
 		if err != nil {
+			allMirrored = false
 			continue
 		}
 		targetMasterScr := scr
@@ -454,6 +469,9 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 				}
 			}
 		}
+	}
+	if allMirrored {
+		sess.commitMasterGeometry(pl, scr)
 	}
 }
 

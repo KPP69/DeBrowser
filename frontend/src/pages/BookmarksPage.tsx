@@ -71,10 +71,11 @@ export default function BookmarksPage() {
 
   const tree = useMemo(() => buildTree(nodes), [nodes]);
   const searchSet = useMemo(() => searchVisibleIds(nodes, libQuery), [nodes, libQuery]);
+  const effectiveCollapsed = useMemo(() => (searchSet ? new Set<string>() : collapsed), [searchSet, collapsed]);
   const rows = useMemo(() => {
-    const all = visibleRows(tree, searchSet ? new Set<string>() : collapsed);
+    const all = visibleRows(tree, effectiveCollapsed);
     return searchSet ? all.filter((r) => searchSet.has(r.node.id)) : all;
-  }, [tree, collapsed, searchSet]);
+  }, [tree, effectiveCollapsed, searchSet]);
   const scope = useMemo(() => selectionScope(nodes, selected), [nodes, selected]);
   const folders = useMemo(() => folderOptions(nodes), [nodes]);
   const editExcludedFolderIds = useMemo(() => (editNode ? descendantIds(nodes, editNode.id) : null), [nodes, editNode]);
@@ -170,7 +171,7 @@ export default function BookmarksPage() {
               <BookmarkTree
                 rows={rows}
                 selected={selected}
-                collapsed={collapsed}
+                collapsed={effectiveCollapsed}
                 invalidDropIds={dragInvalidDropIds}
                 busy={action.busy}
                 onToggleSelect={(id) => { setDeleteArmed(false); setSelected((p) => toggleSet(p, id)); }}

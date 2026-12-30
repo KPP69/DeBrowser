@@ -235,7 +235,7 @@ export function ImportFromInstanceDialog(props: {
     >
       <div className="flex flex-col gap-3">
         <p className="text-xs leading-relaxed text-(--text-dim)">
-          从已关闭浏览器实例的书签栏与其他书签中提取有效书签到资源库，同级重复项将自动跳过，不会修改原实例文件。
+          从已关闭浏览器实例的书签栏、其他书签与已同步书签中提取有效书签到资源库，同级重复项将自动跳过，不会修改原实例文件。
         </p>
         {loading ? (
           <LoadingState label="正在加载实例列表…" />

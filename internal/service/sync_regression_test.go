@@ -2411,3 +2411,126 @@ func TestSyncDispatchOverflowDoesNotDeadlock(t *testing.T) {
 		t.Fatalf("expected follower f1 recorded as failed, got (%q, %v)", reason, failed)
 	}
 }
+
+func TestAuditR2_P0_FollowerPopupArrivesAfterMaster_PairsAndAttaches(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	attached := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(rw, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			var req struct {
+				ID     int64           `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if err := wsjson.Read(r.Context(), conn, &req); err != nil {
+				return
+			}
+			switch req.Method {
+			case "Target.attachToTarget":
+				var p struct {
+					TargetID string `json:"targetId"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				attached <- p.TargetID
+				_ = wsjson.Write(r.Context(), conn, map[string]any{"id": req.ID, "result": map[string]any{"sessionId": "S-" + p.TargetID}})
+			default:
+				_ = wsjson.Write(r.Context(), conn, map[string]any{"id": req.ID, "result": map[string]any{}})
+			}
+		}
+	}))
+	defer srv.Close()
+
+	client, err := cdp.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"))
+	if err != nil {
+		t.Fatalf("dial fake cdp: %v", err)
+	}
+	defer client.Close()
+
+	w := &followerWorker{
+		id:      "f1",
+		client:  client,
+		track:   newPageTracker(client, false, nil, nil),
+		queue:   newSyncQueue(16),
+		mapping: map[string]string{"M-OPENER": "F-OPENER"},
+	}
+
+	sess := &syncSession{
+		ctx:       ctx,
+		followers: map[string]*followerWorker{"f1": w},
+	}
+	list := []*followerWorker{w}
+	sess.followerList.Store(&list)
+
+	// Path A: opener-linked follower popup arrives AFTER master popup.
+	sess.registerMasterPopup("M-POP1", "M-OPENER", "https://example.com/a")
+	matched := sess.matchFollowerPopup(w, "F-POP1", "F-OPENER", "https://example.com/a")
+	if matched != "M-POP1" {
+		t.Fatalf("expected matchFollowerPopup -> M-POP1, got %q", matched)
+	}
+	sess.attachMatchedFollowerPopup(w, matched, "F-POP1")
+	select {
+	case tid := <-attached:
+		if tid != "F-POP1" {
+			t.Fatalf("expected Attach(F-POP1), got %q", tid)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("follower popup F-POP1 was never attached (double pairWith regression)")
+	}
+	if got, ok := w.mappedTarget("M-POP1"); !ok || got != "F-POP1" {
+		t.Fatalf("expected mapping M-POP1 -> F-POP1, got (%q, %v)", got, ok)
+	}
+
+	// Path B: no-opener follower popup resolves URL via targetInfoChanged AFTER master popup.
+	sess.registerMasterPopup("M-POP2", "", "https://example.com/b")
+	if m := sess.matchFollowerPopup(w, "F-POP2", "", "about:blank"); m != "" {
+		t.Fatalf("expected buffered match for about:blank, got %q", m)
+	}
+	matched2 := sess.updateFollowerPopupURL(w, "F-POP2", "https://example.com/b")
+	if matched2 != "M-POP2" {
+		t.Fatalf("expected updateFollowerPopupURL -> M-POP2, got %q", matched2)
+	}
+	sess.attachMatchedFollowerPopup(w, matched2, "F-POP2")
+	select {
+	case tid := <-attached:
+		if tid != "F-POP2" {
+			t.Fatalf("expected Attach(F-POP2), got %q", tid)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("follower popup F-POP2 was never attached (double pairWith regression)")
+	}
+	if got, ok := w.mappedTarget("M-POP2"); !ok || got != "F-POP2" {
+		t.Fatalf("expected mapping M-POP2 -> F-POP2, got (%q, %v)", got, ok)
+	}
+}
+
+func TestAuditR2_P2_PairWithBijectionAndPopupPrune(t *testing.T) {
+	w := &followerWorker{mapping: map[string]string{}}
+	if !w.pairWith("M1", "F1") {
+		t.Fatal("expected first pairWith(M1, F1) to succeed")
+	}
+	if w.pairWith("M2", "F1") {
+		t.Fatal("expected duplicate followerTarget F1 to be rejected for bijection")
+	}
+	if w.pairWith("M1", "F2") {
+		t.Fatal("expected duplicate masterTarget M1 to be rejected")
+	}
+
+	sess := &syncSession{}
+	sess.masterPopups = []pendingMasterPopup{{masterTID: "M1", at: time.Now()}, {masterTID: "M2", at: time.Now()}}
+	sess.followerPopups = []pendingFollowerPopup{{followerID: "f1", followerTID: "F1", at: time.Now()}, {followerID: "f1", followerTID: "F2", at: time.Now()}}
+	sess.forgetMasterPopup("M1")
+	sess.forgetFollowerPopup("f1", "F1")
+	if len(sess.masterPopups) != 1 || sess.masterPopups[0].masterTID != "M2" {
+		t.Fatalf("unexpected masterPopups after prune: %+v", sess.masterPopups)
+	}
+	if len(sess.followerPopups) != 1 || sess.followerPopups[0].followerTID != "F2" {
+		t.Fatalf("unexpected followerPopups after prune: %+v", sess.followerPopups)
+	}
+}

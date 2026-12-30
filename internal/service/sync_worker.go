@@ -358,13 +358,21 @@ func (w *followerWorker) mappedMasterTargets() []string {
 }
 
 func (w *followerWorker) pairWith(masterTarget, followerTarget string) bool {
+	if masterTarget == "" || followerTarget == "" {
+		return false
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if existing, ok := w.mapping[masterTarget]; !ok || existing == "" {
-		w.mapping[masterTarget] = followerTarget
-		return true
+	if existing, ok := w.mapping[masterTarget]; ok && existing != "" {
+		return false
 	}
-	return false
+	for _, mapped := range w.mapping {
+		if mapped == followerTarget {
+			return false
+		}
+	}
+	w.mapping[masterTarget] = followerTarget
+	return true
 }
 
 func (w *followerWorker) dropMapping(masterTarget string) {

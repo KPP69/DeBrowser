@@ -111,8 +111,8 @@ type Event struct {
 	Params    json.RawMessage
 }
 
-// EventHandler consumes one event. It runs on its own
-// goroutine, never on the read loop.
+// EventHandler consumes one event. It runs on the client's dedicated
+// event-dispatch goroutine (never on the WebSocket read loop).
 type EventHandler func(Event)
 
 type wireMessage struct {

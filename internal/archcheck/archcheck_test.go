@@ -82,7 +82,7 @@ func collectProdGoFiles(t *testing.T, root string) []string {
 	return files
 }
 
-var sensitiveFieldNameRe = regexp.MustCompile(`(?i)(secret|password|token|subscriptionurl|configjson|cookie|privatekey|apikey|authkey|credential|passphrase|bearer)`)
+var sensitiveFieldNameRe = regexp.MustCompile(`(?i)(secret|password|token|subscriptionurl|configjson|cookie|privatekey|private_key|apikey|api_key|authkey|auth_key|accesskey|access_key|credential|passphrase|bearer|jwt)`)
 
 func checkSecretStructFieldsInDir(dirPath, relPrefix string, structFilter func(string) bool) (map[string]map[string]string, int, []string) {
 	entries, err := os.ReadDir(dirPath)
@@ -125,27 +125,57 @@ func checkSecretStructFieldsInDir(dirPath, relPrefix string, structFilter func(s
 				if foundFields[structName] == nil {
 					foundFields[structName] = make(map[string]string)
 				}
-				for _, field := range st.Fields.List {
-					var jsonTag string
-					if field.Tag != nil {
-						if unquoted, err := strconv.Unquote(field.Tag.Value); err == nil {
-							jsonTag = reflect.StructTag(unquoted).Get("json")
-						}
+				var scanStruct func(prefix string, s *ast.StructType, topLevel bool)
+				scanStruct = func(prefix string, s *ast.StructType, topLevel bool) {
+					if s == nil || s.Fields == nil {
+						return
 					}
-					for _, name := range field.Names {
-						if !name.IsExported() {
-							continue
+					for _, field := range s.Fields.List {
+						var jsonTag string
+						if field.Tag != nil {
+							if unquoted, err := strconv.Unquote(field.Tag.Value); err == nil {
+								jsonTag = reflect.StructTag(unquoted).Get("json")
+							}
 						}
-						foundFields[structName][name.Name] = jsonTag
-						// Ephemeral in-memory UI search session handle, not a credential.
-						if relPrefix == "internal/service/" && structName == "BookmarkSearchResult" && name.Name == "Token" {
-							continue
-						}
-						if sensitiveFieldNameRe.MatchString(name.Name) && jsonTag != "-" {
-							errs = append(errs, relPrefix+e.Name()+": sensitive field "+structName+"."+name.Name+" must have json:\"-\", got json:"+strconv.Quote(jsonTag))
+						for _, name := range field.Names {
+							if !name.IsExported() {
+								continue
+							}
+							if topLevel {
+								foundFields[structName][name.Name] = jsonTag
+							}
+							// Ephemeral in-memory UI search session handle, not a credential.
+							if relPrefix == "internal/service/" && prefix == "BookmarkSearchResult" && name.Name == "Token" {
+								continue
+							}
+							if sensitiveFieldNameRe.MatchString(name.Name) && jsonTag != "-" {
+								errs = append(errs, relPrefix+e.Name()+": sensitive field "+prefix+"."+name.Name+" must have json:\"-\", got json:"+strconv.Quote(jsonTag))
+							}
+							// Recursively inspect inline anonymous structs unless the parent field itself is hidden.
+							if jsonTag != "-" {
+								ft := field.Type
+								for {
+									switch t := ft.(type) {
+									case *ast.StarExpr:
+										ft = t.X
+										continue
+									case *ast.ArrayType:
+										ft = t.Elt
+										continue
+									case *ast.MapType:
+										ft = t.Value
+										continue
+									}
+									break
+								}
+								if nested, ok := ft.(*ast.StructType); ok {
+									scanStruct(prefix+"."+name.Name, nested, false)
+								}
+							}
 						}
 					}
 				}
+				scanStruct(structName, st, true)
 			}
 		}
 	}

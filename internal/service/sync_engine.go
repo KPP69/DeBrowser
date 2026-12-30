@@ -131,6 +131,7 @@ func (s *SyncService) wireMaster(sess *syncSession) {
 		}
 		sess.forgetTargetURL(p.TargetID)
 		sess.clearPopupGrace(p.TargetID)
+		sess.forgetMasterPopup(p.TargetID)
 		sess.navMu.Lock()
 		delete(sess.navHist, p.TargetID)
 		sess.navMu.Unlock()

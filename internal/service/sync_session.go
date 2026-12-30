@@ -42,8 +42,8 @@ type syncSession struct {
 	epoch        uint64
 	manualPaused bool
 	systemPauses map[string]bool
-	// dialogs tracks open JS dialogs per scope/targetID ("master/<tid>" or
-	// "<followerID>/<tid>") so closing one dialog or dropping one tab/follower
+	// dialogs tracks open JS dialogs per scope/targetOrSessionID ("master/<id>"
+	// or "<followerID>/<id>") so closing one dialog or dropping a tab/follower
 	// clears only its own pause entry without unpausing other open dialogs.
 	dialogs    map[string]struct{}
 	tornDown   bool
@@ -804,6 +804,38 @@ func (sess *syncSession) prunePopupsLocked(now time.Time) {
 	sess.followerPopups = keptF
 }
 
+func (sess *syncSession) forgetMasterPopup(masterTID string) {
+	if masterTID == "" {
+		return
+	}
+	sess.popupMu.Lock()
+	kept := sess.masterPopups[:0]
+	for _, mp := range sess.masterPopups {
+		if mp.masterTID != masterTID {
+			kept = append(kept, mp)
+		}
+	}
+	clear(sess.masterPopups[len(kept):])
+	sess.masterPopups = kept
+	sess.popupMu.Unlock()
+}
+
+func (sess *syncSession) forgetFollowerPopup(followerID, followerTID string) {
+	if followerID == "" || followerTID == "" {
+		return
+	}
+	sess.popupMu.Lock()
+	kept := sess.followerPopups[:0]
+	for _, fp := range sess.followerPopups {
+		if fp.followerID != followerID || fp.followerTID != followerTID {
+			kept = append(kept, fp)
+		}
+	}
+	clear(sess.followerPopups[len(kept):])
+	sess.followerPopups = kept
+	sess.popupMu.Unlock()
+}
+
 func popupsMatch(w *followerWorker, mp *pendingMasterPopup, fp pendingFollowerPopup) bool {
 	if mp.masterOpener != "" && fp.followerOpener != "" {
 		if !originsCompatible(mp.origin, fp.origin) {
@@ -968,10 +1000,6 @@ func (sess *syncSession) matchFollowerPopup(w *followerWorker, followerTID, foll
 		sess.followerPopups = append(sess.followerPopups, fp)
 	}
 	sess.popupMu.Unlock()
-
-	if matchedMaster != "" && !w.isFailed() {
-		w.pairWith(matchedMaster, followerTID)
-	}
 	return matchedMaster
 }
 
@@ -1016,9 +1044,5 @@ func (sess *syncSession) updateFollowerPopupURL(w *followerWorker, followerTID, 
 		break
 	}
 	sess.popupMu.Unlock()
-
-	if matchedMaster != "" && !w.isFailed() {
-		w.pairWith(matchedMaster, followerTID)
-	}
 	return matchedMaster
 }

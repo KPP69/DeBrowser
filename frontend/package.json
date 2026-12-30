@@ -18,6 +18,9 @@
     "typescript": "5.9.3",
     "vite": "8.3.7"
   },
+  "engines": {
+    "node": ">=22.18"
+  },
   "name": "debrowser-frontend",
   "private": true,
   "scripts": {

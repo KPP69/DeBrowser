@@ -465,3 +465,57 @@ test("v1-audit: BookmarkTree clears drop indicator when dragging over a disabled
     unmount(root, container);
   }
 });
+
+test("BookmarkTree clears active drag state when busy flips true mid-drag", () => {
+  const rows = [
+    { node: { id: "f1", parentId: "", kind: "folder", name: "工作", url: "", sortOrder: 0, createdAt: "", updatedAt: "" }, depth: 0, hasChildren: false },
+    { node: { id: "f2", parentId: "", kind: "folder", name: "资料", url: "", sortOrder: 1, createdAt: "", updatedAt: "" }, depth: 0, hasChildren: false },
+  ];
+  let dragEndCount = 0;
+  const { root, container } = mount(
+    <BookmarkTree
+      rows={rows}
+      selected={new Set()}
+      collapsed={new Set()}
+      busy={false}
+      onToggleCollapse={() => {}}
+      onToggleSelect={() => {}}
+      onEdit={() => {}}
+      onDragStart={() => {}}
+      onDragEnd={() => { dragEndCount += 1; }}
+      onDrop={() => {}}
+    />,
+  );
+  try {
+    const rowEls = Array.from(container.querySelectorAll<HTMLDivElement>('div[draggable="true"]'));
+    rowEls[1].getBoundingClientRect = () => ({ top: 0, bottom: 30, left: 0, right: 200, width: 200, height: 30, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
+    act(() => {
+      rowEls[0].dispatchEvent(new window.Event("dragstart", { bubbles: true }));
+    });
+    act(() => {
+      rowEls[1].dispatchEvent(new window.MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 15 }));
+    });
+    assert.match(rowEls[1].className, /bg-\(--accent-soft\)/);
+
+    act(() => {
+      root.render(
+        <BookmarkTree
+          rows={rows}
+          selected={new Set()}
+          collapsed={new Set()}
+          busy={true}
+          onToggleCollapse={() => {}}
+          onToggleSelect={() => {}}
+          onEdit={() => {}}
+          onDragStart={() => {}}
+          onDragEnd={() => { dragEndCount += 1; }}
+          onDrop={() => {}}
+        />,
+      );
+    });
+    assert.equal(dragEndCount, 1, "flipping busy to true mid-drag must call onDragEnd and clear drag indicator");
+    assert.doesNotMatch(rowEls[1].className, /bg-\(--accent-soft\)/);
+  } finally {
+    unmount(root, container);
+  }
+});

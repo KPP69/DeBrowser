@@ -52,6 +52,7 @@ export default function ProxyConfigPage() {
   const [refreshingSourceIds, setRefreshingSourceIds] = useState<Set<string>>(() => new Set());
   const refreshingIdsRef = useRef<Set<string>>(new Set());
   const loadedRef = useRef(false);
+  const statusRef = useRef<CoreStatusView | null>(null);
   const lastStatusRef = useRef("");
   const reloadGuard = useRef(createSeqGuard()).current;
   const statusGuard = useRef(createSeqGuard()).current;
@@ -74,6 +75,7 @@ export default function ProxyConfigPage() {
       ]);
       if (!reloadGuard.isCurrent(seq)) return null;
       if (statusGuard.isCurrent(stSeq)) {
+        statusRef.current = st;
         lastStatusRef.current = JSON.stringify(st);
         setStatus(st);
       }
@@ -113,6 +115,7 @@ export default function ProxyConfigPage() {
     try {
       const next = await ProxyService.GetCoreStatus();
       if (!statusGuard.isCurrent(seq)) return;
+      statusRef.current = next;
       const json = JSON.stringify(next);
       if (json !== lastStatusRef.current) {
         lastStatusRef.current = json;
@@ -133,6 +136,7 @@ export default function ProxyConfigPage() {
   const bindingByInstance = useMemo(() => new Map(bindings.map((b) => [b.instanceId, b])), [bindings]);
 
   const hasCoreBusy = () => coreStartingRef.current || coreStoppingRef.current || coreInFlightRef.current > 0;
+  const isAnyBusy = () => action.isBusy() || hasCoreBusy();
 
   const run = async (key: string, act: string, label: string, fn: (opId: string) => Promise<void>, errorPrefix?: string, ignoreError?: string, important?: boolean): Promise<boolean> => {
     if (hasCoreBusy()) {
@@ -173,7 +177,7 @@ export default function ProxyConfigPage() {
       },
       async (opId) => {
         const seq = testGuard.next();
-        if (!status?.running) {
+        if (!statusRef.current?.running) {
           coreInFlightRef.current += 1;
           coreStartingRef.current = true;
           setCoreStarting(true);
@@ -392,20 +396,20 @@ export default function ProxyConfigPage() {
         sources={sources}
         disabled={busy !== null}
         refreshingSourceIds={refreshingSourceIds}
-        onClose={() => setSourcesOpen(false)}
+        onClose={() => { if (!isAnyBusy()) setSourcesOpen(false); }}
         onAdd={() => setAddOpen(true)}
         onRefresh={updateSource}
         onRequestDelete={setConfirmDeleteSource}
       />
 
       {addOpen && (
-        <AddSourceDialog open busy={busy !== null} submitting={busy === "add"} onClose={() => setAddOpen(false)} onSubmit={submitAdd} />
+        <AddSourceDialog open busy={busy !== null} submitting={busy === "add"} onClose={() => { if (!isAnyBusy()) setAddOpen(false); }} onSubmit={submitAdd} />
       )}
 
       <DeleteSourceDialog
         source={confirmDeleteSource}
         busy={busy !== null}
-        onCancel={() => { if (busy === null) setConfirmDeleteSource(null); }}
+        onCancel={() => { if (!isAnyBusy()) setConfirmDeleteSource(null); }}
         onConfirm={(src) => {
           void run(
             `delete-${src.id}`,

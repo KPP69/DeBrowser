@@ -59,7 +59,7 @@ DeBrowser 采用模块化单体：单个 Go 二进制内嵌 React 前端，通�
 | `internal/singleinstance`、`internal/lifecycle` | 单实例锁、后台循环治理与 `SafeGo` panic 保护 |
 | `internal/winfs` | Windows 安全文件打开（防重解析点/符号链接越界） |
 | `internal/version` | 应用版本与构建元数据 |
-| `internal/archcheck` | 架构分层、安全边界、前端守卫与文档一致性的自动化校验 |
+| `internal/archcheck` | 后端架构分层、安全边界与文档一致性的自动化校验（前端 AST 守卫位于 `frontend/tests/frontendArchGates.test.mjs`） |
 | `frontend/src` | 6 个一级页面、统一 UI 原语、领域组件、状态与工具 |
 | `frontend/bindings` | Wails 生成的 TypeScript bindings，永不手工编辑 |
 
@@ -134,11 +134,11 @@ DeBrowser 采用模块化单体：单个 Go 二进制内嵌 React 前端，通�
 - `StatePanel.tsx`：统一的加载态、空态与错误重试态面板（禁止用空态伪装失败）。
 - `StatusBadge.tsx`：统一状态徽章与单点语义文字色表。
 
-交互与反馈约定（禁止原生 `alert`/`confirm`/`prompt`、页面外壳、圆角层级、禁用态透明度、实心红危按钮范围与 `important: true` 弹窗白名单由 `internal/archcheck` 强制校验）：
+交互与反馈约定（禁止原生 `alert`/`confirm`/`prompt`、页面外壳、圆角层级、禁用态透明度、实心红危按钮范围与 `important: true` 弹窗白名单由 `frontend/tests/frontendArchGates.test.mjs` 强制校验）：
 
 - 弹窗与表单统一复用 `frontend/src/components/Modal.tsx`（含 `ConfirmDialog`）、`frontend/src/lib/uiStyles.ts` 与 `frontend/src/lib/seqGuard.ts`。弹窗自动管理焦点循环与归还、多层仅顶层响应 Esc、屏蔽中文输入法组合态误提交，且不让 `<select>`/`<textarea>`/按钮/链接或带 `data-no-submit` 的输入框触发默认提交。
 - 破坏性确认统一走 `ConfirmDialog`，不在工具栏原地插入挤压布局的确认条。
-- 通知采用「一套数据、两种展示层级」：全部操作结果写入内存通知台（最近 80 条，支持展开批量明细）并计入未读角标；仅显式标记 `important: true` 的重点通知（白名单由 `internal/archcheck` 校验）同步在 `TopBar` 内联反馈槽短时呈现（最多 3 条、FIFO，关闭仅移出反馈槽，不清除通知台记录与未读计数）。
+- 通知采用「一套数据、两种展示层级」：全部操作结果写入内存通知台（最近 80 条，支持展开批量明细）并计入未读角标；仅显式标记 `important: true` 的重点通知（白名单由 `frontend/tests/frontendArchGates.test.mjs` 校验）同步在 `TopBar` 内联反馈槽短时呈现（最多 3 条、FIFO，关闭仅移出反馈槽，不清除通知台记录与未读计数）。
 
 ### 5.4 前端状态边界
 
