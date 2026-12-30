@@ -110,7 +110,7 @@ export function SetBinding(operationID: string, instanceID: string, nodeID: stri
  * StartCore regenerates config.yaml and starts the managed Mihomo core.
  * s.mu is released while mgr.Start blocks so StopCore can cancel startup and
  * concurrent edits remain unblocked; any config edit during startup triggers a
- * post-start reload (with partial-success warning if reload fails).
+ * post-start reload (rolling back by stopping the core if reload fails).
  */
 export function StartCore(operationID: string): $CancellablePromise<$models.CoreStatusView> {
     return $Call.ByID(1301607864, operationID);
