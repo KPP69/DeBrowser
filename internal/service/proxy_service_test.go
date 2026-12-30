@@ -12,8 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +20,6 @@ import (
 
 	"github.com/KPP69/DeBrowser/internal/config"
 	"github.com/KPP69/DeBrowser/internal/database"
-	"github.com/KPP69/DeBrowser/internal/mihomo"
 	"github.com/KPP69/DeBrowser/internal/model"
 	"github.com/KPP69/DeBrowser/internal/store"
 )
@@ -697,40 +694,53 @@ func (s *ProxyService) regenerateLocked(ctx context.Context) error {
 
 func TestAuditR2_P1_StartCore_UnhealthyProbeRespectsShutdownAndStopping(t *testing.T) {
 	f := testProxyFixture(t)
+	startCalled := false
 	f.svc.mu.Lock()
 	f.svc.state = coreRunning
 	f.svc.coreEpoch = 1
 	f.svc.shuttingDown = false
-	f.svc.mu.Unlock()
-
-	// Simulate an unhealthy probe during which shuttingDown flips true:
-	// startCore must NOT fall through to coreStarting.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.svc.startCoreFn = func(_ context.Context) error {
+		startCalled = true
+		return nil
+	}
+	f.svc.probeCoreFn = func() bool {
 		f.svc.mu.Lock()
 		f.svc.shuttingDown = true
 		f.svc.mu.Unlock()
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv.Close()
-	f.svc.mu.Lock()
-	f.svc.httpClient = mihomo.NewClient(srv.Listener.Addr().(*net.TCPAddr).Port, "test-secret")
-	f.svc.startCoreFn = nil
+		return false
+	}
 	f.svc.mu.Unlock()
+
 	if _, err := f.svc.startCore("", false); err == nil || !strings.Contains(err.Error(), "正在关闭") {
 		t.Fatalf("expected shutdown error after unhealthy probe, got %v", err)
 	}
+	if startCalled {
+		t.Fatal("startCore must not fall through to starting core during shutdown")
+	}
+
+	// Verify coreStopping observed after unhealthy probe is also respected.
 	f.svc.mu.Lock()
-	gotState := f.svc.state
+	f.svc.shuttingDown = false
+	f.svc.state = coreRunning
+	f.svc.coreEpoch = 2
+	f.svc.probeCoreFn = func() bool {
+		f.svc.mu.Lock()
+		f.svc.state = coreStopping
+		f.svc.mu.Unlock()
+		return false
+	}
 	f.svc.mu.Unlock()
-	if gotState == coreStarting {
-		t.Fatal("startCore must not fall through to coreStarting during shutdown")
+	if _, err := f.svc.startCore("", false); !errors.Is(err, errCoreStopping) {
+		t.Fatalf("expected errCoreStopping after unhealthy probe, got %v", err)
+	}
+	if startCalled {
+		t.Fatal("startCore must not fall through to starting core while stopping")
 	}
 
 	// Verify GetCoreStatus reports coreStopping cleanly.
 	f.svc.mu.Lock()
 	f.svc.state = coreStopping
 	f.svc.mu.Unlock()
-
 	st := f.svc.GetCoreStatus()
 	if st.Running || st.Starting || st.Message != "代理核心正在停止中" {
 		t.Fatalf("expected coreStopping status message, got %+v", st)

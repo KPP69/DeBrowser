@@ -93,6 +93,7 @@ type ProxyService struct {
 	stopDone     chan struct{}
 
 	startCoreFn       func(ctx context.Context) error
+	probeCoreFn       func() bool
 	reloadFn          func(ctx context.Context) error
 	fetchSubscription func(ctx context.Context, rawURL string) ([]byte, error)
 	delayNode         func(ctx context.Context, coreName string) (int, error)
@@ -442,6 +443,12 @@ func (s *ProxyService) rotateSecretLocked() (string, *mihomo.Client, *mihomo.Cli
 // probeCoreHealthy checks whether the managed core is alive and responsive
 // OUTSIDE s.mu.
 func (s *ProxyService) probeCoreHealthy(mgr *mihomo.Manager, cl *mihomo.Client, hasStartHook bool) bool {
+	s.mu.Lock()
+	probeFn := s.probeCoreFn
+	s.mu.Unlock()
+	if probeFn != nil {
+		return probeFn()
+	}
 	if hasStartHook {
 		return true
 	}
