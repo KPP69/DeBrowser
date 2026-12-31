@@ -73,8 +73,8 @@ type InstanceService struct {
 	// (0 = direct), or returns an error refusing launch if a bound proxy is down.
 	ProxyPortFor      func(instanceID string) (int, error)
 	onInstanceDeleted func(ctx context.Context, instanceID string)
-	onStateChange atomic.Pointer[func()]
-	deleteRecord  func(ctx context.Context, id string) error
+	onStateChange     atomic.Pointer[func()]
+	deleteRecord      func(ctx context.Context, id string) error
 }
 
 // NewInstanceService builds the service owning its own *store.Store and

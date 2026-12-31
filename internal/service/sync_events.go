@@ -7,27 +7,27 @@ package service
 // increments, IME results) exist only in the Text field of the
 // relevant kinds.
 type PageEvent struct {
-	Kind          string  `json:"kind"`
-	X             float64 `json:"x"`
-	Y             float64 `json:"y"`
-	Button        int     `json:"button"`
-	Buttons       int     `json:"buttons"`
-	ClickCount    int     `json:"clickCount"`
-	DeltaX        float64 `json:"deltaX"`
-	DeltaY        float64 `json:"deltaY"`
-	Delta         int     `json:"delta"`
-	Key           string  `json:"key"`
-	Code          string  `json:"code"`
-	Location      int     `json:"location"`
-	Repeat        bool    `json:"repeat"`
-	Ctrl          bool    `json:"ctrl"`
-	Alt           bool    `json:"alt"`
-	Shift         bool    `json:"shift"`
-	Meta          bool    `json:"meta"`
-	Composing     bool    `json:"composing"`
-	Text          string  `json:"text"`
-	Visible       bool    `json:"visible"`
-	Focused       bool    `json:"focused"`
+	Kind            string  `json:"kind"`
+	X               float64 `json:"x"`
+	Y               float64 `json:"y"`
+	Button          int     `json:"button"`
+	Buttons         int     `json:"buttons"`
+	ClickCount      int     `json:"clickCount"`
+	DeltaX          float64 `json:"deltaX"`
+	DeltaY          float64 `json:"deltaY"`
+	Delta           int     `json:"delta"`
+	Key             string  `json:"key"`
+	Code            string  `json:"code"`
+	Location        int     `json:"location"`
+	Repeat          bool    `json:"repeat"`
+	Ctrl            bool    `json:"ctrl"`
+	Alt             bool    `json:"alt"`
+	Shift           bool    `json:"shift"`
+	Meta            bool    `json:"meta"`
+	Composing       bool    `json:"composing"`
+	Text            string  `json:"text"`
+	Visible         bool    `json:"visible"`
+	Focused         bool    `json:"focused"`
 	SelectedIndex   *int    `json:"selectedIndex,omitempty"`
 	SelectedIndices *[]int  `json:"selectedIndices,omitempty"`
 
