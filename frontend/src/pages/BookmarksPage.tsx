@@ -76,6 +76,20 @@ export default function BookmarksPage() {
     const all = visibleRows(tree, effectiveCollapsed);
     return searchSet ? all.filter((r) => searchSet.has(r.node.id)) : all;
   }, [tree, effectiveCollapsed, searchSet]);
+
+  useEffect(() => {
+    const visibleIds = new Set(rows.map((r) => r.node.id));
+    setSelected((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (visibleIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [rows]);
+
   const scope = useMemo(() => selectionScope(nodes, selected), [nodes, selected]);
   const folders = useMemo(() => folderOptions(nodes), [nodes]);
   const editExcludedFolderIds = useMemo(() => (editNode ? descendantIds(nodes, editNode.id) : null), [nodes, editNode]);

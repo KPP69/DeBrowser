@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Play, Square } from "lucide-react";
+import { Loader2, Play, Square } from "lucide-react";
 import {
   InstanceService,
   ProxyService,
@@ -335,7 +335,8 @@ export default function ProxyConfigPage() {
           {!coreLoading && (coreMeta.isStop ? <Square size={14} /> : <Play size={14} />)}
           {coreMeta.buttonLabel}
         </Button>
-        <Button variant="secondary" size="md" loading={refreshingSources} disabled={busy !== null} onClick={() => setSourcesOpen(true)}>
+        <Button variant="secondary" size="md" disabled={busy !== null} onClick={() => setSourcesOpen(true)}>
+          {refreshingSources && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
           代理源
           <span aria-hidden="true" className={`inline-block h-2 w-2 rounded-full ${srcDotClass}`} />
         </Button>

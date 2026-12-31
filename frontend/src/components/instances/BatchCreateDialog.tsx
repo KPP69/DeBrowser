@@ -2,6 +2,7 @@
 // page keeps the batch state and the submit orchestration; this
 // component only renders the form (prefix, count, kernel) with
 // its live name preview.
+import { useRef } from "react";
 import { FolderOpen } from "lucide-react";
 import type { BrowserView } from "../../../bindings/github.com/KPP69/DeBrowser/internal/service";
 import { Modal, ModalFooter } from "../Modal";
@@ -46,13 +47,15 @@ export default function BatchCreateDialog({
   onCancel,
   onSubmit,
 }: BatchCreateDialogProps) {
+  const latestRef = useRef(batchCreate);
+  latestRef.current = batchCreate;
   if (!batchCreate) return null;
   const locked = busy || quickAddBusy;
   const handleQuickAdd = async () => {
     if (!onQuickAddKernel || locked) return;
     const added = await onQuickAddKernel();
-    if (added) {
-      onChange({ ...batchCreate, browserId: added.id });
+    if (added && latestRef.current) {
+      onChange({ ...latestRef.current, browserId: added.id });
     }
   };
   return (
@@ -69,7 +72,7 @@ export default function BatchCreateDialog({
           <label className={labelCls}>实例名称前缀（必填）</label>
           <input
             className={inputCls}
-            disabled={busy}
+            disabled={locked}
             value={batchCreate.prefix}
             onChange={(e) => onChange({ ...batchCreate, prefix: e.target.value })}
             placeholder="例如：测试浏览器"
@@ -81,7 +84,7 @@ export default function BatchCreateDialog({
             className={`${inputCls} font-mono tabular-nums`}
             type="text"
             inputMode="numeric"
-            disabled={busy}
+            disabled={locked}
             value={batchCreate.count}
             onChange={(e) => onChange({ ...batchCreate, count: e.target.value })}
           />

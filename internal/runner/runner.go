@@ -1,5 +1,5 @@
 // Package runner owns the OS-level process operations behind
-// Stage 9B instance runtime: launching one browser main process
+// instance runtime management: launching one browser main process
 // per instance, watching it, closing it gracefully, and verifying
 // that a previously recorded process is still the same process.
 //
@@ -77,8 +77,9 @@ type Process interface {
 type Launcher interface {
 	// Launch starts executable with args as a new process and
 	// returns it tracked. On Windows it attaches an anonymous Job
-	// Object with LimitFlags = 0 (no KILL_ON_JOB_CLOSE) for process-tree
-	// enumeration; confirmed exit closes tracked browsers via StopAllInstancesForShutdown.
+	// Object with LimitFlags = 0 (no KILL_ON_JOB_CLOSE) so identity-verified
+	// ForceClose can terminate the entire browser process tree on confirmed exit;
+	// process-tree enumeration uses CreateToolhelp32Snapshot.
 	Launch(executable string, args ...string) (Process, error)
 	// Inspect reads the current identity of a live process.
 	// ErrProcessGone / ErrAccessDenied distinguish "definitely

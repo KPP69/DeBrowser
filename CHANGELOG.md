@@ -2,9 +2,7 @@
 
 本文件记录 DeBrowser 面向用户的产品变化，采用 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 结构。产品概览见 [README.md](README.md)，系统实现见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
-项目尚未发布正式版本，当前所有条目归入 `[Unreleased]`；首个正式版发布后按版本号与日期分段记录。
-
-## [Unreleased]
+## [1.0.0] - 2026-12-31
 
 ### Added
 

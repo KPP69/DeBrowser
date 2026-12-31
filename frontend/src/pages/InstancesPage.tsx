@@ -78,12 +78,7 @@ export default function InstancesPage() {
   const [batchCreateError, setBatchCreateError] = useState<string | null>(null);
   const picker = useProfilePicker(formOpen);
 
-  useEffect(() => {
-    setSelectedIds((prev) => {
-      const next = pruneSelection(prev, instances.map((i) => i.id));
-      return next.size === prev.size ? prev : next;
-    });
-  }, [instances]);
+  // Selection is pruned against filteredInstances below so hidden items never linger.
 
   useEffect(() => {
     if (proxyNodes.length > 0) {
@@ -113,6 +108,13 @@ export default function InstancesPage() {
       );
     });
   }, [displayInstances, searchQuery, statusFilter, bindingByInstance]);
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      const next = pruneSelection(prev, filteredInstances.map((i) => i.id));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [filteredInstances]);
 
   const hasActiveFilter = searchQuery.trim() !== "" || statusFilter !== "all";
 
@@ -174,6 +176,7 @@ export default function InstancesPage() {
         try {
           let savedId = "";
           let createdInst: Instance | null = null;
+          let updatedInst: Instance | null = null;
           if (values.id && editing) {
             const curFolder = profileFolderOf(editing);
             const profileAction =
@@ -182,7 +185,7 @@ export default function InstancesPage() {
                 : values.profileMode === "swap" && values.profileName
                   ? "swap"
                   : "";
-            await InstanceService.UpdateInstance(opId, {
+            updatedInst = await InstanceService.UpdateInstance(opId, {
               id: values.id,
               name: values.name.trim(),
               browserId: values.browserId,
@@ -230,6 +233,16 @@ export default function InstancesPage() {
                 profileMode: "rename",
                 profileName: profileFolderOf(createdInst),
                 proxyNodeId: "",
+              });
+            } else if (updatedInst) {
+              setEditing(updatedInst);
+              setFormInitial({
+                id: updatedInst.id,
+                name: updatedInst.name,
+                browserId: updatedInst.kernelId,
+                profileMode: "rename",
+                profileName: profileFolderOf(updatedInst),
+                proxyNodeId: formInitial.proxyNodeId,
               });
             }
             await refresh();
@@ -485,7 +498,7 @@ export default function InstancesPage() {
   const selectableInstances = filteredInstances.filter((i) => !actingIds.has(i.id));
   const allSelected = selectableInstances.length > 0 && selectableInstances.every((i) => selectedIds.has(i.id));
   const selectionSummary = summarizeBatchSelection(filteredInstances, selectedIds);
-  const closeBatchCreate = () => { if (!isPageLocked() && !batchCreateBusy) setBatchCreate(null); };
+  const closeBatchCreate = () => { if (!isPageLocked() && !batchCreateBusy && !quickAddBusy) setBatchCreate(null); };
 
   return (
     <PageShell variant="standard">

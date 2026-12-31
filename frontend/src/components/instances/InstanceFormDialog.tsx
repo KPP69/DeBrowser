@@ -84,13 +84,14 @@ export default function InstanceFormDialog({
   const onAppliedProfileNameRef = useRef(onAppliedProfileName);
   onAppliedProfileNameRef.current = onAppliedProfileName;
 
-  const prevInitialIdRef = useRef(initial.id);
+  const prevInitialKeyRef = useRef(`${initial.id}|${initial.profileMode}|${initial.profileName}`);
   useEffect(() => {
-    if (initial.id && initial.id !== prevInitialIdRef.current) {
+    const key = `${initial.id}|${initial.profileMode}|${initial.profileName}`;
+    if (initial.id && key !== prevInitialKeyRef.current) {
       setProfileMode(initial.profileMode);
       setProfileName(initial.profileName);
     }
-    prevInitialIdRef.current = initial.id;
+    prevInitialKeyRef.current = key;
   }, [initial.id, initial.profileMode, initial.profileName]);
 
   useEffect(() => {

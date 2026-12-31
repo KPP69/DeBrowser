@@ -167,6 +167,7 @@ export default function SyncPage() {
         },
         onSuccess: () => {
           // 窗口排列状态由后端 SyncStateView.hasSavedPlacements 驱动。
+          if (action === "arrange") setAutoArrangeWarning(null);
         },
         onFinally: () => {
           inFlightRef.current = Math.max(0, inFlightRef.current - 1);

@@ -3,7 +3,7 @@
 package version
 
 // Version is the current DeBrowser release version.
-const Version = "0.1.0"
+const Version = "1.0.0"
 
 // Name is the product name.
 const Name = "DeBrowser"

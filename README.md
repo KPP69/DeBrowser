@@ -65,7 +65,7 @@ DeBrowser/
 
 ## 快速开始
 
-目标平台为 **Windows 11 x64**（需预装 WebView2 运行时及至少一个本机已有浏览器；项目尚未发布正式版本，当前从源码构建运行，完整环境说明见 [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md)）：
+目标平台为 **Windows 11 x64**（需预装 WebView2 运行时及至少一个本机已有浏览器；完整环境与源码构建说明见 [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md)）：
 
 ```powershell
 # 安装前端依赖并启动桌面开发模式

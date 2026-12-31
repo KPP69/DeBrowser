@@ -92,8 +92,11 @@ export default function ProxyNodePicker({
     }
   }, [open]);
 
+  const filteredLenRef = useRef(filtered.length);
+  filteredLenRef.current = filtered.length;
+
   useEffect(() => {
-    setActiveIndex(-1);
+    setActiveIndex(query.trim() !== "" && filteredLenRef.current > 0 ? 1 : -1);
   }, [query]);
 
   useEffect(() => {
@@ -220,22 +223,22 @@ export default function ProxyNodePicker({
   };
 
   const totalOptions = filtered.length + 1; // index 0 = "未设置", 1..filtered.length = filtered[i-1]
-  const minOptionIndex = allowClear ? 0 : 1;
+  const effectiveMinIndex = allowClear && query.trim() === "" ? 0 : 1;
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (isImeComposing(e.nativeEvent)) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       e.stopPropagation();
-      if (!allowClear && filtered.length === 0) return;
+      if (effectiveMinIndex >= totalOptions) return;
       setActiveIndex((prev) => {
-        const next = prev < minOptionIndex ? minOptionIndex : prev + 1;
-        return next >= totalOptions ? minOptionIndex : next;
+        const next = prev < effectiveMinIndex ? effectiveMinIndex : prev + 1;
+        return next >= totalOptions ? effectiveMinIndex : next;
       });
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       e.stopPropagation();
-      if (!allowClear && filtered.length === 0) return;
-      setActiveIndex((prev) => (prev <= minOptionIndex ? totalOptions - 1 : prev - 1));
+      if (effectiveMinIndex >= totalOptions) return;
+      setActiveIndex((prev) => (prev <= effectiveMinIndex ? totalOptions - 1 : prev - 1));
     } else if (e.key === "Enter" && activeIndex >= 0) {
       e.preventDefault();
       e.stopPropagation();
