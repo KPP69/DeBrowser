@@ -42,6 +42,22 @@ func (s *InstanceService) StartInstance(operationID string, id string) error {
 }
 
 func (s *InstanceService) startInstance(id string, op *logging.Operation) error {
+	// Step 1: Run lazy recovery for startup-unverified instances BEFORE marking
+	// StatusStarting (reconcileOne skips whenever transient[id] != ""). Release
+	// fileLock immediately after recovery so a 90s EnsureProxyFor never holds it.
+	s.rtMu.Lock()
+	needRecover := !s.shuttingDown && s.transient[id] == "" && s.procs[id] == nil && s.unverified[id] == unverifiedStartup
+	s.rtMu.Unlock()
+	if needRecover {
+		rc, rcancel := ctx()
+		unlockRec := s.lockInstanceFiles(id)
+		s.tryRecoverUnverified(rc, id)
+		unlockRec()
+		rcancel()
+	}
+
+	// Step 2: Atomically re-check procs/unverified/shuttingDown and claim
+	// StatusStarting + startWG under the same rtMu lock.
 	s.rtMu.Lock()
 	if s.shuttingDown {
 		s.rtMu.Unlock()
@@ -58,7 +74,7 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		s.rtMu.Unlock()
 		return nil
 	}
-	if s.unverified[id] != 0 && s.unverified[id] != unverifiedStartup {
+	if s.unverified[id] != 0 {
 		s.rtMu.Unlock()
 		return fmt.Errorf("实例运行状态无法确认，不能启动")
 	}
@@ -87,12 +103,16 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		return err
 	}
 
+	// Step 3: Start the proxy core outside fileLock while StatusStarting + startWG
+	// guard the instance against destructive mutations and premature shutdown.
 	if s.EnsureProxyFor != nil {
 		if perr := s.EnsureProxyFor(id); perr != nil {
 			return fail(perr)
 		}
 	}
 
+	// Step 4: Re-acquire fileLock, reload fresh instance metadata from DB, and
+	// re-verify runtime invariants before launching the browser process.
 	c, cancel := ctx()
 	defer cancel()
 	// Serialize with bookmark R/W and profile rename/delete (lock order: fileLock -> rtMu).
@@ -104,12 +124,10 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 	}
 	s.kernelMu.RLock()
 	s.rtMu.Lock()
-	if s.unverified[id] == unverifiedStartup {
+	if s.shuttingDown {
 		s.rtMu.Unlock()
 		s.kernelMu.RUnlock()
-		s.tryRecoverUnverified(c, id)
-		s.kernelMu.RLock()
-		s.rtMu.Lock()
+		return fail(fmt.Errorf("应用正在关闭，无法启动实例"))
 	}
 	if _, running := s.procs[id]; running {
 		s.rtMu.Unlock()
@@ -120,6 +138,11 @@ func (s *InstanceService) startInstance(id string, op *logging.Operation) error 
 		s.rtMu.Unlock()
 		s.kernelMu.RUnlock()
 		return fail(fmt.Errorf("实例运行状态无法确认，不能启动"))
+	}
+	if s.transient[id] != model.StatusStarting {
+		s.rtMu.Unlock()
+		s.kernelMu.RUnlock()
+		return fail(fmt.Errorf("实例状态已变更，无法启动"))
 	}
 	s.rtMu.Unlock()
 	clearTransient = false

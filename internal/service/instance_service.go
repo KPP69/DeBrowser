@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/database"
@@ -72,8 +73,7 @@ type InstanceService struct {
 	// (0 = direct), or returns an error refusing launch if a bound proxy is down.
 	ProxyPortFor      func(instanceID string) (int, error)
 	onInstanceDeleted func(ctx context.Context, instanceID string)
-	// OnStateChange notifies listeners (e.g. Wails events) when instance state changes.
-	OnStateChange func()
+	onStateChange atomic.Pointer[func()]
 	deleteRecord  func(ctx context.Context, id string) error
 }
 
@@ -477,9 +477,22 @@ func mapConstraintError(err error) error {
 	}
 }
 
+// SetInstanceOnStateChange registers a race-free state change callback without
+// exporting internal setter methods into Wails bindings.
+func SetInstanceOnStateChange(s *InstanceService, fn func()) {
+	if s == nil {
+		return
+	}
+	if fn == nil {
+		s.onStateChange.Store(nil)
+		return
+	}
+	s.onStateChange.Store(&fn)
+}
+
 func (s *InstanceService) notifyStateChange() {
-	if s.OnStateChange != nil {
-		s.OnStateChange()
+	if fn := s.onStateChange.Load(); fn != nil && *fn != nil {
+		(*fn)()
 	}
 }
 

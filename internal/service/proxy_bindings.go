@@ -170,6 +170,9 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 			}
 			return txErr
 		}
+		if liveSwitch && port > 0 {
+			s.markDirtyPorts(port)
+		}
 		res, err := s.markDesiredAndReloadDetailed(ctx)
 		if err != nil && isMihomoConfigRejection(err) {
 			if !liveSwitch {
@@ -206,6 +209,10 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 				}
 				s.mu.Unlock()
 			}
+			if rolledBack && port > 0 {
+				// Rollback restored the previous node: do not tear down its live tunnels.
+				s.unmarkDirtyPorts(port)
+			}
 			switch {
 			case converged:
 				return fmt.Errorf("代理核心拒绝新配置，已自动回滚至原节点：%w", err)
@@ -218,9 +225,6 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 			default:
 				return fmt.Errorf("代理核心拒绝新配置，但未能完整回滚（请重启代理核心以同步配置）：%w", err)
 			}
-		}
-		if err == nil && liveSwitch && port > 0 {
-			s.closeInboundConnectionsAfterReload(res.epoch, []int{port})
 		}
 		return err
 	}
@@ -290,6 +294,15 @@ func WireProxy(inst *InstanceService, proxy *ProxyService) {
 	inst.onInstanceDeleted = proxy.onInstanceDeleted
 	proxy.withInstanceAtRest = inst.withInstanceAtRest
 	proxy.withInstancesAtRest = inst.withInstancesAtRest
+}
+
+// StartRecoveredCore starts the managed Mihomo core in the background when
+// startup recovery detected running instances with proxy bindings. Call this
+// AFTER app.New registers OnStateChange callbacks.
+func StartRecoveredCore(inst *InstanceService, proxy *ProxyService) {
+	if inst == nil || proxy == nil {
+		return
+	}
 	proxy.ensureCoreForRecoveredInstances(inst.runningInstanceIDs())
 }
 

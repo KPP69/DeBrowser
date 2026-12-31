@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/database"
@@ -67,7 +68,7 @@ type ProxyService struct {
 	log              *slog.Logger
 	Auditor          *logging.System
 	SourceFilePicker func() (string, error)
-	OnStateChange    func()
+	onStateChange    atomic.Pointer[func()]
 
 	withInstanceAtRest  func(ctx context.Context, id, action string, fn func(model.Instance) error) error
 	withInstancesAtRest func(ctx context.Context, ids []string, action string, fn func([]model.Instance) error) error
@@ -91,6 +92,8 @@ type ProxyService struct {
 	startCancel  context.CancelFunc
 	startDone    chan struct{}
 	stopDone     chan struct{}
+	lastStopErr  error
+	dirtyPorts   map[int]struct{}
 
 	startCoreFn       func(ctx context.Context) error
 	probeCoreFn       func() bool
@@ -149,14 +152,17 @@ func (s *ProxyService) stopCoreInternal() error {
 			continue
 		}
 		if waited && s.state == coreStopped {
+			err := s.lastStopErr
 			s.mu.Unlock()
-			return nil
+			return err
 		}
 		s.coreEpoch++
 		myEpoch := s.coreEpoch
 		s.state = coreStopping
 		sd := make(chan struct{})
 		s.stopDone = sd
+		s.lastStopErr = nil
+		s.dirtyPorts = nil
 		cancel, done := s.startCancel, s.startDone
 		s.startCancel, s.startDone = nil, nil
 		mgr := s.manager
@@ -182,6 +188,7 @@ func (s *ProxyService) stopCoreInternal() error {
 		if s.coreEpoch == myEpoch && s.state == coreStopping {
 			s.state = coreStopped
 			s.stopDone = nil
+			s.lastStopErr = stopErr
 		}
 		s.mu.Unlock()
 		close(sd)
@@ -203,6 +210,8 @@ func (s *ProxyService) stopCoreIfEpoch(expectedEpoch uint64, mgr *mihomo.Manager
 		s.state = coreStopping
 		rbStopDone = make(chan struct{})
 		s.stopDone = rbStopDone
+		s.lastStopErr = nil
+		s.dirtyPorts = nil
 		s.secret = ""
 		rbCl = s.httpClient
 		s.httpClient = nil
@@ -215,13 +224,15 @@ func (s *ProxyService) stopCoreIfEpoch(expectedEpoch uint64, mgr *mihomo.Manager
 	if !shouldStop {
 		return
 	}
+	var stopErr error
 	if mgr != nil {
-		_ = mgr.Stop()
+		stopErr = mgr.Stop()
 	}
 	s.mu.Lock()
 	if s.coreEpoch == rbEpoch && s.state == coreStopping {
 		s.state = coreStopped
 		s.stopDone = nil
+		s.lastStopErr = stopErr
 	}
 	s.mu.Unlock()
 	close(rbStopDone)
@@ -555,10 +566,13 @@ func (s *ProxyService) startCore(operationID string, audit bool) (CoreStatusView
 	}
 	if s.state == coreRunning {
 		mgr, cl, hasHook := s.manager, s.httpClient, s.startCoreFn != nil
-		epoch, desired, applied := s.coreEpoch, s.desiredGen, s.appliedGen
+		epoch := s.coreEpoch
 		s.mu.Unlock()
 		if s.probeCoreHealthy(mgr, cl, hasHook) {
-			if applied != desired {
+			s.mu.Lock()
+			needRec := s.state == coreRunning && s.coreEpoch == epoch && s.appliedGen != s.desiredGen
+			s.mu.Unlock()
+			if needRec {
 				rctx, rcancel := proxyDBCtx()
 				rerr := s.reconcileReload(rctx, epoch)
 				rcancel()
@@ -572,7 +586,44 @@ func (s *ProxyService) startCore(operationID string, audit bool) (CoreStatusView
 		}
 		s.mu.Lock()
 		if s.coreEpoch == epoch && s.state == coreRunning {
-			s.state = coreStopped
+			if mgr != nil && mgr.Running() {
+				// Never rotate the controller secret while a live/wedged child process
+				// is still running: transition through coreStopping and stop it first.
+				s.coreEpoch++
+				stopEpoch := s.coreEpoch
+				s.state = coreStopping
+				sd := make(chan struct{})
+				s.stopDone = sd
+				s.lastStopErr = nil
+				s.dirtyPorts = nil
+				s.secret = ""
+				staleCl := s.httpClient
+				s.httpClient = nil
+				s.mu.Unlock()
+
+				if staleCl != nil {
+					staleCl.CloseIdleConnections()
+				}
+				stopErr := mgr.Stop()
+
+				s.mu.Lock()
+				if s.coreEpoch == stopEpoch && s.state == coreStopping {
+					s.state = coreStopped
+					s.stopDone = nil
+					s.lastStopErr = stopErr
+				}
+				s.mu.Unlock()
+				close(sd)
+
+				if stopErr != nil {
+					finishOp(op, stopErr)
+					return CoreStatusView{Version: mihomo.CoreVersion, Message: stopErr.Error()}, stopErr
+				}
+				s.mu.Lock()
+			} else {
+				s.state = coreStopped
+				s.dirtyPorts = nil
+			}
 		}
 		if s.shuttingDown {
 			s.mu.Unlock()
@@ -597,7 +648,18 @@ func (s *ProxyService) startCore(operationID string, audit bool) (CoreStatusView
 			return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
 		}
 		if s.state == coreRunning {
+			curEpoch := s.coreEpoch
+			needRec := s.appliedGen != s.desiredGen
 			s.mu.Unlock()
+			if needRec {
+				rctx, rcancel := proxyDBCtx()
+				rerr := s.reconcileReload(rctx, curEpoch)
+				rcancel()
+				if rerr != nil {
+					finishOp(op, rerr)
+					return CoreStatusView{Running: true, Version: mihomo.CoreVersion, Message: rerr.Error()}, rerr
+				}
+			}
 			finishOp(op, nil)
 			return CoreStatusView{Running: true, Version: mihomo.CoreVersion}, nil
 		}
@@ -611,6 +673,8 @@ func (s *ProxyService) startCore(operationID string, audit bool) (CoreStatusView
 	s.coreEpoch++
 	myEpoch := s.coreEpoch
 	s.state = coreStarting
+	s.lastStopErr = nil
+	s.dirtyPorts = nil
 	ctx, cancel := context.WithTimeout(s.shutdownCtx, 90*time.Second)
 	done := make(chan struct{})
 	s.startCancel = cancel
@@ -743,10 +807,67 @@ func (s *ProxyService) startCore(operationID string, audit bool) (CoreStatusView
 	return CoreStatusView{Running: true, Version: mihomo.CoreVersion}, nil
 }
 
-func (s *ProxyService) notifyStateChange() {
-	if s.OnStateChange != nil {
-		s.OnStateChange()
+// SetProxyOnStateChange registers a race-free state change callback without
+// exporting internal setter methods into Wails bindings.
+func SetProxyOnStateChange(s *ProxyService, fn func()) {
+	if s == nil {
+		return
 	}
+	if fn == nil {
+		s.onStateChange.Store(nil)
+		return
+	}
+	s.onStateChange.Store(&fn)
+}
+
+func (s *ProxyService) notifyStateChange() {
+	if fn := s.onStateChange.Load(); fn != nil && *fn != nil {
+		(*fn)()
+	}
+}
+
+func (s *ProxyService) markDirtyPorts(ports ...int) {
+	if len(ports) == 0 {
+		return
+	}
+	s.mu.Lock()
+	if s.dirtyPorts == nil {
+		s.dirtyPorts = make(map[int]struct{}, len(ports))
+	}
+	for _, p := range ports {
+		if p > 0 {
+			s.dirtyPorts[p] = struct{}{}
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *ProxyService) unmarkDirtyPorts(ports ...int) {
+	if len(ports) == 0 {
+		return
+	}
+	s.mu.Lock()
+	for _, p := range ports {
+		delete(s.dirtyPorts, p)
+	}
+	s.mu.Unlock()
+}
+
+func (s *ProxyService) drainDirtyPortsForEpoch(epoch uint64) []int {
+	if epoch == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != coreRunning || s.coreEpoch != epoch || s.appliedGen != s.desiredGen || len(s.dirtyPorts) == 0 {
+		return nil
+	}
+	ports := make([]int, 0, len(s.dirtyPorts))
+	for p := range s.dirtyPorts {
+		ports = append(ports, p)
+	}
+	s.dirtyPorts = nil
+	return ports
 }
 
 // StopCore cancels any in-flight startup and stops the managed Mihomo core.
@@ -853,7 +974,19 @@ func (s *ProxyService) reconcileReload(ctx context.Context, expectedEpoch uint64
 
 func (s *ProxyService) reconcileReloadDetailed(ctx context.Context, expectedEpoch uint64) (reloadResult, error) {
 	s.reloadMu.Lock()
-	defer s.reloadMu.Unlock()
+	res, err := s.reconcileReloadLocked(ctx, expectedEpoch)
+	s.reloadMu.Unlock()
+	// Drain and close dirty inbound connections strictly outside BOTH s.mu and
+	// s.reloadMu once appliedGen == desiredGen has converged.
+	if err == nil && res.epoch != 0 {
+		if ports := s.drainDirtyPortsForEpoch(res.epoch); len(ports) > 0 {
+			s.closeInboundConnectionsAfterReload(res.epoch, ports)
+		}
+	}
+	return res, err
+}
+
+func (s *ProxyService) reconcileReloadLocked(ctx context.Context, expectedEpoch uint64) (reloadResult, error) {
 
 	for range 4 {
 		s.mu.Lock()

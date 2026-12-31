@@ -293,9 +293,10 @@ func isBlockedProxyServer(server string, port int) error {
 	if isDeBrowserSelfPort(port) && (lower == "localhost" || strings.HasSuffix(lower, ".localhost")) {
 		return fmt.Errorf("拒绝将代理节点指向本地代理服务端口 %d", port)
 	}
-	if addr, ok := parseProxyIPAddr(host); ok {
-		// Block cloud IMDS, link-local, and unspecified (0.0.0.0 / ::) addresses unconditionally.
+	if addr, ok := parseProxyIPAddr(lower); ok {
+		// Block cloud IMDS, link-local, IPv4 this-network (/8), and unspecified (::) addresses unconditionally.
 		if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() ||
+			(addr.Is4() && addr.As4()[0] == 0) ||
 			addr == netip.MustParseAddr("100.100.100.200") ||
 			addr == netip.MustParseAddr("fd00:ec2::254") {
 			return fmt.Errorf("拒绝将代理节点指向链路本地或云元数据地址")

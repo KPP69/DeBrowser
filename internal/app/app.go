@@ -186,15 +186,15 @@ func New(cfg config.Config, appService *service.AppService, instanceService *ser
 		})
 	})
 
-	instanceService.OnStateChange = func() {
+	service.SetInstanceOnStateChange(instanceService, func() {
 		a.emitLive(func() { a.wails.Event.Emit("instances:changed", nil) })
-	}
-	proxyService.OnStateChange = func() {
+	})
+	service.SetProxyOnStateChange(proxyService, func() {
 		a.emitLive(func() { a.wails.Event.Emit("proxy:changed", nil) })
-	}
-	syncService.OnStateChange = func() {
+	})
+	service.SetSyncOnStateChange(syncService, func() {
 		a.emitLive(func() { a.wails.Event.Emit("sync:changed", nil) })
-	}
+	})
 
 	a.loops = append(a.loops, lifecycle.RunTicker(ctx, 10*time.Second, func() {
 		a.emitLive(func() { a.wails.Event.Emit(service.StatusEvent, appService.GetStatus()) })

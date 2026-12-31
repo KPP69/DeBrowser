@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KPP69/DeBrowser/internal/lifecycle"
@@ -19,7 +20,7 @@ import (
 type SyncService struct {
 	instances     *InstanceService
 	Auditor       *logging.System
-	OnStateChange func()
+	onStateChange atomic.Pointer[func()]
 
 	mu             sync.Mutex
 	sess           *syncSession
@@ -451,9 +452,22 @@ func (s *SyncService) teardown(sess *syncSession, reason string) {
 	s.notifyStateChange()
 }
 
+// SetSyncOnStateChange registers a race-free state change callback without
+// exporting internal setter methods into Wails bindings.
+func SetSyncOnStateChange(s *SyncService, fn func()) {
+	if s == nil {
+		return
+	}
+	if fn == nil {
+		s.onStateChange.Store(nil)
+		return
+	}
+	s.onStateChange.Store(&fn)
+}
+
 func (s *SyncService) notifyStateChange() {
-	if s.OnStateChange != nil {
-		s.OnStateChange()
+	if fn := s.onStateChange.Load(); fn != nil && *fn != nil {
+		(*fn)()
 	}
 }
 

@@ -184,6 +184,7 @@ func run() error {
 	service.WireProxy(instanceService, proxyService)
 
 	wailsApp := app.New(cfg, appService, instanceService, dataService, browserService, bookmarkService, syncService, proxyService, logger, assets)
+	service.StartRecoveredCore(instanceService, proxyService)
 	logSystem.RecordLifecycle("应用初始化完成", logging.StatusSuccess, nil)
 	runErr := wailsApp.Run()
 	if runErr != nil {

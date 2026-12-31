@@ -527,9 +527,9 @@ func splitOverrideHostPort(raw string) (host, port string) {
 		return "", ""
 	}
 	if h, p, err := net.SplitHostPort(s); err == nil {
-		return strings.Trim(h, "[]"), p
+		return strings.TrimRight(strings.Trim(h, "[]"), "."), p
 	}
-	return strings.Trim(s, "[]"), ""
+	return strings.TrimRight(strings.Trim(s, "[]"), "."), ""
 }
 
 func isLocalOverrideHost(host string) bool {

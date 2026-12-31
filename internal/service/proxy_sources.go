@@ -302,15 +302,15 @@ func (s *ProxyService) commitReplacedNodes(src model.ProxySource, nodes []parsed
 		if afterReplace != nil {
 			afterReplace()
 		}
+		if len(updatedPorts) > 0 {
+			s.markDirtyPorts(updatedPorts...)
+		}
 		res, rerr := s.markDesiredAndReloadDetailed(ctx)
 		if rerr != nil {
 			if isMihomoConfigRejection(rerr) {
 				return formatConfigRejectionErr(res, rerr)
 			}
 			return rerr
-		}
-		if len(updatedPorts) > 0 {
-			s.closeInboundConnectionsAfterReload(res.epoch, updatedPorts)
 		}
 		return nil
 	}
