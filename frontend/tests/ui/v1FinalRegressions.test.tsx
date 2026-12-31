@@ -63,7 +63,7 @@ test("ProxyNodePicker: single-match search ArrowDown + Enter selects match and n
     assert.ok(searchInput, "search input should render inside portal menu");
 
     // Type query matching exactly 1 node ("东京")
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
     act(() => {
       setter?.call(searchInput, "东京");
       searchInput.dispatchEvent(new Event("input", { bubbles: true }));
