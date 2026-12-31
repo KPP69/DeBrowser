@@ -182,7 +182,8 @@ func PickMainWindow(wins []WindowInfo) (uintptr, error) {
 	for _, w := range wins {
 		if w.Area <= 0 || w.Owned || w.ToolWindow ||
 			strings.HasPrefix(w.Title, "DevTools") ||
-			strings.HasPrefix(w.Title, "开发者工具") {
+			strings.HasPrefix(w.Title, "开发者工具") ||
+			strings.HasPrefix(w.Title, "开发人员工具") {
 			continue
 		}
 		primary = append(primary, w)

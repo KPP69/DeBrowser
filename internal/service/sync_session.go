@@ -18,9 +18,11 @@ import (
 // followerWinRef binds a follower window handle to the connect-time process
 // identity so mirrorOnce rejects recycled HWNDs from dead/restarted processes.
 type followerWinRef struct {
-	hwnd      uintptr
-	pid       int
-	createdAt int64
+	hwnd          uintptr
+	pid           int
+	createdAt     int64
+	lastMasterPl  *winmgr.Placement
+	lastMasterScr *winmgr.Rect
 }
 
 // syncSession is one running synchronization session.
@@ -360,6 +362,9 @@ func (sess *syncSession) hasTargetURL(tid string) bool {
 }
 
 func (sess *syncSession) offerTarget(tid string) {
+	if sess.inPopupGrace(tid) {
+		return
+	}
 	targetURL := sess.targetURL(tid)
 	if targetURL == "" {
 		return

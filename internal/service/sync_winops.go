@@ -274,10 +274,13 @@ func (s *SyncService) startMirror(sess *syncSession) {
 		}
 		if hwnd, info, err := s.resolveWindow(w.id); err == nil && hwnd != 0 &&
 			info.PID == w.identity.PID && info.ProcessCreateAt == w.identity.ProcessCreateAt {
+			plCopy, scrCopy := pl, scr
 			resolvedFollowers[w.id] = followerWinRef{
-				hwnd:      hwnd,
-				pid:       info.PID,
-				createdAt: info.ProcessCreateAt,
+				hwnd:          hwnd,
+				pid:           info.PID,
+				createdAt:     info.ProcessCreateAt,
+				lastMasterPl:  &plCopy,
+				lastMasterScr: &scrCopy,
 			}
 		}
 	})
@@ -351,6 +354,12 @@ func (s *SyncService) refreshMirrorBaseline() {
 	}
 	sess.mu.Lock()
 	sess.lastMasterPl, sess.lastMasterScr = &pl, &scr
+	for id, ref := range sess.followerHWNDs {
+		plCopy, scrCopy := pl, scr
+		ref.lastMasterPl = &plCopy
+		ref.lastMasterScr = &scrCopy
+		sess.followerHWNDs[id] = ref
+	}
 	sess.mu.Unlock()
 }
 
@@ -391,10 +400,8 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 			needResolve = append(needResolve, w)
 		}
 	})
-	allMirrored := true
 	for _, w := range needResolve {
 		if !s.instances.verifySyncIdentity(w.identity) {
-			allMirrored = false
 			continue
 		}
 		if hwnd, info, err := s.resolveWindow(w.id); err == nil && hwnd != 0 &&
@@ -409,7 +416,6 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 			sess.followerHWNDs[w.id] = ref
 			sess.mu.Unlock()
 		} else {
-			allMirrored = false
 			delete(followerWins, w.id)
 			sess.mu.Lock()
 			delete(sess.followerHWNDs, w.id)
@@ -424,24 +430,42 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 		return
 	}
 	pl, scr, err := s.geometryOf(masterHWND)
-	if err != nil || !sess.masterGeometryChanged(pl, scr) {
+	if err != nil {
 		return
+	}
+	masterChanged := sess.masterGeometryChanged(pl, scr)
+	anyFollowerPending := false
+	if !masterChanged {
+		for id, ref := range followerWins {
+			w := sess.followerByID(id)
+			if w == nil || w.isFailed() {
+				continue
+			}
+			if followerMirrorPending(ref, pl, scr) {
+				anyFollowerPending = true
+				break
+			}
+		}
+		if !anyFollowerPending {
+			return
+		}
 	}
 	for id, ref := range followerWins {
 		w := sess.followerByID(id)
 		if w == nil || w.isFailed() {
 			continue
 		}
+		if !masterChanged && !followerMirrorPending(ref, pl, scr) {
+			continue
+		}
 		if !s.instances.verifySyncIdentity(w.identity) ||
 			ref.pid != w.identity.PID ||
 			ref.createdAt != w.identity.ProcessCreateAt ||
 			s.ownerPID(ref.hwnd) != w.identity.PID {
-			allMirrored = false
 			continue
 		}
 		fpl, fscr, err := s.geometryOf(ref.hwnd)
 		if err != nil {
-			allMirrored = false
 			continue
 		}
 		targetMasterScr := scr
@@ -454,13 +478,15 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 			}
 		}
 		screen, placement := winmgr.PlanWindowMirror(pl, targetMasterScr, fpl, fscr)
+		var applyErr error
 		if screen != nil {
-			_ = s.applyWindowRect(ref.hwnd, *screen)
+			applyErr = s.applyWindowRect(ref.hwnd, *screen)
 		} else if placement != nil {
-			if err := s.setWindowPlacement(ref.hwnd, *placement); err == nil && placement.ShowCmd == winmgr.ShowNormal && targetMasterScr.Width > 0 && targetMasterScr.Height > 0 {
+			applyErr = s.setWindowPlacement(ref.hwnd, *placement)
+			if applyErr == nil && placement.ShowCmd == winmgr.ShowNormal && targetMasterScr.Width > 0 && targetMasterScr.Height > 0 {
 				if fpl2, fscr2, gerr := s.geometryOf(ref.hwnd); gerr == nil && fpl2.ShowCmd == winmgr.ShowNormal &&
 					(fscr2.Width != targetMasterScr.Width || fscr2.Height != targetMasterScr.Height) {
-					_ = s.applyWindowRect(ref.hwnd, winmgr.Rect{
+					applyErr = s.applyWindowRect(ref.hwnd, winmgr.Rect{
 						X:      fscr2.X,
 						Y:      fscr2.Y,
 						Width:  targetMasterScr.Width,
@@ -469,10 +495,27 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 				}
 			}
 		}
+		if applyErr == nil {
+			plCopy, scrCopy := pl, scr
+			sess.mu.Lock()
+			if cur, ok := sess.followerHWNDs[id]; ok && cur.hwnd == ref.hwnd {
+				cur.lastMasterPl = &plCopy
+				cur.lastMasterScr = &scrCopy
+				sess.followerHWNDs[id] = cur
+			}
+			sess.mu.Unlock()
+		}
 	}
-	if allMirrored {
+	if masterChanged {
 		sess.commitMasterGeometry(pl, scr)
 	}
+}
+
+func followerMirrorPending(ref followerWinRef, pl winmgr.Placement, scr winmgr.Rect) bool {
+	if ref.lastMasterPl == nil || ref.lastMasterScr == nil {
+		return true
+	}
+	return !winmgr.PlacementsEqual(*ref.lastMasterPl, pl) || *ref.lastMasterScr != scr
 }
 
 func defaultWindowGeometry(hwnd uintptr) (winmgr.Placement, winmgr.Rect, error) {

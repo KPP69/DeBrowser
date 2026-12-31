@@ -28,7 +28,8 @@ type PageEvent struct {
 	Text          string  `json:"text"`
 	Visible       bool    `json:"visible"`
 	Focused       bool    `json:"focused"`
-	SelectedIndex *int    `json:"selectedIndex,omitempty"`
+	SelectedIndex   *int    `json:"selectedIndex,omitempty"`
+	SelectedIndices *[]int  `json:"selectedIndices,omitempty"`
 
 	// Source is set server-side: the CDP target the event was
 	// observed on. The script never sets it.

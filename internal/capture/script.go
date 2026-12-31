@@ -223,12 +223,20 @@ const Script = `
     flushPending();
     var rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    send("selectchange", {
+    var payload = {
       x: rect.left + rect.width / 2,
       y: rect.top + rect.height / 2,
       text: typeof el.value === "string" ? el.value : "",
       selectedIndex: typeof el.selectedIndex === "number" ? el.selectedIndex : -1
-    });
+    };
+    if (el.multiple) {
+      var indices = [];
+      for (var i = 0; i < el.options.length; i++) {
+        if (el.options[i].selected) indices.push(i);
+      }
+      payload.selectedIndices = indices;
+    }
+    send("selectchange", payload);
   }, true);
   function visibility() {
     if (document.visibilityState !== "visible") flushPending();

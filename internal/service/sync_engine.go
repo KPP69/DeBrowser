@@ -311,7 +311,12 @@ func (s *SyncService) onMasterFrameNavigated(sess *syncSession, ev cdp.Event) {
 	if p.Frame.ID != "" {
 		sess.masterTrack.setMainFrame(active, p.Frame.ID)
 	}
-	s.syncMasterNavigationHistory(sess, client, active, ev.SessionID, p.Frame.LoaderID, true)
+	loaderID := p.Frame.LoaderID
+	if p.Type == "BackForwardCacheRestore" {
+		// BFCache restores reuse the original loaderId, which may still sit in navSeen.
+		loaderID = ""
+	}
+	s.syncMasterNavigationHistory(sess, client, active, ev.SessionID, loaderID, true)
 }
 
 func (s *SyncService) onMasterNavigatedWithinDocument(sess *syncSession, ev cdp.Event) {
@@ -399,13 +404,13 @@ func (s *SyncService) syncMasterNavigationHistory(sess *syncSession, client *cdp
 		if !live {
 			return
 		}
-		if loaderID != "" && !sess.claimNavLoader(loaderID) {
-			return
-		}
 		var ev2 PageEvent
 		if historyDelta != 0 {
 			ev2 = PageEvent{Kind: "historydelta", Source: active, Delta: historyDelta, Epoch: epoch}
 		} else if allowTypedNavigate {
+			if loaderID != "" && !sess.claimNavLoader(loaderID) {
+				return
+			}
 			switch cur.TransitionType {
 			case "typed", "auto_bookmark", "generated", "keyword":
 				ev2 = PageEvent{Kind: "navigate", Source: active, Text: cur.URL, Epoch: epoch}
@@ -427,7 +432,7 @@ func (s *SyncService) onMasterEvent(sess *syncSession, targetID string, ev PageE
 		sess.refreshActive()
 		return
 	}
-	if (ev.Kind == "pointerdown" || ev.Kind == "pointerup") && (ev.Button == 1 || ev.Ctrl || ev.Meta) {
+	if (ev.Kind == "pointerdown" || ev.Kind == "pointerup") && (ev.Button == 1 || ev.Ctrl || ev.Meta || ev.Shift) {
 		sess.noteModClick()
 	}
 	sess.mu.Lock()

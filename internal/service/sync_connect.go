@@ -93,6 +93,9 @@ func (s *SyncService) startFollower(sess *syncSession, followerID string, master
 			return
 		}
 		sess.openDialog(scope, tid)
+		if w.isFailed() {
+			sess.dropDialogScope(scope)
+		}
 	})
 	client.On("Target.targetCreated", func(ev cdp.Event) {
 		if w.isFailed() {

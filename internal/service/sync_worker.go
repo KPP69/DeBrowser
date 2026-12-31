@@ -1004,16 +1004,28 @@ func (w *followerWorker) dispatchInput(ctx context.Context, ev PageEvent) {
 		if ev.SelectedIndex != nil {
 			idx = *ev.SelectedIndex
 		}
-		w.dispatchSelectChange(ctx, sid, x, y, ev.Text, idx)
+		w.dispatchSelectChange(ctx, sid, x, y, ev.Text, idx, ev.SelectedIndices)
 	}
 }
 
-func (w *followerWorker) dispatchSelectChange(ctx context.Context, sid string, x, y float64, value string, selectedIndex int) {
+func (w *followerWorker) dispatchSelectChange(ctx context.Context, sid string, x, y float64, value string, selectedIndex int, selectedIndices *[]int) {
 	valJSON, err := json.Marshal(value)
 	if err != nil {
 		return
 	}
-	expr := fmt.Sprintf(`(function(x,y,val,idx){var el=document.elementFromPoint(x,y);if(el&&el.tagName!=="SELECT"&&el.closest)el=el.closest("select");if(!el||el.tagName!=="SELECT")return;if(idx>=0&&idx<el.options.length){var sd=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"selectedIndex");if(sd&&sd.set){sd.set.call(el,idx);}else{el.selectedIndex=idx;}}else{var d=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value");if(d&&d.set){d.set.call(el,val);}else{el.value=val;}}el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));})(%v,%v,%s,%d)`, x, y, string(valJSON), selectedIndex)
+	indicesJSON := "null"
+	if selectedIndices != nil {
+		slice := *selectedIndices
+		if slice == nil {
+			slice = []int{}
+		}
+		b, merr := json.Marshal(slice)
+		if merr != nil {
+			return
+		}
+		indicesJSON = string(b)
+	}
+	expr := fmt.Sprintf(`(function(x,y,val,idx,indices){var el=document.elementFromPoint(x,y);if(el&&el.tagName!=="SELECT"&&el.closest)el=el.closest("select");if(!el||el.tagName!=="SELECT")return;if(el.multiple&&Array.isArray(indices)){var set=new Set(indices);for(var i=0;i<el.options.length;i++){el.options[i].selected=set.has(i);}}else if(idx>=0&&idx<el.options.length){var sd=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"selectedIndex");if(sd&&sd.set){sd.set.call(el,idx);}else{el.selectedIndex=idx;}}else{var d=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value");if(d&&d.set){d.set.call(el,val);}else{el.value=val;}}el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));})(%v,%v,%s,%d,%s)`, x, y, string(valJSON), selectedIndex, indicesJSON)
 	_, _ = w.client.Call(ctx, sid, "Runtime.evaluate", map[string]any{
 		"expression":    expr,
 		"returnByValue": true,
