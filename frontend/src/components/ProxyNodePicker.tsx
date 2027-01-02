@@ -92,22 +92,24 @@ export default function ProxyNodePicker({
     }
   }, [open]);
 
-  const filteredLenRef = useRef(filtered.length);
-  filteredLenRef.current = filtered.length;
+  const totalOptions = filtered.length + 1; // index 0 = "未设置", 1..filtered.length = filtered[i-1]
+  const effectiveMinIndex = allowClear && query.trim() === "" ? 0 : 1;
+  const maxIdx = filtered.length;
+  const effectiveActiveIndex =
+    activeIndex < 0
+      ? -1
+      : maxIdx < effectiveMinIndex
+        ? -1
+        : activeIndex < effectiveMinIndex
+          ? effectiveMinIndex
+          : activeIndex > maxIdx
+            ? maxIdx
+            : activeIndex;
 
   useEffect(() => {
-    setActiveIndex(query.trim() !== "" && filteredLenRef.current > 0 ? 1 : -1);
-  }, [query]);
-
-  useEffect(() => {
-    const maxIdx = filtered.length; // 0 = "未设置", 1..filtered.length = nodes
-    setActiveIndex((prev) => (prev > maxIdx ? maxIdx : prev));
-  }, [filtered.length]);
-
-  useEffect(() => {
-    if (activeIndex < 0) return;
-    optionRefs.current[activeIndex]?.scrollIntoView?.({ block: "nearest" });
-  }, [activeIndex]);
+    if (effectiveActiveIndex < 0) return;
+    optionRefs.current[effectiveActiveIndex]?.scrollIntoView?.({ block: "nearest" });
+  }, [effectiveActiveIndex]);
 
   const updateMenuPosition = useCallback(() => {
     const btn = triggerRef.current;
@@ -222,30 +224,26 @@ export default function ProxyNodePicker({
     onChange(nodeId);
   };
 
-  const totalOptions = filtered.length + 1; // index 0 = "未设置", 1..filtered.length = filtered[i-1]
-  const effectiveMinIndex = allowClear && query.trim() === "" ? 0 : 1;
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (isImeComposing(e.nativeEvent)) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       e.stopPropagation();
       if (effectiveMinIndex >= totalOptions) return;
-      setActiveIndex((prev) => {
-        const next = prev < effectiveMinIndex ? effectiveMinIndex : prev + 1;
-        return next >= totalOptions ? effectiveMinIndex : next;
-      });
+      const next = effectiveActiveIndex < effectiveMinIndex ? effectiveMinIndex : effectiveActiveIndex + 1;
+      setActiveIndex(next >= totalOptions ? effectiveMinIndex : next);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       e.stopPropagation();
       if (effectiveMinIndex >= totalOptions) return;
-      setActiveIndex((prev) => (prev <= effectiveMinIndex ? totalOptions - 1 : prev - 1));
-    } else if (e.key === "Enter" && activeIndex >= 0) {
+      setActiveIndex(effectiveActiveIndex <= effectiveMinIndex ? totalOptions - 1 : effectiveActiveIndex - 1);
+    } else if (e.key === "Enter" && effectiveActiveIndex >= 0) {
       e.preventDefault();
       e.stopPropagation();
-      if (activeIndex === 0) {
+      if (effectiveActiveIndex === 0) {
         if (allowClear) choose("");
       } else {
-        const target = filtered[activeIndex - 1];
+        const target = filtered[effectiveActiveIndex - 1];
         if (target) choose(target.id);
       }
     }
@@ -280,7 +278,11 @@ export default function ProxyNodePicker({
             className="w-full rounded-md border border-(--border) bg-(--input-bg) py-1.5 pl-7 pr-2 text-sm text-(--text-main) outline-none placeholder:text-(--text-faint)"
             placeholder="搜索节点名称"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setQuery(next);
+              setActiveIndex(next.trim() !== "" ? 1 : -1);
+            }}
             onKeyDown={handleSearchKeyDown}
           />
         </div>
@@ -293,7 +295,7 @@ export default function ProxyNodePicker({
           aria-selected={value === ""}
           disabled={disabled || !allowClear}
           title={!allowClear ? (clearDisabledReason || "实例运行中不能取消代理绑定，请先关闭实例") : undefined}
-          className={`shrink-0 ${rowCls} disabled:cursor-not-allowed disabled:opacity-40 ${activeIndex === 0 ? "bg-(--hover-bg)" : ""}`}
+          className={`shrink-0 ${rowCls} disabled:cursor-not-allowed disabled:opacity-40 ${effectiveActiveIndex === 0 ? "bg-(--hover-bg)" : ""}`}
           onMouseEnter={() => { if (allowClear) setActiveIndex(0); }}
           onClick={() => choose("")}
         >
@@ -317,7 +319,7 @@ export default function ProxyNodePicker({
                   aria-selected={value === n.id}
                   disabled={disabled}
                   title={n.sourceName ? `${n.name}（${n.sourceName}）` : n.name}
-                  className={`${rowCls} ${activeIndex === optIdx ? "bg-(--hover-bg)" : ""}`}
+                  className={`${rowCls} ${effectiveActiveIndex === optIdx ? "bg-(--hover-bg)" : ""}`}
                   onMouseEnter={() => setActiveIndex(optIdx)}
                   onClick={() => choose(n.id)}
                 >

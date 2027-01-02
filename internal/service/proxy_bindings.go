@@ -170,8 +170,10 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 			}
 			return txErr
 		}
+		var dirtyGen uint64
+		var wasDirtyBefore bool
 		if liveSwitch && port > 0 {
-			s.markDirtyPorts(port)
+			dirtyGen, wasDirtyBefore = s.markDirtyPortForSwitch(port)
 		}
 		res, err := s.markDesiredAndReloadDetailed(ctx)
 		if err != nil && isMihomoConfigRejection(err) {
@@ -209,9 +211,10 @@ func (s *ProxyService) setBinding(instanceID, nodeID string) (BindingView, error
 				}
 				s.mu.Unlock()
 			}
-			if rolledBack && port > 0 {
-				// Rollback restored the previous node: do not tear down its live tunnels.
-				s.unmarkDirtyPorts(port)
+			if converged && !wasDirtyBefore && port > 0 {
+				// Rollback cleanly converged to the previous node and no prior/concurrent
+				// dirty edit exists for this port: do not tear down its live tunnels.
+				s.unmarkDirtyPortIfMatch(port, dirtyGen)
 			}
 			switch {
 			case converged:

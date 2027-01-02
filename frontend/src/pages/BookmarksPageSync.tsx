@@ -116,7 +116,7 @@ export default function SyncDialog({ nodes, onClose }: { nodes: BookmarkNode[]; 
   );
 }
 
-function SyncBookmarksTab(props: {
+export function SyncBookmarksTab(props: {
   nodes: BookmarkNode[];
   instances: Instance[];
   instancesLoading: boolean;
@@ -132,8 +132,6 @@ function SyncBookmarksTab(props: {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [instSelected, setInstSelected] = useState<ReadonlySet<string>>(new Set());
   const [instQuery, setInstQuery] = useState("");
-  const nodesRef = useRef(props.nodes);
-  nodesRef.current = props.nodes;
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const [syncGate, setSyncGate] = useState<{ stage: "confirm" | "closing"; running: InstanceStatusLike[] } | null>(null);
@@ -144,13 +142,23 @@ function SyncBookmarksTab(props: {
     return () => onCheckingChange(false);
   }, [gateAction.busy, onCheckingChange]);
 
+  const tree = useMemo(() => buildTree(props.nodes), [props.nodes]);
+  const rows = useMemo(() => visibleRows(tree, collapsed), [tree, collapsed]);
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+
   useEffect(() => {
-    const validIds = new Set(props.nodes.map((n) => n.id));
+    const visibleIds = new Set(rows.map((r) => r.node.id));
     setSelected((prev) => {
-      const next = [...prev].filter((id) => validIds.has(id));
-      return next.length === prev.size ? prev : new Set(next);
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (visibleIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
     });
-  }, [props.nodes]);
+  }, [rows]);
 
   useEffect(() => {
     const validIds = new Set(props.instances.map((i) => i.id));
@@ -160,16 +168,24 @@ function SyncBookmarksTab(props: {
     });
   }, [props.instances]);
 
-  const tree = useMemo(() => buildTree(props.nodes), [props.nodes]);
-  const rows = useMemo(() => visibleRows(tree, collapsed), [tree, collapsed]);
   const shownInstances = useMemo(() => {
     const q = instQuery.trim().toLowerCase();
     return q ? props.instances.filter((i) => i.name.toLowerCase().includes(q)) : props.instances;
   }, [props.instances, instQuery]);
 
+  const hiddenInstCount = useMemo(() => {
+    if (instSelected.size === 0) return 0;
+    const shownIds = new Set(shownInstances.map((i) => i.id));
+    let count = 0;
+    for (const id of instSelected) {
+      if (!shownIds.has(id)) count++;
+    }
+    return count;
+  }, [instSelected, shownInstances]);
+
   const executeSync = (targetInstances: ReadonlySet<string> = instSelected) => {
-    const liveNodeIds = new Set(nodesRef.current.map((n) => n.id));
-    const liveSelected = [...selectedRef.current].filter((id) => liveNodeIds.has(id));
+    const visibleNodeIds = new Set(rowsRef.current.map((r) => r.node.id));
+    const liveSelected = [...selectedRef.current].filter((id) => visibleNodeIds.has(id));
     if (liveSelected.length === 0) {
       notifyError("所选书签已不存在，请重新选择后再同步。", { important: true });
       return Promise.resolve(false);
@@ -369,7 +385,7 @@ function SyncBookmarksTab(props: {
       <p className="text-xs text-(--text-faint)">
         同步到所选实例的书签栏；同文件夹内网址相同的书签会跳过，同名文件夹会复用。开始同步时仅检查所选目标实例的运行状态。
       </p>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button
           variant="primary"
           size="md"
@@ -377,8 +393,13 @@ function SyncBookmarksTab(props: {
           disabled={selected.size === 0 || instSelected.size === 0}
           onClick={() => void handleStartSync()}
         >
-          开始同步
+          {selected.size > 0 || instSelected.size > 0
+            ? `开始同步（${selected.size} 项 · ${instSelected.size} 个实例）`
+            : "开始同步"}
         </Button>
+        {hiddenInstCount > 0 && (
+          <span className="text-xs text-(--warn)">含 {hiddenInstCount} 个当前筛选隐藏的已选实例</span>
+        )}
       </div>
       {syncGate && (
         <SyncGateDialog

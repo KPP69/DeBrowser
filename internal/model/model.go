@@ -4,7 +4,7 @@
 package model
 
 // InstanceStatus is the persisted lifecycle state of a browser
-// instance. Live runtime state belongs to the Stage 3 instance
+// instance. Live runtime state belongs to the instance
 // manager; this is the durable record it writes.
 type InstanceStatus string
 
@@ -28,7 +28,7 @@ const (
 )
 
 // InstanceRuntime is the durable identity record of one launched
-// browser main process (Stage 9B). A PID alone can be recycled by
+// browser main process. A PID alone can be recycled by
 // the OS, so re-identification after a DeBrowser restart verifies
 // PID + process creation time + executable path + the exact
 // --user-data-dir command-line argument together. The record
@@ -91,8 +91,8 @@ type ExternalBrowser struct {
 	UpdatedAt      string `json:"updatedAt"`
 }
 
-// BookmarkNode is one node of the DeBrowser bookmark library
-// (Stage 9C): a folder or a bookmark in a tree with a stable
+// BookmarkNode is one node of the DeBrowser bookmark library:
+// a folder or a bookmark in a tree with a stable
 // per-level order. A nil ParentID places the node at the library
 // root. The library is DeBrowser's own resource data; the actual
 // bookmarks inside browser profiles live in each profile's

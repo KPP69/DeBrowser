@@ -313,7 +313,7 @@ test("SyncDialog cannot be closed via close button or Esc while checking instanc
     });
 
     act(() => {
-      findButton(container, "开始同步").click();
+      findButton(container, "开始同步（1 项 · 1 个实例）").click();
     });
     await flush(2);
 
@@ -406,7 +406,7 @@ test("unmounting SyncDialog while ListInstances pre-check is in-flight does not 
     checkboxes[2].click();
   });
   act(() => {
-    findButton(container, "开始同步").click();
+    findButton(container, "开始同步（1 项 · 1 个实例）").click();
   });
   await flush(2);
   assert.equal(listCount, 2, "expected pre-check ListInstances call to be in flight");
@@ -533,7 +533,7 @@ test("shrinking props.nodes during pre-check prevents SyncBookmarks with deleted
       checkboxes[2].click();
     });
     act(() => {
-      findButton(container, "开始同步").click();
+      findButton(container, "开始同步（1 项 · 1 个实例）").click();
     });
     await flush(2);
     assert.equal(listCount, 2, "expected pre-check ListInstances call in flight");

@@ -86,14 +86,15 @@ type ProxyService struct {
 	coreEpoch    uint64
 	desiredGen   uint64
 	appliedGen   uint64
-	manager      *mihomo.Manager
+	manager      coreManager
 	secret       string
 	httpClient   *mihomo.Client
 	startCancel  context.CancelFunc
 	startDone    chan struct{}
 	stopDone     chan struct{}
 	lastStopErr  error
-	dirtyPorts   map[int]struct{}
+	dirtyPorts   map[int]uint64
+	dirtySeq     uint64
 
 	startCoreFn       func(ctx context.Context) error
 	probeCoreFn       func() bool
@@ -198,7 +199,7 @@ func (s *ProxyService) stopCoreInternal() error {
 
 // stopCoreIfEpoch stops the managed core only when coreEpoch still matches
 // expectedEpoch, preserving epoch isolation for post-start reload rollbacks.
-func (s *ProxyService) stopCoreIfEpoch(expectedEpoch uint64, mgr *mihomo.Manager) {
+func (s *ProxyService) stopCoreIfEpoch(expectedEpoch uint64, mgr coreManager) {
 	var rbCl *mihomo.Client
 	var rbStopDone chan struct{}
 	var rbEpoch uint64
@@ -453,7 +454,14 @@ func (s *ProxyService) rotateSecretLocked() (string, *mihomo.Client, *mihomo.Cli
 
 // probeCoreHealthy checks whether the managed core is alive and responsive
 // OUTSIDE s.mu.
-func (s *ProxyService) probeCoreHealthy(mgr *mihomo.Manager, cl *mihomo.Client, hasStartHook bool) bool {
+type coreManager interface {
+	Running() bool
+	WaitErr() error
+	Start(ctx context.Context, controllerPort int, client *mihomo.Client) error
+	Stop() error
+}
+
+func (s *ProxyService) probeCoreHealthy(mgr coreManager, cl *mihomo.Client, hasStartHook bool) bool {
 	s.mu.Lock()
 	probeFn := s.probeCoreFn
 	s.mu.Unlock()
@@ -499,10 +507,13 @@ func (s *ProxyService) GetCoreStatus() CoreStatusView {
 			}
 			return CoreStatusView{Running: true, Version: mihomo.CoreVersion, Message: msg}
 		}
-		// Observed unhealthy process; transition to stopped if epoch unchanged.
+		// Observed unhealthy process; only transition to stopped if the child
+		// process has actually exited so startCore never rotates the controller
+		// secret against a live/wedged process.
 		s.mu.Lock()
-		if s.coreEpoch == epoch && s.state == coreRunning {
+		if s.coreEpoch == epoch && s.state == coreRunning && (mgr == nil || !mgr.Running()) {
 			s.state = coreStopped
+			s.dirtyPorts = nil
 		}
 		s.mu.Unlock()
 	}
@@ -586,45 +597,84 @@ func (s *ProxyService) startCore(operationID string, audit bool) (CoreStatusView
 		}
 		s.mu.Lock()
 		if s.coreEpoch == epoch && s.state == coreRunning {
-			if mgr != nil && mgr.Running() {
-				// Never rotate the controller secret while a live/wedged child process
-				// is still running: transition through coreStopping and stop it first.
-				s.coreEpoch++
-				stopEpoch := s.coreEpoch
-				s.state = coreStopping
-				sd := make(chan struct{})
-				s.stopDone = sd
-				s.lastStopErr = nil
-				s.dirtyPorts = nil
-				s.secret = ""
-				staleCl := s.httpClient
-				s.httpClient = nil
-				s.mu.Unlock()
-
-				if staleCl != nil {
-					staleCl.CloseIdleConnections()
-				}
-				stopErr := mgr.Stop()
-
-				s.mu.Lock()
-				if s.coreEpoch == stopEpoch && s.state == coreStopping {
-					s.state = coreStopped
-					s.stopDone = nil
-					s.lastStopErr = stopErr
-				}
-				s.mu.Unlock()
-				close(sd)
-
-				if stopErr != nil {
-					finishOp(op, stopErr)
-					return CoreStatusView{Version: mihomo.CoreVersion, Message: stopErr.Error()}, stopErr
-				}
-				s.mu.Lock()
-			} else {
-				s.state = coreStopped
-				s.dirtyPorts = nil
-			}
+			s.state = coreStopped
+			s.dirtyPorts = nil
 		}
+		if s.shuttingDown {
+			s.mu.Unlock()
+			err := fmt.Errorf("应用正在关闭，无法启动代理核心")
+			finishOp(op, err)
+			return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+		}
+		if s.state == coreStarting {
+			s.mu.Unlock()
+			err := errCoreAlreadyStarting
+			if audit {
+				finishOp(op, err)
+			}
+			return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+		}
+		if s.state == coreStopping {
+			s.mu.Unlock()
+			err := errCoreStopping
+			if audit {
+				finishOp(op, err)
+			}
+			return CoreStatusView{Version: mihomo.CoreVersion, Message: err.Error()}, err
+		}
+		if s.state == coreRunning {
+			curEpoch := s.coreEpoch
+			needRec := s.appliedGen != s.desiredGen
+			s.mu.Unlock()
+			if needRec {
+				rctx, rcancel := proxyDBCtx()
+				rerr := s.reconcileReload(rctx, curEpoch)
+				rcancel()
+				if rerr != nil {
+					finishOp(op, rerr)
+					return CoreStatusView{Running: true, Version: mihomo.CoreVersion, Message: rerr.Error()}, rerr
+				}
+			}
+			finishOp(op, nil)
+			return CoreStatusView{Running: true, Version: mihomo.CoreVersion}, nil
+		}
+	}
+	// Unconditional invariant: never rotate the controller secret while a
+	// live/wedged child process is still running (even if s.state was already
+	// coreStopped from a prior unhealthy probe or failed StopCore).
+	if s.manager != nil && s.manager.Running() {
+		mgr := s.manager
+		s.coreEpoch++
+		stopEpoch := s.coreEpoch
+		s.state = coreStopping
+		sd := make(chan struct{})
+		s.stopDone = sd
+		s.lastStopErr = nil
+		s.dirtyPorts = nil
+		s.secret = ""
+		staleCl := s.httpClient
+		s.httpClient = nil
+		s.mu.Unlock()
+
+		if staleCl != nil {
+			staleCl.CloseIdleConnections()
+		}
+		stopErr := mgr.Stop()
+
+		s.mu.Lock()
+		if s.coreEpoch == stopEpoch && s.state == coreStopping {
+			s.state = coreStopped
+			s.stopDone = nil
+			s.lastStopErr = stopErr
+		}
+		s.mu.Unlock()
+		close(sd)
+
+		if stopErr != nil {
+			finishOp(op, stopErr)
+			return CoreStatusView{Version: mihomo.CoreVersion, Message: stopErr.Error()}, stopErr
+		}
+		s.mu.Lock()
 		if s.shuttingDown {
 			s.mu.Unlock()
 			err := fmt.Errorf("应用正在关闭，无法启动代理核心")
@@ -832,12 +882,44 @@ func (s *ProxyService) markDirtyPorts(ports ...int) {
 	}
 	s.mu.Lock()
 	if s.dirtyPorts == nil {
-		s.dirtyPorts = make(map[int]struct{}, len(ports))
+		s.dirtyPorts = make(map[int]uint64, len(ports))
 	}
 	for _, p := range ports {
 		if p > 0 {
-			s.dirtyPorts[p] = struct{}{}
+			s.dirtySeq++
+			s.dirtyPorts[p] = s.dirtySeq
 		}
+	}
+	s.mu.Unlock()
+}
+
+// markDirtyPortForSwitch marks port dirty for a live binding switch and reports
+// whether it was already dirty beforehand, returning the monotonic token that
+// unmarkDirtyPortIfMatch requires to safely clear it on converged rollback.
+func (s *ProxyService) markDirtyPortForSwitch(port int) (uint64, bool) {
+	if port <= 0 {
+		return 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, ok := s.dirtyPorts[port]; ok && existing > 0 {
+		return existing, true
+	}
+	if s.dirtyPorts == nil {
+		s.dirtyPorts = make(map[int]uint64, 1)
+	}
+	s.dirtySeq++
+	s.dirtyPorts[port] = s.dirtySeq
+	return s.dirtySeq, false
+}
+
+func (s *ProxyService) unmarkDirtyPortIfMatch(port int, gen uint64) {
+	if port <= 0 || gen == 0 {
+		return
+	}
+	s.mu.Lock()
+	if s.dirtyPorts[port] == gen {
+		delete(s.dirtyPorts, port)
 	}
 	s.mu.Unlock()
 }
@@ -1043,8 +1125,9 @@ func (s *ProxyService) reconcileReloadLocked(ctx context.Context, expectedEpoch 
 		} else if !s.probeCoreHealthy(mgr, cl, hasStartHook) {
 			cancel()
 			s.mu.Lock()
-			if s.coreEpoch == epoch && s.state == coreRunning {
+			if s.coreEpoch == epoch && s.state == coreRunning && (mgr == nil || !mgr.Running()) {
 				s.state = coreStopped
+				s.dirtyPorts = nil
 			}
 			s.mu.Unlock()
 			return reloadResult{epoch: epoch, targetGen: targetGen, prevApplied: applied}, fmt.Errorf("代理核心进程已退出或无响应（修改已保存，请重新启动代理核心）")

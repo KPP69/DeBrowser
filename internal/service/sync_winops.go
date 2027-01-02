@@ -408,10 +408,13 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 			info.PID == w.identity.PID && info.ProcessCreateAt == w.identity.ProcessCreateAt &&
 			s.ownerPID(hwnd) == w.identity.PID {
 			ref := followerWinRef{hwnd: hwnd, pid: info.PID, createdAt: info.ProcessCreateAt}
-			followerWins[w.id] = ref
 			sess.mu.Lock()
 			if sess.followerHWNDs == nil {
 				sess.followerHWNDs = map[string]followerWinRef{}
+			}
+			if cur, ok := sess.followerHWNDs[w.id]; ok && cur.hwnd == ref.hwnd && cur.pid == ref.pid && cur.createdAt == ref.createdAt {
+				ref.lastMasterPl = cur.lastMasterPl
+				ref.lastMasterScr = cur.lastMasterScr
 			}
 			sess.followerHWNDs[w.id] = ref
 			sess.mu.Unlock()
@@ -429,6 +432,15 @@ func (s *SyncService) mirrorOnce(sess *syncSession) {
 		masterHWND == 0 || s.ownerPID(masterHWND) != sess.master.PID {
 		return
 	}
+	// Re-read per-follower mirror baselines strictly inside s.winMu so any
+	// concurrent ArrangeSyncWindows / RestoreSyncWindows (refreshMirrorBaseline)
+	// is never overwritten by a pre-lock snapshot.
+	sess.mu.Lock()
+	followerWins = make(map[string]followerWinRef, len(sess.followerHWNDs))
+	for id, ref := range sess.followerHWNDs {
+		followerWins[id] = ref
+	}
+	sess.mu.Unlock()
 	pl, scr, err := s.geometryOf(masterHWND)
 	if err != nil {
 		return

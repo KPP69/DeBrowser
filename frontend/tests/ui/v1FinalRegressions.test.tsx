@@ -7,7 +7,8 @@ import { createRoot, type Root } from "react-dom/client";
 import ProxyNodePicker from "../../src/components/ProxyNodePicker.tsx";
 import InstanceFormDialog from "../../src/components/instances/InstanceFormDialog.tsx";
 import BatchCreateDialog from "../../src/components/instances/BatchCreateDialog.tsx";
-import type { Instance, InstanceStatus } from "../../bindings/github.com/KPP69/DeBrowser/internal/model/index.ts";
+import { SyncBookmarksTab } from "../../src/pages/BookmarksPageSync.tsx";
+import type { BookmarkNode, Instance, InstanceStatus } from "../../bindings/github.com/KPP69/DeBrowser/internal/model/index.ts";
 
 function mount(element: ReactElement): { container: HTMLDivElement; root: Root } {
   const container = document.createElement("div");
@@ -184,6 +185,129 @@ test("BatchCreateDialog: disables prefix and count inputs while quickAddBusy is 
     assert.equal(inputs.length, 2);
     assert.equal(inputs[0].disabled, true, "prefix input should be disabled during quickAddBusy");
     assert.equal(inputs[1].disabled, true, "count input should be disabled during quickAddBusy");
+  } finally {
+    unmount(root, container);
+  }
+});
+
+test("ProxyNodePicker: async nodes shrink 1 -> 0 while query non-empty does not clamp to clear or unbind on Enter", () => {
+  const chosen: string[] = [];
+  const initialNodes = [
+    { id: "n1", name: "日本-东京-01", type: "ss", sourceName: "主订阅" },
+    { id: "n2", name: "美国-洛杉矶-02", type: "vmess", sourceName: "主订阅" },
+  ];
+  const shrunkNodes = [
+    { id: "n2", name: "美国-洛杉矶-02", type: "vmess", sourceName: "主订阅" },
+  ];
+  const { container, root } = mount(
+    <ProxyNodePicker
+      nodes={initialNodes}
+      value="n2"
+      allowClear={true}
+      onChange={(id) => chosen.push(id)}
+    />,
+  );
+  try {
+    const trigger = container.querySelector("button");
+    assert.ok(trigger);
+    act(() => {
+      trigger.click();
+    });
+    const searchInput = document.body.querySelector('input[placeholder*="搜索"]') as HTMLInputElement | null;
+    assert.ok(searchInput);
+
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+    act(() => {
+      setter?.call(searchInput, "东京");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    // Simulate async node list refresh removing "n1" while query="东京" stays active.
+    act(() => {
+      root.render(
+        <ProxyNodePicker
+          nodes={shrunkNodes}
+          value="n2"
+          allowClear={true}
+          onChange={(id) => chosen.push(id)}
+        />,
+      );
+    });
+
+    // Pressing Enter must NOT clamp activeIndex to 0 ("未设置") or call onChange("").
+    act(() => {
+      searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    assert.deepEqual(chosen, []);
+  } finally {
+    unmount(root, container);
+  }
+});
+
+test("SyncBookmarksTab: collapsing folder prunes hidden selected bookmarks and displays selected/hidden instance counts", () => {
+  const nodes: BookmarkNode[] = [
+    { id: "f1", kind: "folder", name: "工作", url: "", parentId: null, sortOrder: 0, createdAt: "", updatedAt: "" },
+    { id: "b1", kind: "bookmark", name: "文档", url: "https://example.com", parentId: "f1", sortOrder: 0, createdAt: "", updatedAt: "" },
+  ];
+  const instances: Instance[] = [
+    makeInst({ id: "i1", name: "甲实例" }),
+    makeInst({ id: "i2", name: "乙实例" }),
+  ];
+
+  const { container, root } = mount(
+    <SyncBookmarksTab
+      nodes={nodes}
+      instances={instances}
+      instancesLoading={false}
+      instancesError={null}
+      busy={false}
+      checking={false}
+      onCheckingChange={() => {}}
+      onInstancesUpdated={() => {}}
+      onReloadInstances={() => {}}
+      run={async () => true}
+    />,
+  );
+  try {
+    // Select child bookmark "文档" and instance "甲实例"
+    const bmBox = container.querySelector('input[aria-label="选择 文档"]') as HTMLInputElement | null;
+    assert.ok(bmBox, "child bookmark checkbox should render");
+    act(() => {
+      bmBox.click();
+    });
+
+    const instCheckboxes = Array.from(container.querySelectorAll('input[type="checkbox"]')).filter(
+      (el) => !el.getAttribute("aria-label")?.startsWith("选择 "),
+    ) as HTMLInputElement[];
+    // instCheckboxes[0] is "全选", [1] is "甲实例", [2] is "乙实例"
+    assert.equal(instCheckboxes.length, 3);
+    act(() => {
+      instCheckboxes[1].click();
+    });
+
+    const syncBtn = () =>
+      Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("开始同步")) as HTMLButtonElement;
+    assert.equal(syncBtn().disabled, false);
+    assert.match(syncBtn().textContent ?? "", /1 项 · 1 个实例/);
+
+    // Filter instances to "乙" so selected "甲实例" is hidden -> cross-search selection preserved with explicit hint.
+    const searchInput = container.querySelector('input[placeholder="搜索"]') as HTMLInputElement | null;
+    assert.ok(searchInput);
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+    act(() => {
+      setter?.call(searchInput, "乙");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    assert.match(container.textContent ?? "", /含 1 个当前筛选隐藏的已选实例/);
+    assert.equal(syncBtn().disabled, false);
+
+    // Collapse folder "工作" -> hidden selected child bookmark "文档" must be pruned and sync button disabled.
+    const collapseBtn = container.querySelector('button[aria-label="收起文件夹 工作"]') as HTMLButtonElement | null;
+    assert.ok(collapseBtn);
+    act(() => {
+      collapseBtn.click();
+    });
+    assert.equal(syncBtn().disabled, true, "collapsing folder must prune hidden selected bookmark");
   } finally {
     unmount(root, container);
   }
